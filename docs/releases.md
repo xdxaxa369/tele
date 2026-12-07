@@ -2,13 +2,14 @@
 
 every tele patch, grouped by the release that brought it, newest first. [features](features.md) has the same rows grouped by settings page. release notes and the in-app what's new are made from these rows, so their format is strict: see [the patch row](development.md#the-patch-row).
 
-all 369 patches, newest release first.
+all 370 patches, newest release first.
 
 ### tele 30 (unreleased)
 
 | # | what it does | where to toggle |
 |---|---|---|
 | [359](../patches/tdesktop/0359-feat-encrypt-private-messages-and-files.patch) | automatic encrypted private chats and saved messages with formatting, long messages, local search and photo previews. includes authenticated locks, verified keys and password-protected backups | tele → debug → encrypted messages (experimental), off |
+| [360](../patches/tdesktop/0360-feat-run-tele-sealed-alongside-existing-windows-clie.patch) | run Tele Sealed alongside other Windows clients with its own shortcuts, notifications, link handler and manual updates | always on |
 
 ### [tele 29](https://github.com/nitreojs/tele/releases/tag/v7.4.6-tele.29)
 

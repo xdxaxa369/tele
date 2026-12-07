@@ -1,0 +1,410 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xd <126738676+funnybl@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 06:14:32 +0100
+Subject: [PATCH] feat: run tele sealed alongside existing windows clients
+
+---
+ Telegram/CMakeLists.txt                       |  5 +++
+ Telegram/Resources/winrc/Telegram.rc          |  4 +--
+ Telegram/SourceFiles/core/application.cpp     |  5 +++
+ .../SourceFiles/core/crash_report_window.cpp  |  3 +-
+ Telegram/SourceFiles/core/launcher.cpp        |  5 +--
+ Telegram/SourceFiles/core/version.h           |  8 ++---
+ .../SourceFiles/platform/win/specific_win.cpp |  4 +--
+ .../win/windows_app_user_model_id.cpp         |  2 +-
+ .../platform/win/windows_toast_activator.h    |  3 +-
+ .../SourceFiles/settings/settings_tele.cpp    |  4 +--
+ Telegram/SourceFiles/tele/tele_app_name.cpp   |  5 +--
+ Telegram/SourceFiles/tele/tele_build.cpp      |  5 ++-
+ .../SourceFiles/tele/tele_sealed_edition.cpp  | 32 ++++++++++++++++++
+ .../SourceFiles/tele/tele_sealed_edition.h    | 11 +++++++
+ Telegram/SourceFiles/tele/tele_start_menu.cpp |  4 +--
+ .../SourceFiles/tele/tele_update_buttons.cpp  | 33 ++++---------------
+ 16 files changed, 84 insertions(+), 49 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_edition.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_edition.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 6ca61b379704f849141d4cfb90258882f29dbb5a..783c06b905bda63c770e6a539737d61c13323c15 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -2778,6 +2778,9 @@ endif()
+ target_link_libraries(Telegram PRIVATE tdesktop::lib_quickjs)
+ 
+ set(TELE_BUILD 0 CACHE STRING "tele release number, 0 for local builds")
++if (WIN32 AND (NOT DESKTOP_APP_DISABLE_AUTOUPDATE OR NOT TELE_BUILD STREQUAL "0"))
++    message(FATAL_ERROR "Tele Sealed requires DESKTOP_APP_DISABLE_AUTOUPDATE=ON and TELE_BUILD=0.")
++endif()
+ nice_target_sources(Telegram ${src_loc}
+ PRIVATE
+     settings/settings_tele.cpp
+@@ -3276,6 +3279,8 @@ PRIVATE
+     tele/tele_sealed_send_plan.h
+     tele/tele_sealed_parts.cpp
+     tele/tele_sealed_parts.h
++    tele/tele_sealed_edition.cpp
++    tele/tele_sealed_edition.h
+     tele/tele_sealed_rich_send.cpp
+     tele/tele_sealed_rich_send.h
+     tele/tele_sealed_rich_send_plan.h
+diff --git a/Telegram/Resources/winrc/Telegram.rc b/Telegram/Resources/winrc/Telegram.rc
+index c3451849ca0a097e5e2fc281caae68262ff1317a..1b910856d20a05dfcafeaf1ca657c170b2a6cb3e 100644
+--- a/Telegram/Resources/winrc/Telegram.rc
++++ b/Telegram/Resources/winrc/Telegram.rc
+@@ -61,10 +61,10 @@ BEGIN
+         BLOCK "040904b0"
+         BEGIN
+             VALUE "CompanyName", "Telegram FZ-LLC"
+-            VALUE "FileDescription", "tele"
++            VALUE "FileDescription", "Tele Sealed"
+             VALUE "FileVersion", "7.4.6.0"
+             VALUE "LegalCopyright", "Copyright (C) 2014-2026"
+-            VALUE "ProductName", "tele"
++            VALUE "ProductName", "Tele Sealed"
+             VALUE "ProductVersion", "7.4.6.0"
+         END
+     END
+diff --git a/Telegram/SourceFiles/core/application.cpp b/Telegram/SourceFiles/core/application.cpp
+index 5d759abf2d223d52c36226af57bdcc36849c6879..42cf3f44e83136b3fb456d1dde5531c1f083fc42 100644
+--- a/Telegram/SourceFiles/core/application.cpp
++++ b/Telegram/SourceFiles/core/application.cpp
+@@ -28,6 +28,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "core/sandbox.h"
+ #include "core/local_url_handlers.h"
+ #include "core/launcher.h"
++#include "tele/tele_sealed_edition.h"
+ #include "core/proxy_rotation_manager.h"
+ #include "core/ui_integration.h"
+ #include "core/version.h"
+@@ -2237,6 +2238,9 @@ void Application::RegisterUrlScheme() {
+ 		? u"-workdir \"%1\""_q.arg(cWorkingDir())
+ 		: QString();
+ 
++#ifdef Q_OS_WIN
++	Tele::RegisterSealedUrlScheme(Platform::ExecutablePathForShortcuts(), arguments);
++#else
+ 	base::Platform::RegisterUrlScheme(base::Platform::UrlSchemeDescriptor{
+ 		.executable = Platform::ExecutablePathForShortcuts(),
+ 		.arguments = arguments,
+@@ -2269,6 +2273,7 @@ void Application::RegisterUrlScheme() {
+ 		.displayAppName = AppName.utf16(),
+ 		.displayAppDescription = AppName.utf16(),
+ 	});
++#endif
+ }
+ 
+ bool IsAppLaunched() {
+diff --git a/Telegram/SourceFiles/core/crash_report_window.cpp b/Telegram/SourceFiles/core/crash_report_window.cpp
+index ab95247059977be541d60b7fea9702dc49469981..cfba836b0ecbd3d52f2c161e11d73f3129e0f86a 100644
+--- a/Telegram/SourceFiles/core/crash_report_window.cpp
++++ b/Telegram/SourceFiles/core/crash_report_window.cpp
+@@ -17,6 +17,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "platform/platform_specific.h"
+ #include "base/zlib_help.h"
+ #include "tele/tele_crash.h"
++#include "tele/tele_update_buttons.h"
+ #include "tele/tele_freeze_watchdog.h"
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_notices.h"
+@@ -499,7 +500,7 @@ LastCrashedWindow::LastCrashedWindow(
+ 	connect(&_saveReport, &QPushButton::clicked, [=] { saveReport(); });
+ 	_getApp.setText(Tele::Lower(u"GET THE LATEST VERSION OF TELE"_q));
+ 	connect(&_getApp, &QPushButton::clicked, [=] {
+-		QDesktopServices::openUrl(u"https://github.com/nitreojs/tele/releases/latest"_q);
++		(void)Tele::OpenTeleUpdates();
+ 	});
+ 
+ 	_send.setText(u"SEND CRASH REPORT"_q);
+diff --git a/Telegram/SourceFiles/core/launcher.cpp b/Telegram/SourceFiles/core/launcher.cpp
+index df21a20d1c3628645344cf3f124e51a839a64f5a..c3639a7999ebe884841ef4f86e5779f8685babf0 100644
+--- a/Telegram/SourceFiles/core/launcher.cpp
++++ b/Telegram/SourceFiles/core/launcher.cpp
+@@ -18,6 +18,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "core/sandbox.h"
+ #include "core/version.h"
+ #include "tele/tele_launch_flags.h"
++#include "tele/tele_sealed_edition.h"
+ #include "base/concurrent_timer.h"
+ #include "base/options.h"
+ 
+@@ -344,7 +345,7 @@ void Launcher::init() {
+ 	prepareSettings();
+ 	initQtMessageLogging();
+ 
+-	QApplication::setApplicationName(u"tele"_q);
++	QApplication::setApplicationName(AppName.utf16());
+ 
+ #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+ 	// fallback session management is useless for tdesktop since it doesn't have
+@@ -667,7 +668,7 @@ void Launcher::processArguments() {
+ 
+ 	const auto startUrls = parseResult.value("--", {});
+ 	gStartUrls = startUrls | ranges::views::transform([&](const QString &url) {
+-		return QUrl::fromUserInput(url, _initialWorkingDir);
++		return Tele::SealedLaunchUrl(QUrl::fromUserInput(url, _initialWorkingDir));
+ 	}) | ranges::views::filter(&QUrl::isValid) | ranges::to<QList<QUrl>>;
+ 
+ 	const auto scaleKey = parseResult.value("-scale", {});
+diff --git a/Telegram/SourceFiles/core/version.h b/Telegram/SourceFiles/core/version.h
+index f0fa7a6b325f1a0c878ab6075f2b3b034e55478c..68ec4abd2e6e6415325e2921ec9e50cdeeb23e3e 100644
+--- a/Telegram/SourceFiles/core/version.h
++++ b/Telegram/SourceFiles/core/version.h
+@@ -18,10 +18,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #endif // TDESKTOP_ALLOW_CLOSED_ALPHA
+ 
+ // used in Updater.cpp and Setup.iss for Windows
+-constexpr auto AppId = "{53F49750-6209-4FBF-9CA8-7A333C87D1ED}"_cs;
+-constexpr auto AppNameOld = "Telegram Win (Unofficial)"_cs;
+-constexpr auto AppName = "tele"_cs;
+-constexpr auto AppFile = "tele"_cs;
++constexpr auto AppId = "{A7BE6E00-66E1-4156-8511-0EE5888EDCFA}"_cs;
++constexpr auto AppNameOld = "Tele Sealed"_cs;
++constexpr auto AppName = "Tele Sealed"_cs;
++constexpr auto AppFile = "Tele Sealed"_cs;
+ constexpr auto AppVersion = 7004006;
+ constexpr auto AppVersionStr = "7.4.6";
+ constexpr auto AppBetaVersion = false;
+diff --git a/Telegram/SourceFiles/platform/win/specific_win.cpp b/Telegram/SourceFiles/platform/win/specific_win.cpp
+index 2af0a9c6849d42272693409f45af7883bd265634..136a8642465fe09fb2f494631a356b3d99ad1d3b 100644
+--- a/Telegram/SourceFiles/platform/win/specific_win.cpp
++++ b/Telegram/SourceFiles/platform/win/specific_win.cpp
+@@ -324,10 +324,10 @@ void psDoFixPrevious() {
+ 		HRESULT userDesktopRes = SHGetFolderPath(0, CSIDL_DESKTOPDIRECTORY, 0, SHGFP_TYPE_CURRENT, userDesktopFolder);
+ 		HRESULT commonDesktopRes = SHGetFolderPath(0, CSIDL_COMMON_DESKTOPDIRECTORY, 0, SHGFP_TYPE_CURRENT, commonDesktopFolder);
+ 		if (SUCCEEDED(userDesktopRes)) {
+-			userDesktopLnk = QString::fromWCharArray(userDesktopFolder) + "\\Telegram.lnk";
++			userDesktopLnk = QString::fromWCharArray(userDesktopFolder) + u"/Tele Sealed.lnk"_q;
+ 		}
+ 		if (SUCCEEDED(commonDesktopRes)) {
+-			commonDesktopLnk = QString::fromWCharArray(commonDesktopFolder) + "\\Telegram.lnk";
++			commonDesktopLnk = QString::fromWCharArray(commonDesktopFolder) + u"/Tele Sealed.lnk"_q;
+ 		}
+ 		QFile userDesktopFile(userDesktopLnk), commonDesktopFile(commonDesktopLnk);
+ 		if (QFile::exists(userDesktopLnk) && QFile::exists(commonDesktopLnk) && userDesktopLnk != commonDesktopLnk) {
+diff --git a/Telegram/SourceFiles/platform/win/windows_app_user_model_id.cpp b/Telegram/SourceFiles/platform/win/windows_app_user_model_id.cpp
+index 086b2e6c5a8b447c622d06b71eaedcdf73ccf13f..136b93c97b4a2a78e64f622c420af6d451a162f6 100644
+--- a/Telegram/SourceFiles/platform/win/windows_app_user_model_id.cpp
++++ b/Telegram/SourceFiles/platform/win/windows_app_user_model_id.cpp
+@@ -29,7 +29,7 @@ const PROPERTYKEY pkey_AppUserModel_ToastActivator = { { 0x9F4C2855, 0x9F79, 0x4
+ #ifdef OS_WIN_STORE
+ const WCHAR AppUserModelIdBase[] = L"Telegram.TelegramDesktop.Store";
+ #else // OS_WIN_STORE
+-const WCHAR AppUserModelIdBase[] = L"nitreojs.tele";
++const WCHAR AppUserModelIdBase[] = L"xdxaxa369.TeleSealed";
+ #endif // OS_WIN_STORE
+ 
+ [[nodiscard]] QString PinnedIconsPath() {
+diff --git a/Telegram/SourceFiles/platform/win/windows_toast_activator.h b/Telegram/SourceFiles/platform/win/windows_toast_activator.h
+index 0c859421f6eccbed3ba6b71c07b375478a6eba0e..8ef3dc4ab297015f185c9fdce53cc3f241113c5d 100644
+--- a/Telegram/SourceFiles/platform/win/windows_toast_activator.h
++++ b/Telegram/SourceFiles/platform/win/windows_toast_activator.h
+@@ -12,8 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ 
+ #include "base/platform/win/wrl/wrl_implements_h.h"
+ 
+-// {F11932D3-6110-4BBC-9B02-B2EC07A1BD19}
+-class DECLSPEC_UUID("F11932D3-6110-4BBC-9B02-B2EC07A1BD19") ToastActivator
++class DECLSPEC_UUID("5D508FF6-0072-4694-A744-8AC242D7D181") ToastActivator
+ 	: public ::Microsoft::WRL::RuntimeClass<
+ 		::Microsoft::WRL::RuntimeClassFlags<::Microsoft::WRL::ClassicCom>,
+ 		INotificationActivationCallback,
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 767a91935585932e53bc0f2adc05b80ffa5827c6..8d1c3bb66db35feb6cddab51859052af847174d1 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -64,6 +64,7 @@
+ #include "tele/tele_title_box.h"
+ #include "tele/tele_translations.h"
+ #include "tele/tele_updater.h"
++#include "tele/tele_update_buttons.h"
+ #include "tele/tele_username_aliases.h"
+ #include "tele/tele_volumes.h"
+ #include "ui/boxes/confirm_box.h"
+@@ -1207,7 +1208,6 @@ void AddGroupDivider(SectionBuilder &builder) {
+ }
+ 
+ void AddUpdates(SectionBuilder &builder) {
+-	AddOptionToggle(builder, ::Tele::kOptionAutoUpdate);
+ 	AddOptionToggle(builder, ::Tele::kOptionShowChangelog);
+ 	AddOptionToggle(builder, ::Tele::kOptionClassicUpdateButton);
+ 	if (!Picked) {
+@@ -1255,7 +1255,7 @@ void AddUpdates(SectionBuilder &builder) {
+ 			} else if (::Tele::UpdateReady()) {
+ 				::Tele::RestartToUpdate();
+ 			} else {
+-				::Tele::CheckForUpdates();
++				(void)::Tele::OpenTeleUpdates();
+ 			}
+ 		},
+ 		.keywords = {
+diff --git a/Telegram/SourceFiles/tele/tele_app_name.cpp b/Telegram/SourceFiles/tele/tele_app_name.cpp
+index 960e88b84b93dc7e8be11344bdfd23601babe52e..b6eee9248045f5766d36864113a8f8ab78cc83fc 100644
+--- a/Telegram/SourceFiles/tele/tele_app_name.cpp
++++ b/Telegram/SourceFiles/tele/tele_app_name.cpp
+@@ -1,6 +1,7 @@
+ #include "tele/tele_app_name.h"
+ 
+ #include "lang/lang_keys.h"
++#include "core/version.h"
+ 
+ namespace Tele {
+ namespace {
+@@ -68,9 +69,9 @@ QString AppName(ushort key, QString value) {
+ 	if (!NamesApp(key)) {
+ 		return value;
+ 	}
+-	value.replace(u"Telegram Desktop"_q, u"tele"_q);
++	value.replace(u"Telegram Desktop"_q, ::AppName.utf16());
+ 	if (!NamesServiceToo(key)) {
+-		value.replace(u"Telegram"_q, u"tele"_q);
++		value.replace(u"Telegram"_q, ::AppName.utf16());
+ 	}
+ 	return value;
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_build.cpp b/Telegram/SourceFiles/tele/tele_build.cpp
+index aa20d589d8abf784cd39dc63ddc2a5f7cf01ab50..ebe0317d3ae0e47e3a882256be80190be69ad6ca 100644
+--- a/Telegram/SourceFiles/tele/tele_build.cpp
++++ b/Telegram/SourceFiles/tele/tele_build.cpp
+@@ -1,6 +1,7 @@
+ #include "tele/tele_build.h"
+ 
+ #include "tele/tele_lowercase.h"
++#include "core/version.h"
+ 
+ namespace Tele {
+ 
+@@ -9,9 +10,7 @@ int BuildNumber() {
+ }
+ 
+ QString TitleLabel() {
+-	return (BuildNumber() > 0)
+-		? u"tele #%1"_q.arg(BuildNumber())
+-		: u"tele dev"_q;
++	return ::AppName.utf16();
+ }
+ 
+ QString BuildLabel() {
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_edition.cpp b/Telegram/SourceFiles/tele/tele_sealed_edition.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..9ed8bb20608eef48b5bb48f2e85b4218ef548765
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_edition.cpp
+@@ -0,0 +1,32 @@
++#include "tele/tele_sealed_edition.h"
++
++#include "base/platform/base_platform_url_scheme.h"
++#include "core/version.h"
++
++namespace Tele {
++
++void RegisterSealedUrlScheme(const QString &executable, const QString &arguments) {
++	base::Platform::RegisterUrlScheme({
++		.executable = executable,
++		.arguments = arguments,
++		.protocol = u"tele-sealed"_q,
++		.protocolName = ::AppName.utf16(),
++		.shortAppName = u"xdxaxa369.TeleSealed"_q,
++		.longAppName = ::AppName.utf16(),
++		.displayAppName = ::AppName.utf16(),
++		.displayAppDescription = ::AppName.utf16(),
++	});
++}
++
++QUrl SealedLaunchUrl(QUrl url) {
++	if (url.scheme() == u"tele-sealed"_q) {
++		url.setScheme(u"tg"_q);
++	}
++	return url;
++}
++
++QUrl SealedReleasesUrl() {
++	return QUrl(u"https://github.com/xdxaxa369/tele/releases"_q);
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_edition.h b/Telegram/SourceFiles/tele/tele_sealed_edition.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..8c0b9a46b58cfbebc45c4287a322e9dfca4f1b8f
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_edition.h
+@@ -0,0 +1,11 @@
++#pragma once
++
++#include <QtCore/QUrl>
++
++namespace Tele {
++
++void RegisterSealedUrlScheme(const QString &executable, const QString &arguments);
++[[nodiscard]] QUrl SealedLaunchUrl(QUrl url);
++[[nodiscard]] QUrl SealedReleasesUrl();
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_start_menu.cpp b/Telegram/SourceFiles/tele/tele_start_menu.cpp
+index a7c307f0c016a8cc4a8558654cd3dff96b0894d9..a764c95dfc9a9560735740b8c9d41b27a0fa3fee 100644
+--- a/Telegram/SourceFiles/tele/tele_start_menu.cpp
++++ b/Telegram/SourceFiles/tele/tele_start_menu.cpp
+@@ -1,6 +1,6 @@
+ #include "tele/tele_start_menu.h"
+ 
+-#include "tele/tele_build.h"
++#include "core/version.h"
+ 
+ #ifdef Q_OS_WIN
+ #include "platform/win/windows_app_user_model_id.h"
+@@ -11,7 +11,7 @@
+ namespace Tele {
+ 
+ QString StartMenuShortcutName() {
+-	return BuildNumber() ? u"tele.lnk"_q : u"tele dev.lnk"_q;
++	return ::AppFile.utf16() + u".lnk"_q;
+ }
+ 
+ QString LegacyStartMenuShortcutName() {
+diff --git a/Telegram/SourceFiles/tele/tele_update_buttons.cpp b/Telegram/SourceFiles/tele/tele_update_buttons.cpp
+index 9526021e952d006035050a1af4eb8129dc0aa3df..02821e61a6c7bdddf401f2a0776ec30bc7bff089 100644
+--- a/Telegram/SourceFiles/tele/tele_update_buttons.cpp
++++ b/Telegram/SourceFiles/tele/tele_update_buttons.cpp
+@@ -1,36 +1,17 @@
+ #include "tele/tele_update_buttons.h"
+ 
+-#include "core/application.h"
+-#include "settings/settings_tele.h"
+-#include "tele/tele_updater.h"
+-#include "ui/basic_click_handlers.h"
+-#include "window/window_controller.h"
+-#include "window/window_session_controller.h"
++#include "tele/tele_launch_flags.h"
++#include "tele/tele_sealed_edition.h"
++
++#include <QtGui/QDesktopServices>
+ 
+ namespace Tele {
+ 
+ bool OpenTeleUpdates() {
+-	if (!Core::IsAppLaunched()) {
+-		return false;
+-	}
+-	const auto window = Core::App().activePrimaryWindow();
+-	const auto controller = window ? window->sessionController() : nullptr;
+-	if (!controller
+-		|| CurrentUpdateStatus().state == UpdateState::Disabled) {
+-		UrlClickHandler::Open(u"https://gettele.app"_q);
+-		return true;
+-	}
+-	if (!UpdateReady()) {
+-		CheckForUpdates();
+-	}
+-	for (const auto &[path, type] : ::Settings::TeleSettingsPaths()) {
+-		if (path == u"tele/updates"_q) {
+-			controller->setHighlightControlId(u"tele-check-updates"_q);
+-			controller->showSettings(type);
+-			break;
+-		}
++	if (!UpdatesOffForLaunch()) {
++		QDesktopServices::openUrl(SealedReleasesUrl());
+ 	}
+ 	return true;
+ }
+ 
+-} // namespace Tele
++}
