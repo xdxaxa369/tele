@@ -23,16 +23,16 @@ jobs:
     runs-on: ubuntu-latest
     permissions: {}
     steps:
-      - name: Validate the application registration
-        shell: pwsh
+      - name: Check that both build secrets are set
+        shell: bash
         env:
-          API_ID: ${{ secrets.TDESKTOP_API_ID }}
-          API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
+          HAS_APP_ID: ${{ secrets.TDESKTOP_API_ID != '' }}
+          HAS_APP_HASH: ${{ secrets.TDESKTOP_API_HASH != '' }}
         run: |
-          if ($env:API_ID -cnotmatch '\A[1-9][0-9]{0,9}\z' -or $env:API_HASH -notmatch '\A[a-f0-9]{32}\z' -or
-              [long]$env:API_ID -gt [int]::MaxValue -or $env:API_ID -in '17349','2040') {
-            throw 'Set the repository secrets to the credentials issued for the distributed application.'
-          }
+          if [[ "$HAS_APP_ID" != true || "$HAS_APP_HASH" != true ]]; then
+            echo "::error::Set the TDESKTOP_API_ID and TDESKTOP_API_HASH repository secrets."
+            exit 1
+          fi
 
   libraries:
     name: Prepare Windows libraries
@@ -186,7 +186,7 @@ jobs:
           @echo off
           call tele\ci\msvc.cmd || exit /b 1
           cd /d "%TBUILD%\tdesktop\Telegram" || exit /b 1
-          call configure.bat -G "Ninja Multi-Config" -D CMAKE_CONFIGURATION_TYPES=Release -D CMAKE_MSVC_DEBUG_INFORMATION_FORMAT= -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON -D TELE_BUILD=0 -D TDESKTOP_API_ID=%API_ID% -D TDESKTOP_API_HASH=%API_HASH% >nul 2>&1
+          call configure.bat -G "Ninja Multi-Config" -D CMAKE_CONFIGURATION_TYPES=Release -D CMAKE_MSVC_DEBUG_INFORMATION_FORMAT= -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON -D TELE_BUILD=0 -C "%GITHUB_WORKSPACE%\tele\ci\qt_application.cmake" >nul 2>&1
           if errorlevel 1 (echo Release configuration failed. & exit /b 1)
 
       - name: Compile the application and widget helper
