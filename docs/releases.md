@@ -2,7 +2,17 @@
 
 every tele patch, grouped by the release that brought it, newest first. [features](features.md) has the same rows grouped by settings page. release notes and the in-app what's new are made from these rows, so their format is strict: see [the patch row](development.md#the-patch-row).
 
-all 414 patches, newest release first.
+all 419 patches, newest release first.
+
+### QT (Quantum-Tele) preview
+
+| # | what it does | where to toggle |
+|---|---|---|
+| [397](../patches/tdesktop/0397-feat-encrypt-private-messages-and-files.patch) | encrypt messages and files in private chats and saved messages, with verified keys, local search and password-protected backups | QT → debug → encrypted messages (experimental), off |
+| [398](../patches/tdesktop/0398-feat-run-quantum-tele-alongside-existing-windows-cli.patch) | run QT alongside other Windows clients with its own shortcuts, notifications, link handler and manual updates | always on |
+| [399](../patches/tdesktop/0399-feat-simplify-encryption-setup-and-key-backups.patch) | shorter encryption dialogs, fingerprint verification and direct password-protected key backup and restore | chat → ⋯ → encryption |
+| [400](../patches/tdesktop/0400-fix-keep-manually-deleted-messages-until-their-auto-.patch) | keep manually deleted messages in timed chats until their original expiry, including after a restart | QT → messages → keep deleted messages |
+| [401](../patches/tdesktop/0401-feat-use-the-black-telegram-plane-for-qt-on-windows.patch) | use the Telegram paper plane on a black circle as the QT icon on Windows | default icon |
 
 ### [tele 32](https://github.com/nitreojs/tele/releases/tag/v7.5.1-tele.32)
 
