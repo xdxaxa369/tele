@@ -1,0 +1,366 @@
+name: QT (Quantum-Tele) Windows release
+
+on:
+  push:
+    tags:
+      - 'qt-v[0-9]+.[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qt-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TBUILD: D:/TBuild
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  registration:
+    name: Check release configuration
+    if: github.repository == 'xdxaxa369/tele' && !github.event.deleted
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Validate the application registration
+        shell: pwsh
+        env:
+          API_ID: ${{ secrets.TDESKTOP_API_ID }}
+          API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
+        run: |
+          if ($env:API_ID -cnotmatch '\A[1-9][0-9]{0,9}\z' -or $env:API_HASH -notmatch '\A[a-f0-9]{32}\z' -or
+              [long]$env:API_ID -gt [int]::MaxValue -or $env:API_ID -in '17349','2040') {
+            throw 'Set the repository secrets to the credentials issued for the distributed application.'
+          }
+
+  libraries:
+    name: Prepare Windows libraries
+    needs: registration
+    runs-on: windows-latest
+    timeout-minutes: 360
+    outputs:
+      libraries: ${{ steps.cache-key.outputs.key }}-ready
+    steps:
+      - &checkout
+        name: Check out the tagged patch queue
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: tele
+          persist-credentials: false
+
+      - &source
+        name: Prepare the tagged source
+        shell: bash
+        run: |
+          set -euo pipefail
+          upstream=$(tr -d '\r\n' < tele/UPSTREAM)
+          [[ "$TAG" =~ ^qt-(v[0-9]+\.[0-9]+\.[0-9]+)\.[0-9]+$ && "${BASH_REMATCH[1]}" == "$upstream" ]]
+          mkdir -p "$TBUILD/Libraries"
+          git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$upstream" \
+            --recurse-submodules --shallow-submodules https://github.com/telegramdesktop/tdesktop.git "$TBUILD/tdesktop"
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          python tele/tele.py --tdesktop "$TBUILD/tdesktop" apply
+          doc="$TBUILD/tdesktop/docs/building-win.md"
+          sdk=$(grep -oE '\*\*[0-9.]+\*\* SDK version' "$doc" | grep -oE '[0-9][0-9.]*' | head -1)
+          toolset=$(grep -oE 'vcvars_ver=[0-9.]+' "$doc" | head -1 | cut -d= -f2)
+          echo "SDK=$sdk" >> "$GITHUB_ENV"
+          echo "VCVARS_VER=$toolset" >> "$GITHUB_ENV"
+
+      - name: Identify the libraries for this toolchain
+        id: cache-key
+        shell: bash
+        run: |
+          prepare=$(sha256sum < "$TBUILD/tdesktop/Telegram/build/prepare/prepare.py" | cut -c1-20)
+          queue=$(git -C tele rev-parse HEAD:patches)
+          echo "key=qt-win64-libs-$GITHUB_RUN_ID-$SDK-$VCVARS_VER-$prepare-$queue" >> "$GITHUB_OUTPUT"
+
+      - name: Restore prepared libraries
+        id: restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: &libraries |
+            D:/TBuild/ThirdParty
+            D:/TBuild/Libraries
+          key: ${{ steps.cache-key.outputs.key }}-ready
+          restore-keys: ${{ steps.cache-key.outputs.key }}-partial-
+
+      - name: Install ATL for the selected toolset
+        if: steps.restore.outputs.cache-hit != 'true'
+        timeout-minutes: 20
+        shell: pwsh
+        run: |
+          $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer"
+          $vs = & "$installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $header = "$vs\VC\Tools\MSVC\$env:VCVARS_VER.*\atlmfc\include\atlbase.h"
+          if (Test-Path $header) { exit 0 }
+          $components = @{ '14.44' = 'Microsoft.VisualStudio.Component.VC.14.44.17.14.ATL' }
+          $component = $components[$env:VCVARS_VER]
+          if (!$component) { throw "No ATL component configured for MSVC $env:VCVARS_VER." }
+          $process = Start-Process -WindowStyle Hidden -Wait -PassThru "$installer\vs_installer.exe" -ArgumentList @(
+            'modify', '--installPath', ('"{0}"' -f $vs), '--add', $component, '--quiet', '--norestart', '--nocache')
+          if ($process.ExitCode -notin 0,3010 -or !(Test-Path $header)) { throw 'Could not install ATL.' }
+
+      - name: Configure dependency preparation
+        if: steps.restore.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sed -i '/CMAKE_${lang}_FLAGS_DEBUG_INIT/s/${_Zi}//' "$PROGRAMFILES"/CMake/share/cmake*/Modules/Platform/Windows-MSVC.cmake
+          if nuget sources List | grep -Fq 'Microsoft Visual Studio Offline Packages'; then
+            nuget sources Disable -Name 'Microsoft Visual Studio Offline Packages'
+          fi
+          if ! nuget sources List -Format Short | grep -Fiq 'https://api.nuget.org/v3/index.json'; then
+            nuget sources Add -Name nuget.org -Source https://api.nuget.org/v3/index.json
+          fi
+
+      - name: Build the Release libraries
+        id: prepare
+        if: steps.restore.outputs.cache-hit != 'true'
+        timeout-minutes: 295
+        shell: cmd
+        run: |
+          call tele\ci\msvc.cmd || exit /b 1
+          set "libs=%TBUILD%\Libraries\win64"
+          if exist "%libs%\cache_keys\tdesktop_rust" if not exist "%libs%\tdesktop_rust\out\src\wallet_engine\wallet_engine.cpp" del "%libs%\cache_keys\tdesktop_rust"
+          for %%s in (tlottie wallet-engine) do if exist "%libs%\cache_keys\%%s" if not exist "%libs%\%%s\Cargo.toml" del "%libs%\cache_keys\%%s"
+          call "%TBUILD%\tdesktop\Telegram\build\prepare\win.bat" silent || exit /b 1
+
+      - name: Keep the files used by the application build
+        id: trim
+        if: always() && steps.prepare.outcome != 'skipped' && steps.prepare.outcome != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd /d/TBuild/Libraries/win64
+          [[ "$(pwd -P)" == /d/TBuild/Libraries/win64 ]]
+          find . '(' '(' ! '(' -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' \
+            -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' \
+            -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/nv-codec-headers/*' -o -path '*/src/wallet_engine/*' \
+            ')' -type f ')' -o -empty ')' -delete
+
+      - name: Save prepared libraries
+        if: always() && steps.prepare.outcome == 'success' && steps.trim.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: *libraries
+          key: ${{ steps.cache-key.outputs.key }}-ready
+
+      - name: Save completed dependency stages for a retry
+        if: always() && steps.prepare.outcome != 'success' && steps.trim.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: *libraries
+          key: ${{ steps.cache-key.outputs.key }}-partial-${{ github.run_id }}-${{ github.run_attempt }}
+
+  build:
+    name: Build Windows x64
+    needs: libraries
+    runs-on: windows-latest
+    timeout-minutes: 360
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - *checkout
+      - *source
+      - name: Restore the libraries prepared for this run
+        id: libraries
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: *libraries
+          key: ${{ needs.libraries.outputs.libraries }}
+          fail-on-cache-miss: true
+
+      - name: Check the exact prepared library key
+        if: steps.libraries.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: throw 'The prepared dependency cache for this release run was unavailable.'
+
+      - name: Configure the independent Release build
+        shell: cmd
+        env:
+          API_ID: ${{ secrets.TDESKTOP_API_ID }}
+          API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
+        run: |
+          @echo off
+          call tele\ci\msvc.cmd || exit /b 1
+          cd /d "%TBUILD%\tdesktop\Telegram" || exit /b 1
+          call configure.bat -G "Ninja Multi-Config" -D CMAKE_CONFIGURATION_TYPES=Release -D CMAKE_MSVC_DEBUG_INFORMATION_FORMAT= -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON -D TELE_BUILD=0 -D TDESKTOP_API_ID=%API_ID% -D TDESKTOP_API_HASH=%API_HASH% >nul 2>&1
+          if errorlevel 1 (echo Release configuration failed. & exit /b 1)
+
+      - name: Compile the application and widget helper
+        shell: cmd
+        run: |
+          @echo off
+          call tele\ci\msvc.cmd || exit /b 1
+          set "TMP=%RUNNER_TEMP%"
+          set "TEMP=%RUNNER_TEMP%"
+          cmake --build "%TBUILD%\tdesktop\out" --config Release --parallel --target Telegram >"%RUNNER_TEMP%\qt-compile.log" 2>&1
+          if errorlevel 1 (echo The Windows Release build failed. & exit /b 1)
+
+      - name: Report compiler error locations
+        if: failure()
+        shell: pwsh
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'qt-compile.log'
+          if (Test-Path -LiteralPath $log) {
+            $pattern = '(?i)([a-z_][a-z0-9_]*\.(?:cpp|c|h|hpp))\((\d+)(?:,\d+)?\)\s*:\s*(?:fatal )?error (C\d{4})\b|\berror (LNK\d{4})\b'
+            Select-String -LiteralPath $log -Pattern $pattern | Select-Object -First 20 | ForEach-Object {
+              $groups = $_.Matches[0].Groups
+              if ($groups[1].Success) { Write-Output ("{0}({1}): {2}" -f $groups[1].Value,$groups[2].Value,$groups[3].Value) }
+              else { Write-Output $groups[4].Value }
+            }
+          }
+
+      - name: Package and checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          archive="${TAG}-win64.zip"
+          python tele/ci/qt_windows.py package "$TBUILD/tdesktop/out/Release" "dist/$archive"
+          cd dist
+          sha256sum --check --strict "$archive.sha256"
+
+      - name: Check startup with the packaged portable profile
+        shell: pwsh
+        env:
+          QT_OPENGL: software
+        run: |
+          $temp = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')
+          $stage = Join-Path $temp ("qt-startup-" + [guid]::NewGuid().ToString('N'))
+          $app = Join-Path $stage 'QT'
+          $profile = Join-Path $app 'TelegramForcePortable'
+          $exe = Join-Path $app 'QT.exe'
+          $programs = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
+          $shell = New-Object -ComObject WScript.Shell
+          function Read-ProtocolCommand([string]$protocol) {
+            $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Software\Classes\$protocol\shell\open\command")
+            if ($null -ne $key) {
+              try { return $key.GetValue('', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) }
+              finally { $key.Dispose() }
+            }
+          }
+          function Get-StockIntegration {
+            $state = [ordered]@{}
+            foreach ($scheme in 'tg','ton','tonsite') {
+              foreach ($protocol in $scheme,"tdesktop.$scheme") {
+                $state[$protocol] = Read-ProtocolCommand $protocol
+              }
+            }
+            foreach ($name in 'tele.lnk','tele dev.lnk') {
+              $shortcut = Join-Path $programs $name
+              if (Test-Path -LiteralPath $shortcut -PathType Leaf) { $state[$name] = $shell.CreateShortcut($shortcut).TargetPath }
+            }
+            return (ConvertTo-Json -InputObject $state -Compress)
+          }
+          function Test-QtRegistration {
+            $command = '^"' + [regex]::Escape($exe) + '"\s+--\s+"%1"$'
+            foreach ($protocol in 'quantum-tele','xdxaxa369.QuantumTele.quantum-tele') {
+              if ((Read-ProtocolCommand $protocol) -notmatch $command) { return $false }
+            }
+            return $true
+          }
+          $stockBefore = Get-StockIntegration
+          $process = $null
+          try {
+            Expand-Archive -LiteralPath "dist/$env:TAG-win64.zip" -DestinationPath $stage
+            if (!(Test-Path $profile -PathType Container) -or (Get-ChildItem -LiteralPath $profile -Force)) {
+              throw 'The packaged portable profile must be empty.'
+            }
+            $outsideProfile = {
+              Get-ChildItem -LiteralPath $stage -Recurse -Force | Where-Object {
+                !$_.FullName.StartsWith("$profile\", [StringComparison]::OrdinalIgnoreCase)
+              } | ForEach-Object FullName | Sort-Object
+            }
+            $before = & $outsideProfile
+            $process = Start-Process -FilePath $exe -WorkingDirectory $stage -ArgumentList '-debug','-teleoffline' -WindowStyle Hidden -PassThru
+            $deadline = [datetime]::UtcNow.AddSeconds(90)
+            do {
+              if ($process.HasExited) { throw "The application exited during startup ($($process.ExitCode))." }
+              $ready = (Test-Path "$profile/tdata" -PathType Container) -and
+                (Select-String -Path "$profile/DebugLogs/log*.txt" -Pattern 'Application Info: showing.' -SimpleMatch -Quiet -ErrorAction SilentlyContinue)
+              if ($ready -and (Test-QtRegistration)) { break }
+              Start-Sleep -Seconds 1
+            } while ([datetime]::UtcNow -lt $deadline)
+            if (!$ready) { throw 'The application did not reach its first window with the portable profile.' }
+            if (!(Test-QtRegistration)) { throw 'The quantum-tele link registrations did not point to the packaged executable.' }
+            Start-Sleep -Seconds 3
+            if ($process.HasExited) { throw 'The application exited after creating its first window.' }
+            if (Compare-Object $before (& $outsideProfile)) { throw 'The application created files outside the portable profile in the staging directory.' }
+          } finally {
+            if ($process -and !$process.HasExited) {
+              $process.Kill($true)
+              $process.WaitForExit()
+            }
+            if (([IO.Path]::GetDirectoryName($stage) -eq $temp) -and (Test-Path -LiteralPath $stage)) {
+              Remove-Item -LiteralPath $stage -Recurse -Force
+            }
+          }
+          if ($stockBefore -cne (Get-StockIntegration)) { throw 'Startup changed a stock Windows link command or Start menu shortcut target.' }
+
+      - name: Upload the release files
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: qt-windows-${{ github.run_attempt }}
+          path: |
+            dist/${{ env.TAG }}-win64.zip
+            dist/${{ env.TAG }}-win64.zip.sha256
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish the Windows prerelease
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - *checkout
+      - name: Download this build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          path: dist
+          merge-multiple: true
+
+      - name: Publish to the fork
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd dist
+          archive="${TAG}-win64.zip"
+          checksum="$archive.sha256"
+          sha256sum "$archive" | cmp - "$checksum"
+          notes=../tele/docs/qt-release-notes.md
+          title="QT (Quantum-Tele) for Windows ${TAG#qt-}"
+          test -s "$notes"
+          remote=$(git ls-remote --exit-code "https://github.com/$GH_REPO.git" "refs/tags/$TAG" "refs/tags/$TAG^{}" | tail -1 | cut -f1)
+          [[ "$remote" == "$(git -C ../tele rev-parse HEAD)" ]]
+          if ! release=$(gh release view "$TAG" --json isDraft,isPrerelease,assets 2>/dev/null); then
+            gh release create "$TAG" "$archive" "$checksum" --verify-tag --prerelease --latest=false --title "$title" --notes-file "$notes"
+            exit 0
+          fi
+          draft=$(jq -r '.isDraft' <<< "$release")
+          jq -e --arg zip "$archive" --arg sum "$checksum" \
+            '(.isDraft or .isPrerelease) and all(.assets[]; .name == $zip or .name == $sum)' <<< "$release" >/dev/null
+          for file in "$archive" "$checksum"; do
+            existing=$(jq -r --arg file "$file" '.assets[] | select(.name == $file) | .digest' <<< "$release")
+            if [[ -n "$existing" ]]; then
+              [[ "$existing" == "sha256:$(sha256sum < "$file" | cut -d' ' -f1)" ]]
+            elif [[ "$draft" == true ]]; then
+              gh release upload "$TAG" "$file"
+            else
+              echo "::error::The published prerelease is missing $file."
+              exit 1
+            fi
+          done
+          if [[ "$draft" == true ]]; then
+            gh release edit "$TAG" --draft=false --prerelease --latest=false --title "$title" --notes-file "$notes"
+          fi
