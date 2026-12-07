@@ -2,7 +2,14 @@
 
 every tele patch, grouped by the release that brought it, newest first. [features](features.md) has the same rows grouped by settings page. release notes and the in-app what's new are made from these rows, so their format is strict: see [the patch row](development.md#the-patch-row).
 
-all 419 patches, newest release first.
+all 421 patches, newest release first.
+
+### QT (Quantum-Tele) v7.5.1.3
+
+| # | what it does | where to toggle |
+|---|---|---|
+| [402](../patches/tdesktop/0402-fix-keep-deleted-messages-across-accounts-and-chat-t.patch) | retain deleted messages per account, including when a deletion arrives before the message; kept copies survive chat auto-delete and default to staying after restart | QT → messages → keep deleted messages, off |
+| [403](../patches/tdesktop/0403-feat-calculate-math-units-and-telegram-stars-on-devi.patch) | calculate arithmetic and unit conversions locally, including a fixed 1,000 Telegram Stars to 15 USD rate; type `90 mins=` for an inline result | QT → sending → calculate with calcmula.app → calculate on this device first, off |
 
 ### QT (Quantum-Tele) preview
 
@@ -11,7 +18,7 @@ all 419 patches, newest release first.
 | [397](../patches/tdesktop/0397-feat-encrypt-private-messages-and-files.patch) | encrypt messages and files in private chats and saved messages, with verified keys, local search and password-protected backups | QT → debug → encrypted messages (experimental), off |
 | [398](../patches/tdesktop/0398-feat-run-quantum-tele-alongside-existing-windows-cli.patch) | run QT alongside other Windows clients with its own shortcuts, notifications, link handler and manual updates | always on |
 | [399](../patches/tdesktop/0399-feat-simplify-encryption-setup-and-key-backups.patch) | shorter encryption dialogs, fingerprint verification and direct password-protected key backup and restore | chat → ⋯ → encryption |
-| [400](../patches/tdesktop/0400-fix-keep-manually-deleted-messages-until-their-auto-.patch) | keep manually deleted messages in timed chats until their original expiry, including after a restart | QT → messages → keep deleted messages |
+| [400](../patches/tdesktop/0400-fix-keep-manually-deleted-messages-until-their-auto-.patch) | first version of timed-chat retention; patch 402 removes the chat deadline from kept copies | QT → messages → keep deleted messages |
 | [401](../patches/tdesktop/0401-feat-use-the-black-telegram-plane-for-qt-on-windows.patch) | use the Telegram paper plane on a black circle as the QT icon on Windows | default icon |
 
 ### [tele 32](https://github.com/nitreojs/tele/releases/tag/v7.5.1-tele.32)

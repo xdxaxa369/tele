@@ -1,0 +1,908 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 17:49:59 +0100
+Subject: [PATCH] fix: keep deleted messages across accounts and chat timers
+
+---
+ Telegram/CMakeLists.txt                       |   1 +
+ Telegram/Resources/tele/translations/ru.json  |   4 +-
+ Telegram/Resources/tele/translations/uk.json  |   4 +-
+ Telegram/SourceFiles/data/data_session.cpp    |   5 +
+ Telegram/SourceFiles/history/history_item.cpp |   8 +-
+ .../SourceFiles/settings/settings_tele.cpp    |   3 +-
+ Telegram/SourceFiles/tele/tele_deleted.cpp    |  25 ++-
+ Telegram/SourceFiles/tele/tele_deleted.h      |   2 +
+ .../SourceFiles/tele/tele_kept_expiry.cpp     |   7 +-
+ Telegram/SourceFiles/tele/tele_kept_expiry.h  |  12 ++
+ Telegram/SourceFiles/tele/tele_kept_pending.h |  77 +++++++
+ Telegram/SourceFiles/tele/tele_kept_store.cpp | 193 +++++++++++++-----
+ Telegram/SourceFiles/tele/tele_kept_store.h   |   5 +
+ Telegram/SourceFiles/tele/tele_options.cpp    |  11 +-
+ Telegram/SourceFiles/tele/tele_options.h      |   1 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |   2 +-
+ 16 files changed, 291 insertions(+), 69 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_kept_pending.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index e6560fe3a9ce2eb89e2ffbed70d27761b7e35887..2f364706314a22a72793b5557cdc0e9dd644a873 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3244,6 +3244,7 @@ PRIVATE
+     tele/tele_kept_chats.h
+     tele/tele_kept_expiry.cpp
+     tele/tele_kept_expiry.h
++    tele/tele_kept_pending.h
+     tele/tele_kept_store.cpp
+     tele/tele_kept_store.h
+     tele/tele_list_keys.cpp
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index d8905977a300fad1bfdba7c31d3f5f816d61ea6e..8d5766ea2727d4f730dfabc2b60c4385546a8cd5 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -35,6 +35,7 @@
+ 		" leads out of the script's file area": " ведёт за пределы файловой области скрипта",
+ 		" maps '": " направляет '",
+ 		" to ": " в ",
++		"By default, deleted messages stay forever and edit history stays for 7 days.": "По умолчанию удалённые сообщения хранятся бессрочно, а история изменений — 7 дней.",
+ 		"\"%1\" needs the grant %2 to send an inline result. Allow it on the script's page in the Scripts manager.": "Скрипту «%1» нужно разрешение %2, чтобы отправить результат инлайн-бота. Выдайте его на странице скрипта в менеджере скриптов.",
+ 		"\"%1\" needs the grant %2 to send from the panel. Allow it on the script's page in the Scripts manager.": "Скрипту «%1» нужно разрешение %2, чтобы отправлять сообщения из панели. Выдайте его на странице скрипта в менеджере скриптов.",
+ 		"\"{app}\" {uri}": "\"{app}\" {uri}",
+@@ -594,7 +595,6 @@
+ 		"Apple Maps": "Apple Maps",
+ 		"ApplicationName": "ApplicationName",
+ 		"Applies to chats opened after the change.": "Действует для чатов, открытых после изменения.",
+-		"Applies to deleted messages and edit history kept after restart.": "Для удалённых сообщений и истории изменений, которые сохраняются после перезапуска.",
+ 		"Applies to links you paste into a message.": "Для ссылок, которые вы вставляете в сообщение.",
+ 		"Applies when folders show icons only.": "Действует, когда папки показаны только значками.",
+ 		"Apply media settings to stories": "Применять настройки медиа к историям",
+@@ -1054,7 +1054,7 @@
+ 		"Download folder": "Папка загрузок",
+ 		"Download the file first.": "Сначала скачайте файл.",
+ 		"Download updates from the Quantum-Tele releases page.": "Скачивайте обновления со страницы релизов Quantum-Tele.",
+-		"Downloaded media is copied too, up to 200 MB per account.": "Загруженные медиа тоже копируются, до 200 МБ на аккаунт.",
++		"Downloaded attachments and saved edits share 200 MB per account.": "Загруженные вложения и сохранённая история изменений используют общий лимит 200 МБ на аккаунт.",
+ 		"Downloading %1...": "Загрузка %1...",
+ 		"Downloading %1: %2%": "Загрузка %1: %2%",
+ 		"Downloading %1…": "Загрузка %1…",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index 0046b9af733176c2f1aeefdcd5a33760391751be..9a8983c5b7f075f0e9f9715fb96f6f496dcc3903 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -35,6 +35,7 @@
+ 		" leads out of the script's file area": " веде за межі файлової області скрипта",
+ 		" maps '": " спрямовує '",
+ 		" to ": " в ",
++		"By default, deleted messages stay forever and edit history stays for 7 days.": "За замовчуванням видалені повідомлення зберігаються безстроково, а історія змін — 7 днів.",
+ 		"\"%1\" needs the grant %2 to send an inline result. Allow it on the script's page in the Scripts manager.": "Скрипту «%1» потрібен дозвіл %2, щоб надіслати інлайн-результат. Дозвольте його на сторінці скрипта в менеджері скриптів.",
+ 		"\"%1\" needs the grant %2 to send from the panel. Allow it on the script's page in the Scripts manager.": "Скрипту «%1» потрібен дозвіл %2, щоб надсилати з панелі. Дозвольте його на сторінці скрипта в менеджері скриптів.",
+ 		"\"{app}\" {uri}": "\"{app}\" {uri}",
+@@ -594,7 +595,6 @@
+ 		"Apple Maps": "Apple Maps",
+ 		"ApplicationName": "ApplicationName",
+ 		"Applies to chats opened after the change.": "Діє для чатів, відкритих після зміни.",
+-		"Applies to deleted messages and edit history kept after restart.": "Для видалених повідомлень та історії змін, збережених після перезапуску.",
+ 		"Applies to links you paste into a message.": "Для посилань, які ви вставляєте в повідомлення.",
+ 		"Applies when folders show icons only.": "Діє, коли папки показано лише значками.",
+ 		"Apply media settings to stories": "Застосовувати налаштування медіа до історій",
+@@ -1054,7 +1054,7 @@
+ 		"Download folder": "Папка завантажень",
+ 		"Download the file first.": "Спершу завантажте файл.",
+ 		"Download updates from the Quantum-Tele releases page.": "Завантажуйте оновлення зі сторінки випусків Quantum-Tele.",
+-		"Downloaded media is copied too, up to 200 MB per account.": "Завантажені медіа теж копіюються, до 200 МБ на акаунт.",
++		"Downloaded attachments and saved edits share 200 MB per account.": "Завантажені вкладення та збережена історія змін мають спільний ліміт 200 МБ на акаунт.",
+ 		"Downloading %1...": "Завантаження %1...",
+ 		"Downloading %1: %2%": "Завантаження %1: %2%",
+ 		"Downloading %1…": "Завантаження %1…",
+diff --git a/Telegram/SourceFiles/data/data_session.cpp b/Telegram/SourceFiles/data/data_session.cpp
+index 1e980bc26362922fecce956ebb47f3db5b29e171..a4fc7e1b3755b71ef523c0440f806bbfbf9a9d00 100644
+--- a/Telegram/SourceFiles/data/data_session.cpp
++++ b/Telegram/SourceFiles/data/data_session.cpp
+@@ -100,6 +100,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/scripting/tele_script_peers.h"
+ #include "tele/tele_badges.h"
+ #include "tele/tele_deleted.h"
++#include "tele/tele_kept_store.h"
+ #include "tele/tele_kept_chats.h"
+ #include "tele/tele_local_folders.h"
+ #include "tele/tele_local_pins.h"
+@@ -3269,6 +3270,7 @@ void Session::registerMessage(not_null<HistoryItem*> item) {
+ 	if (!peerIsChannel(peerId) && IsServerMsgId(itemId)) {
+ 		_nonChannelMessages.emplace(itemId, item);
+ 	}
++	Tele::CheckPendingDeleted(item);
+ }
+ 
+ void Session::registerMessageTTL(TimeId when, not_null<HistoryItem*> item) {
+@@ -3328,6 +3330,7 @@ void Session::checkTTLs() {
+ 		}
+ 		expired.insert(expired.end(), items.begin(), items.end());
+ 	}
++	Tele::KeepDeleted(expired);
+ 	if (!expired.empty()) {
+ 		notifyItemsAboutToBeDestroyed(expired);
+ 		for (const auto &item : expired) {
+@@ -3456,6 +3459,7 @@ void Session::processMessagesDeleted(
+ 		PeerId peerId,
+ 		const QVector<MTPint> &data) {
+ 	Tgw::ClearMessagesStorage(_session, peerId, data);
++	Tele::RememberMissingDeleted(_session, peerId, data);
+ 	const auto list = messagesList(peerId);
+ 	const auto affected = historyLoaded(peerId);
+ 	if (!list && !affected) {
+@@ -3491,6 +3495,7 @@ void Session::processMessagesDeleted(
+ 
+ void Session::processNonChannelMessagesDeleted(const QVector<MTPint> &data) {
+ 	Tgw::ClearNonChannelStorage(_session, data);
++	Tele::RememberMissingDeleted(_session, PeerId(), data);
+ 	auto toDestroy = std::vector<not_null<HistoryItem*>>();
+ 	auto historiesToCheck = base::flat_set<not_null<History*>>();
+ 	for (const auto &messageId : data) {
+diff --git a/Telegram/SourceFiles/history/history_item.cpp b/Telegram/SourceFiles/history/history_item.cpp
+index 7eeeec94a71f814e77cb3056adb25393e175caa9..bdf7cabb9a2cfc7dfc7ff1e67c92966812679ee4 100644
+--- a/Telegram/SourceFiles/history/history_item.cpp
++++ b/Telegram/SourceFiles/history/history_item.cpp
+@@ -4554,6 +4554,9 @@ bool HistoryItem::canUpdateDate() const {
+ }
+ 
+ void HistoryItem::applyTTL(TimeId destroyAt) {
++	if (destroyAt && Tele::IgnoreKeptTTL(this)) {
++		return;
++	}
+ 	if (destroyAt && isTtlCoveredMedia()) {
+ 		const auto selfdestruct = Get<HistoryServiceSelfDestruct>();
+ 		const auto armed = selfdestruct
+@@ -4571,8 +4574,9 @@ void HistoryItem::applyTTL(TimeId destroyAt) {
+ 		return;
+ 	} else if (base::unixtime::now() >= _ttlDestroyAt) {
+ 		const auto session = &_history->session();
+-		crl::on_main(session, [session, id = fullId()]{
+-			if (const auto item = session->data().message(id)) {
++		crl::on_main(session, [session, id = fullId(), destroyAt] {
++			if (const auto item = session->data().message(id)
++				; item && Tele::ShouldDestroyForTTL(item, destroyAt)) {
+ 				session->data().destroyMessageWithCacheCleanup(item);
+ 			}
+ 		});
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index b72af2412920ecebc1ae3680f2508efef1be4298..d0c2052e3245dde2948db422780e876390b4d159 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3273,8 +3273,9 @@ void AddSavedHistory(SectionBuilder &builder) {
+ 		::Tele::SetSavedHistoryPeriod,
+ 		::Tele::SavedHistoryPeriodValue,
+ 		{
++			{ QString(), u"Default"_q },
+ 			{ u"1"_q, u"1 day"_q },
+-			{ QString(), u"7 days"_q },
++			{ u"7"_q, u"7 days"_q },
+ 			{ u"30"_q, u"30 days"_q },
+ 			{ u"forever"_q, u"Forever"_q },
+ 		},
+diff --git a/Telegram/SourceFiles/tele/tele_deleted.cpp b/Telegram/SourceFiles/tele/tele_deleted.cpp
+index 3d1c19a9fea76f7d4fe1677c320daf66f3f2cdf9..f9ee45490e71c54a506eb05fe7e0b2108881a181 100644
+--- a/Telegram/SourceFiles/tele/tele_deleted.cpp
++++ b/Telegram/SourceFiles/tele/tele_deleted.cpp
+@@ -1,5 +1,6 @@
+ #include "tele/tele_deleted.h"
+ 
++#include "base/unixtime.h"
+ #include "core/application.h"
+ #include "data/data_histories.h"
+ #include "data/data_forum.h"
+@@ -330,11 +331,12 @@ void Keep(
+ 	}
+ 	auto kept = std::vector<not_null<HistoryItem*>>();
+ 	items.erase(ranges::remove_if(items, [&](not_null<HistoryItem*> item) {
+-		if (!Keepable(item)
+-			|| !Wanted(item)
+-			|| (own && IsKeptDeleted(item))) {
++		if (!Keepable(item) || !Wanted(item)) {
+ 			return false;
++		} else if (IsKeptDeleted(item) && (own || !withChat)) {
++			return !own;
+ 		}
++		item->applyTTL(0);
+ 		const auto history = item->history();
+ 		const auto session = not_null<Main::Session*>(&history->session());
+ 		SessionItems(session)[history].emplace(item->id, item);
+@@ -392,6 +394,22 @@ void KeepDeleted(std::vector<not_null<HistoryItem*>> &items) {
+ 	Keep(items, false, false);
+ }
+ 
++bool IgnoreKeptTTL(not_null<const HistoryItem*> item) {
++	return IsKeptDeleted(item) && CanKeepDeletedItem(*item);
++}
++
++bool ShouldDestroyForTTL(not_null<HistoryItem*> item, TimeId deadline) {
++	if (item->ttlDestroyAt() != deadline) {
++		return false;
++	} else if (base::unixtime::now() < deadline) {
++		item->applyTTL(deadline);
++		return false;
++	}
++	auto expired = std::vector<not_null<HistoryItem*>>{ item };
++	KeepDeleted(expired);
++	return !expired.empty();
++}
++
+ void KeepOwnDeleted(std::vector<not_null<HistoryItem*>> &items) {
+ 	Keep(items, true, false);
+ }
+@@ -438,6 +456,7 @@ void KeepRecovered(std::vector<not_null<HistoryItem*>> &items) {
+ 			return false;
+ 		}
+ 		const auto history = item->history();
++		item->applyTTL(0);
+ 		SessionItems(&history->session())[history].emplace(item->id, item);
+ 		StoreKeptDeleted(item, false);
+ 		histories.emplace(history);
+diff --git a/Telegram/SourceFiles/tele/tele_deleted.h b/Telegram/SourceFiles/tele/tele_deleted.h
+index 9548d83d11aa8d39bfdcd1fd46b1d284f9a82d47..a4cf9a4d2059bf618568f62c46c02169c14a271d 100644
+--- a/Telegram/SourceFiles/tele/tele_deleted.h
++++ b/Telegram/SourceFiles/tele/tele_deleted.h
+@@ -14,6 +14,8 @@ struct ChatPaintContext;
+ namespace Tele {
+ 
+ void KeepDeleted(std::vector<not_null<HistoryItem*>> &items);
++[[nodiscard]] bool ShouldDestroyForTTL(not_null<HistoryItem*> item, TimeId deadline);
++[[nodiscard]] bool IgnoreKeptTTL(not_null<const HistoryItem*> item);
+ void KeepOwnDeleted(std::vector<not_null<HistoryItem*>> &items);
+ void KeepRecovered(std::vector<not_null<HistoryItem*>> &items);
+ void KeepWithChat(std::vector<not_null<HistoryItem*>> &items, bool own);
+diff --git a/Telegram/SourceFiles/tele/tele_kept_expiry.cpp b/Telegram/SourceFiles/tele/tele_kept_expiry.cpp
+index 5bb84c24fa63904faf98a6d07c077a76e320f75d..2ad40e8f04b6b24f7209ee1635bbf7a27ab312d6 100644
+--- a/Telegram/SourceFiles/tele/tele_kept_expiry.cpp
++++ b/Telegram/SourceFiles/tele/tele_kept_expiry.cpp
+@@ -1,6 +1,5 @@
+ #include "tele/tele_kept_expiry.h"
+ 
+-#include "base/unixtime.h"
+ #include "history/history_item.h"
+ #include "history/history_item_components.h"
+ 
+@@ -8,10 +7,8 @@ namespace Tele {
+ 
+ bool CanKeepDeletedItem(const HistoryItem &item) {
+ 	const auto media = item.media();
+-	return CanKeepDeletedUntil(
+-		item.ttlDestroyAt(),
+-		base::unixtime::now(),
+-		item.Get<HistoryServiceSelfDestruct>() || (media && media->ttlSeconds()));
++	return !item.Get<HistoryServiceSelfDestruct>()
++		&& !(media && media->ttlSeconds());
+ }
+ 
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_kept_expiry.h b/Telegram/SourceFiles/tele/tele_kept_expiry.h
+index 5558b831da6425a94583394bdfa7f8436db1221d..439e063ca4344bd50008222b3b3248d7a391b977 100644
+--- a/Telegram/SourceFiles/tele/tele_kept_expiry.h
++++ b/Telegram/SourceFiles/tele/tele_kept_expiry.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <QtCore/QDataStream>
++#include <QtCore/QStringView>
+ 
+ class HistoryItem;
+ 
+@@ -15,6 +16,17 @@ namespace Tele {
+ 	return !selfDestructMedia && (!deadline || (deadline > 0 && deadline > now));
+ }
+ 
++[[nodiscard]] inline int KeptRetentionDays(QStringView choice, bool deleted) {
++	if (choice == u"1") return 1;
++	if (choice == u"7") return 7;
++	if (choice == u"30") return 30;
++	return (choice == u"forever" || deleted) ? 0 : 7;
++}
++
++[[nodiscard]] inline qint32 KeptArchiveDeadline(qint32 deadline, bool deleted) {
++	return deleted ? 0 : deadline;
++}
++
+ inline void WriteKeptDeadline(QDataStream &stream, qint32 deadline) {
+ 	if (deadline) {
+ 		stream << deadline;
+diff --git a/Telegram/SourceFiles/tele/tele_kept_pending.h b/Telegram/SourceFiles/tele/tele_kept_pending.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..8b9ce8de0fea640d3ca88665131a9156dff29c48
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_kept_pending.h
+@@ -0,0 +1,77 @@
++#pragma once
++
++#include <cstddef>
++#include <cstdint>
++#include <list>
++#include <map>
++#include <utility>
++
++namespace Tele {
++
++class KeptPendingDeletes final {
++public:
++	static constexpr auto kCapacity = std::size_t(4096);
++	static constexpr auto kLifetimeMs = std::int64_t(5 * 60 * 1000);
++
++	KeptPendingDeletes() = default;
++	KeptPendingDeletes(const KeptPendingDeletes &) = delete;
++	KeptPendingDeletes &operator=(const KeptPendingDeletes &) = delete;
++
++	void remember(std::uint64_t peer, std::int64_t id, std::int64_t now) {
++		expire(now);
++		const auto key = Key(peer, id);
++		if (_byId.contains(key)) {
++			return;
++		} else if (_order.size() == kCapacity) {
++			pop();
++		}
++		const auto entry = _order.emplace(_order.end(), key, now);
++		_byId.emplace(key, entry);
++	}
++
++	[[nodiscard]] bool matches(std::uint64_t peer, bool channel, std::int64_t id) const {
++		return _byId.contains(Key(peer, id)) || (!channel && _byId.contains(Key(0, id)));
++	}
++
++	[[nodiscard]] bool take(std::uint64_t peer, std::int64_t id, std::int64_t now) {
++		expire(now);
++		const auto i = _byId.find(Key(peer, id));
++		if (i == _byId.end()) {
++			return false;
++		}
++		_order.erase(i->second);
++		_byId.erase(i);
++		return true;
++	}
++
++	[[nodiscard]] bool takeFor(std::uint64_t peer, bool channel, std::int64_t id, std::int64_t now) {
++		const auto exact = take(peer, id, now);
++		const auto unqualified = !channel && take(0, id, now);
++		return exact || unqualified;
++	}
++
++	void clear() {
++		_byId.clear();
++		_order.clear();
++	}
++
++private:
++	using Key = std::pair<std::uint64_t, std::int64_t>;
++	using Order = std::list<std::pair<Key, std::int64_t>>;
++
++	void pop() {
++		_byId.erase(_order.front().first);
++		_order.pop_front();
++	}
++
++	void expire(std::int64_t now) {
++		while (!_order.empty() && now - _order.front().second >= kLifetimeMs) {
++			pop();
++		}
++	}
++
++	Order _order;
++	std::map<Key, Order::iterator> _byId;
++};
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_kept_store.cpp b/Telegram/SourceFiles/tele/tele_kept_store.cpp
+index 8ee1c29c598e0e3e5464a2739b63bab13924117d..463618046747b7672c709ff628a668264fdcfd1b 100644
+--- a/Telegram/SourceFiles/tele/tele_kept_store.cpp
++++ b/Telegram/SourceFiles/tele/tele_kept_store.cpp
+@@ -1,5 +1,6 @@
+ #include "tele/tele_kept_store.h"
+ #include "tele/tele_kept_expiry.h"
++#include "tele/tele_kept_pending.h"
+ 
+ #include "base/random.h"
+ #include "base/timer.h"
+@@ -25,6 +26,7 @@
+ #include "storage/serialize_document.h"
+ #include "storage/serialize_peer.h"
+ #include "storage/storage_account.h"
++#include "tele/tele_deleted.h"
+ #include "tele/tele_options.h"
+ #include "tele/tele_recover_forwarded.h"
+ 
+@@ -124,17 +126,6 @@ struct Stored {
+ 	return u"%1"_q.arg(base::RandomValue<uint64>(), 16, 16, QChar('0'));
+ }
+ 
+-[[nodiscard]] TimeId Retention() {
+-	const auto value = SavedHistoryPeriod();
+-	return (value == u"forever"_q)
+-		? TimeId(0)
+-		: (value == u"1"_q)
+-		? kDay
+-		: (value == u"30"_q)
+-		? (30 * kDay)
+-		: (7 * kDay);
+-}
+-
+ [[nodiscard]] QDataStream &Prepared(QDataStream &stream) {
+ 	stream.setVersion(QDataStream::Qt_5_1);
+ 	return stream;
+@@ -857,6 +848,8 @@ public:
+ 
+ 	[[nodiscard]] static Store *Find(not_null<Main::Session*> session);
+ 
++	void rememberMissing(PeerId peer, const QVector<MTPint> &ids);
++	void checkPending(not_null<HistoryItem*> item);
+ 	void storeDeleted(not_null<HistoryItem*> item, bool own, bool withChat);
+ 	void markDeletedWithChat(FullMsgId id);
+ 	void forgetDeleted(FullMsgId id);
+@@ -890,11 +883,11 @@ private:
+ 	[[nodiscard]] QString tempFolder() const;
+ 	[[nodiscard]] Entries &list(EntryKind kind);
+ 	[[nodiscard]] bool ensureLoaded();
+-	void read();
++	void read(const MTP::AuthKeyPtr &key);
+ 	[[nodiscard]] bool readJournal(const MTP::AuthKeyPtr &key);
+ 	[[nodiscard]] bool readLegacy(const MTP::AuthKeyPtr &key);
+ 	[[nodiscard]] bool apply(QDataStream &stream);
+-	void tally(const Entry &entry, int sign);
++	void tally(EntryKind kind, const Entry &entry, int sign);
+ 	void set(EntryKind kind, FullMsgId id, Entry entry);
+ 	void put(EntryKind kind, FullMsgId id, Entry entry);
+ 	Entries::iterator erase(EntryKind kind, Entries::iterator i);
+@@ -905,11 +898,13 @@ private:
+ 	void prune();
+ 	void collectGarbage();
+ 	void copyMedia(FullMsgId id, not_null<HistoryItem*> item);
++	void setDeletedMedia(FullMsgId id, Entry &entry, const QString &name, int64 size);
+ 	void copyMediaFrom(FullMsgId id, QString source, QByteArray bytes);
+ 	void mediaCopied(FullMsgId id, const QString &name, int64 size);
+ 	void restoreMedia(const Entry &entry, not_null<HistoryItem*> item);
+ 
+ 	const not_null<Main::Session*> _session;
++	KeptPendingDeletes _pendingDeletes;
+ 	Entries _deleted;
+ 	Entries _edits;
+ 	Entries _threads;
+@@ -917,6 +912,7 @@ private:
+ 	QByteArray _pending;
+ 	std::vector<QString> _drop;
+ 	int64 _bytes = 0;
++	int64 _budgetBytes = 0;
+ 	int64 _live = 0;
+ 	int64 _journal = 0;
+ 	rpl::variable<int64> _size = 0;
+@@ -938,6 +934,18 @@ Store::Store(not_null<Main::Session*> session)
+ 	Registry().emplace(session, this);
+ 	QDir(tempFolder()).removeRecursively();
+ 
++	KeepDeletedMessagesChanges() | rpl::on_next([=] {
++		if (!KeepDeletedMessages()) {
++			_pendingDeletes.clear();
++		}
++	}, _lifetime);
++	session->data().itemIdChanged(
++	) | rpl::on_next([=](Data::Session::IdChange change) {
++		if (const auto item = session->data().message(change.newId)) {
++			checkPending(item);
++		}
++	}, _lifetime);
++
+ 	rpl::merge(
+ 		KeepDeletedPersistValue(),
+ 		EditHistoryPersistValue()
+@@ -957,6 +965,7 @@ Store::Store(not_null<Main::Session*> session)
+ 	session->data().sessionDataAboutToBeCleared(
+ 	) | rpl::on_next([=] {
+ 		_closing = true;
++		_pendingDeletes.clear();
+ 		flush();
+ 	}, _lifetime);
+ 
+@@ -1011,19 +1020,19 @@ Entries &Store::list(EntryKind kind) {
+ bool Store::ensureLoaded() {
+ 	if (!_loaded && (KeepDeletedPersist() || EditHistoryPersist()
+ 		|| QFileInfo::exists(JournalPath(folder())))) {
++		const auto key = _session->local().peekLegacyLocalKey();
++		if (!key) {
++			return false;
++		}
+ 		_loaded = true;
+-		read();
++		read(key);
+ 		prune();
+ 		collectGarbage();
+ 	}
+ 	return _loaded;
+ }
+ 
+-void Store::read() {
+-	const auto key = _session->local().peekLegacyLocalKey();
+-	if (!key) {
+-		return;
+-	}
++void Store::read(const MTP::AuthKeyPtr &key) {
+ 	if (!readJournal(key) && readLegacy(key)) {
+ 		_compact = true;
+ 	}
+@@ -1155,6 +1164,13 @@ bool Store::apply(QDataStream &stream) {
+ 			if (stream.status() != QDataStream::Ok) {
+ 				return false;
+ 			}
++			const auto deadline = KeptArchiveDeadline(
++				entry.deadline,
++				kind == quint8(EntryKind::Deleted));
++			if (entry.deadline != deadline) {
++				entry.deadline = deadline;
++				_compact = true;
++			}
+ 			entry.stamp = stamp;
+ 			entry.own = (own & 1) != 0;
+ 			entry.withChat = (own & 2) != 0;
+@@ -1167,7 +1183,7 @@ bool Store::apply(QDataStream &stream) {
+ 		} else if (op == quint8(Op::Remove)) {
+ 			const auto i = entries.find(id);
+ 			if (i != end(entries)) {
+-				tally(i->second, -1);
++				tally(EntryKind(kind), i->second, -1);
+ 				entries.erase(i);
+ 			}
+ 		} else if (op == quint8(Op::Media)) {
+@@ -1179,10 +1195,10 @@ bool Store::apply(QDataStream &stream) {
+ 			}
+ 			const auto i = entries.find(id);
+ 			if (i != end(entries)) {
+-				tally(i->second, -1);
++				tally(EntryKind(kind), i->second, -1);
+ 				i->second.media = media;
+ 				i->second.mediaSize = mediaSize;
+-				tally(i->second, 1);
++				tally(EntryKind(kind), i->second, 1);
+ 			}
+ 		} else {
+ 			return false;
+@@ -1191,8 +1207,11 @@ bool Store::apply(QDataStream &stream) {
+ 	return true;
+ }
+ 
+-void Store::tally(const Entry &entry, int sign) {
++void Store::tally(EntryKind kind, const Entry &entry, int sign) {
+ 	_bytes += sign * Weight(entry);
++	_budgetBytes += sign * ((kind == EntryKind::Edits)
++		? Weight(entry)
++		: (kind == EntryKind::Deleted) ? entry.mediaSize : 0);
+ 	_live += sign * Footprint(entry);
+ }
+ 
+@@ -1200,7 +1219,7 @@ void Store::set(EntryKind kind, FullMsgId id, Entry entry) {
+ 	auto &entries = list(kind);
+ 	const auto [i, inserted] = entries.try_emplace(id);
+ 	if (!inserted) {
+-		tally(i->second, -1);
++		tally(kind, i->second, -1);
+ 	}
+ 	if (entry.deadline) {
+ 		const auto remaining = crl::time(entry.deadline) - base::unixtime::now();
+@@ -1210,7 +1229,7 @@ void Store::set(EntryKind kind, FullMsgId id, Entry entry) {
+ 		}
+ 	}
+ 	i->second = std::move(entry);
+-	tally(i->second, 1);
++	tally(kind, i->second, 1);
+ }
+ 
+ void Store::put(EntryKind kind, FullMsgId id, Entry entry) {
+@@ -1233,7 +1252,7 @@ Entries::iterator Store::erase(EntryKind kind, Entries::iterator i) {
+ 	if (!i->second.media.isEmpty()) {
+ 		_drop.push_back(mediaFolder() + i->second.media);
+ 	}
+-	tally(i->second, -1);
++	tally(kind, i->second, -1);
+ 	return list(kind).erase(i);
+ }
+ 
+@@ -1287,7 +1306,7 @@ void Store::flush() {
+ }
+ 
+ void Store::changed() {
+-	if (_bytes > kSizeLimit) {
++	if (_budgetBytes > kSizeLimit) {
+ 		prune();
+ 	}
+ 	_size = _bytes;
+@@ -1301,10 +1320,11 @@ void Store::prune() {
+ 		return;
+ 	}
+ 	auto removed = false;
+-	const auto retention = Retention();
++	const auto period = SavedHistoryPeriod();
+ 	const auto now = base::unixtime::now();
+ 	auto next = kPruneDelay;
+ 	for (const auto kind : kAllKinds) {
++		const auto retention = kDay * KeptRetentionDays(period, kind != EntryKind::Edits);
+ 		auto &entries = list(kind);
+ 		for (auto i = begin(entries); i != end(entries);) {
+ 			const auto &entry = i->second;
+@@ -1321,22 +1341,32 @@ void Store::prune() {
+ 		}
+ 	}
+ 	_pruneTimer.callOnce(next);
+-	if (_bytes > kSizeLimit) {
++	if (_budgetBytes > kSizeLimit) {
+ 		auto order = std::vector<std::tuple<TimeId, EntryKind, FullMsgId>>();
+ 		order.reserve(_deleted.size() + _edits.size() + _threads.size());
+ 		for (const auto kind : kAllKinds) {
+ 			for (const auto &[id, entry] : list(kind)) {
+-				order.emplace_back(entry.stamp, kind, id);
++				if (kind == EntryKind::Edits
++					|| (kind == EntryKind::Deleted && !entry.media.isEmpty())) {
++					order.emplace_back(entry.stamp, kind, id);
++				}
+ 			}
+ 		}
+ 		ranges::sort(order, ranges::less(), [](const auto &value) {
+ 			return std::get<0>(value);
+ 		});
+ 		for (const auto &[stamp, kind, id] : order) {
+-			if (_bytes <= kPruneTarget) {
++			if (_budgetBytes <= kPruneTarget) {
+ 				break;
+ 			}
+-			erase(kind, list(kind).find(id));
++			auto &entries = list(kind);
++			const auto i = entries.find(id);
++			if (kind == EntryKind::Deleted) {
++				_drop.push_back(mediaFolder() + i->second.media);
++				setDeletedMedia(id, i->second, QString(), 0);
++			} else {
++				erase(kind, i);
++			}
+ 			removed = true;
+ 		}
+ 	}
+@@ -1365,6 +1395,43 @@ void Store::collectGarbage() {
+ 	});
+ }
+ 
++void Store::rememberMissing(PeerId peer, const QVector<MTPint> &ids) {
++	if (_closing || !KeepDeletedMessages()) {
++		return;
++	}
++	auto &data = _session->data();
++	const auto now = crl::now();
++	for (const auto &raw : ids) {
++		const auto id = MsgId(raw.v);
++		if (IsServerMsgId(id) && !(peer
++				? data.message(peer, id)
++				: data.nonChannelMessage(id))) {
++			_pendingDeletes.remember(peer.value, id.bare, now);
++		}
++	}
++}
++
++void Store::checkPending(not_null<HistoryItem*> item) {
++	if (_closing || !KeepDeletedMessages() || !IsServerMsgId(item->id)) {
++		return;
++	}
++	const auto id = item->fullId();
++	const auto channel = peerIsChannel(id.peer);
++	if (!_pendingDeletes.matches(id.peer.value, channel, id.msg.bare)) {
++		return;
++	}
++	crl::on_main(base::make_weak(this), [=] {
++		const auto current = _session->data().message(id);
++		if (!current || current->isFakeHistoryItem() || current->isEmpty()
++			|| !_pendingDeletes.takeFor(id.peer.value, channel, id.msg.bare, crl::now())
++			|| IsKeptDeleted(current)) {
++			return;
++		}
++		auto items = std::vector<not_null<HistoryItem*>>{ current };
++		KeepDeleted(items);
++	});
++}
++
+ void Store::storeDeleted(
+ 		not_null<HistoryItem*> item,
+ 		bool own,
+@@ -1378,14 +1445,11 @@ void Store::storeDeleted(
+ 	}
+ 	put(EntryKind::Deleted, id, Entry{
+ 		.stamp = base::unixtime::now(),
+-		.deadline = item->ttlDestroyAt(),
+ 		.blob = SerializeDeleted(item),
+ 		.own = own,
+ 		.withChat = withChat,
+ 	});
+-	if (!item->ttlDestroyAt()) {
+-		copyMedia(id, item);
+-	}
++	copyMedia(id, item);
+ 	changed();
+ }
+ 
+@@ -1480,16 +1544,24 @@ void Store::mediaCopied(FullMsgId id, const QString &name, int64 size) {
+ 		QFile::remove(mediaFolder() + name);
+ 		return;
+ 	}
+-	tally(i->second, -1);
+-	i->second.media = name;
+-	i->second.mediaSize = size;
+-	tally(i->second, 1);
++	setDeletedMedia(id, i->second, name, size);
++	changed();
++}
++
++void Store::setDeletedMedia(
++		FullMsgId id,
++		Entry &entry,
++		const QString &name,
++		int64 size) {
++	tally(EntryKind::Deleted, entry, -1);
++	entry.media = name;
++	entry.mediaSize = size;
++	tally(EntryKind::Deleted, entry, 1);
+ 	auto stream = QDataStream(
+ 		&_pending,
+ 		QIODevice::WriteOnly | QIODevice::Append);
+ 	WriteKey(Prepared(stream), Op::Media, EntryKind::Deleted, id);
+ 	stream << name << qint64(size);
+-	changed();
+ }
+ 
+ void Store::restoreMedia(const Entry &entry, not_null<HistoryItem*> item) {
+@@ -1563,13 +1635,19 @@ std::vector<KeptDeletedRestored> Store::restoreDeleted(
+ 		; i != end(_deleted) && i->first.peer == peer
+ 		; ++i) {
+ 		const auto &[id, entry] = *i;
+-		if (!CanKeepDeletedUntil(entry.deadline, base::unixtime::now(), false)) {
+-			broken.push_back(id);
++		if (entry.own && !own) {
+ 			continue;
+-		} else if ((entry.own && !own) || owner.message(id)) {
++		}
++		const auto loaded = owner.message(id);
++		if (loaded && IsKeptDeleted(loaded)) {
++			if (entry.withChat && !KeptWithChat(loaded)) {
++				result.push_back({ .item = loaded, .withChat = true });
++			}
++			continue;
++		} else if (loaded && (!loaded->isRegular() || !CanKeepDeletedItem(*loaded))) {
+ 			continue;
+ 		}
+-		const auto item = DeserializeDeleted(
++		const auto item = loaded ? loaded : DeserializeDeleted(
+ 			history,
+ 			id.msg,
+ 			entry.blob,
+@@ -1578,11 +1656,8 @@ std::vector<KeptDeletedRestored> Store::restoreDeleted(
+ 			broken.push_back(id);
+ 			continue;
+ 		}
+-		if (entry.deadline) {
+-			item->applyTTL(entry.deadline);
+-		} else {
+-			restoreMedia(entry, item);
+-		}
++		item->applyTTL(0);
++		restoreMedia(entry, item);
+ 		result.push_back({ .item = item, .withChat = entry.withChat });
+ 	}
+ 	for (const auto &id : broken) {
+@@ -1648,6 +1723,7 @@ std::optional<KeptEditRecord> Store::restoreEdits(
+ 	const auto now = base::unixtime::now();
+ 	const auto deadline = item->ttlDestroyAt();
+ 	if (!CanKeepDeletedUntil(i->second.deadline, now, false)
++		|| !CanKeepDeletedUntil(deadline, now, false)
+ 		|| !CanKeepDeletedItem(*item)) {
+ 		forgetEdits(item->fullId());
+ 		return std::nullopt;
+@@ -1730,12 +1806,14 @@ rpl::producer<int64> Store::sizeValue() const {
+ 
+ void Store::clear() {
+ 	_writeTimer.cancel();
++	_pendingDeletes.clear();
+ 	_deleted.clear();
+ 	_edits.clear();
+ 	_threads.clear();
+ 	_pending = QByteArray();
+ 	_drop.clear();
+ 	_bytes = 0;
++	_budgetBytes = 0;
+ 	_live = 0;
+ 	_journal = 0;
+ 	_compact = false;
+@@ -1854,6 +1932,21 @@ void SetupKeptStore(not_null<Main::Session*> session) {
+ 	session->lifetime().make_state<Store>(session);
+ }
+ 
++void RememberMissingDeleted(
++		not_null<Main::Session*> session,
++		PeerId peer,
++		const QVector<MTPint> &ids) {
++	if (const auto store = Store::Find(session)) {
++		store->rememberMissing(peer, ids);
++	}
++}
++
++void CheckPendingDeleted(not_null<HistoryItem*> item) {
++	if (const auto store = StoreFor(item)) {
++		store->checkPending(item);
++	}
++}
++
+ void StoreKeptDeleted(
+ 		not_null<HistoryItem*> item,
+ 		bool own,
+diff --git a/Telegram/SourceFiles/tele/tele_kept_store.h b/Telegram/SourceFiles/tele/tele_kept_store.h
+index 7fd6d1cd2e0699e150622646e834c093866d7121..cc8a8f98b465386261b03a00a66a93ea67bad099 100644
+--- a/Telegram/SourceFiles/tele/tele_kept_store.h
++++ b/Telegram/SourceFiles/tele/tele_kept_store.h
+@@ -35,6 +35,11 @@ struct KeptDeletedRestored {
+ };
+ 
+ void SetupKeptStore(not_null<Main::Session*> session);
++void RememberMissingDeleted(
++	not_null<Main::Session*> session,
++	PeerId peer,
++	const QVector<MTPint> &ids);
++void CheckPendingDeleted(not_null<HistoryItem*> item);
+ 
+ void StoreKeptDeleted(
+ 	not_null<HistoryItem*> item,
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 0750248d3b7a8ac401770bc8d5b9d0e92ae79b95..596ed424bfa3b9c421016c25aa4643225984a496 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -1067,7 +1067,8 @@ base::options::toggle RecoverForwardedOption({
+ base::options::toggle KeepDeletedPersistOption({
+ 	.id = kOptionKeepDeletedPersist,
+ 	.name = "Keep after restart",
+-	.description = "Downloaded media is copied too, up to 200 MB per account.",
++	.description = "Downloaded attachments and saved edits share 200 MB per account.",
++	.defaultValue = true,
+ });
+ 
+ base::options::toggle DeletedIconOption({
+@@ -1096,8 +1097,8 @@ base::options::option<QString> DeletedQuoteNameOption({
+ base::options::option<QString> SavedHistoryPeriodOption({
+ 	.id = kOptionSavedHistoryPeriod,
+ 	.name = "Keep for",
+-	.description = "Applies to deleted messages and edit history kept after "
+-		"restart.",
++	.description = "By default, deleted messages stay forever and edit history "
++		"stays for 7 days.",
+ });
+ 
+ base::options::toggle RevealSpoilersOption({
+@@ -3026,6 +3027,10 @@ bool KeepDeletedMessages() {
+ 	return KeepDeletedOption.value();
+ }
+ 
++rpl::producer<> KeepDeletedMessagesChanges() {
++	return KeepDeletedOption.changes() | rpl::to_empty;
++}
++
+ bool KeepDeletedBots() {
+ 	return KeepDeletedBotsOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 66adb164f2ea47b7ceb5112577886daf15fee954..c9aa15534ed23b22ac647b23d9d2de0f0a9e9c63 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -472,6 +472,7 @@ void SetHiddenWords(const QString &value);
+ [[nodiscard]] rpl::producer<bool> EditHistoryPersistValue();
+ [[nodiscard]] bool ReadLog();
+ [[nodiscard]] bool KeepDeletedMessages();
++[[nodiscard]] rpl::producer<> KeepDeletedMessagesChanges();
+ [[nodiscard]] bool KeepDeletedBots();
+ [[nodiscard]] bool KeepDeletedSaved();
+ [[nodiscard]] bool KeepDeletedOwn();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index b8215f23395460d37c48be97c450fa8bb409792b..1d9ce7037bd33c4feb99a78ff1bde69b4854b3c4 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -402,7 +402,7 @@ struct Spec {
+ 			{ QString(), u"link"_q, u"mention"_q }),
+ 		Choice(
+ 			kOptionSavedHistoryPeriod,
+-			{ QString(), u"1"_q, u"30"_q, u"forever"_q }),
++			{ QString(), u"1"_q, u"7"_q, u"30"_q, u"forever"_q }),
+ 		Choice(
+ 			kOptionLinkPreviews,
+ 			{ QString(), u"pasted"_q, u"added"_q }),

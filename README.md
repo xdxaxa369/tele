@@ -10,9 +10,9 @@ QT is an independent Windows edition of [Tele 32](https://github.com/gettele/des
 
 - **Encrypted chats and Saved Messages.** Turn on automatic encryption for a chat, then send text, photos and files from the usual message box. Photos appear in the conversation, and Ctrl+F searches encrypted text on your device.
 - **Ghost mode.** Choose whether to send read receipts, show typing or online status, or mark stories as viewed. You can make exceptions for individual chats.
-- **Deleted messages and edit history.** Messages QT saw can stay in the chat after deletion. Right-click an edited message to see the versions QT saved. In a chat with auto-delete, a message deleted early stays until its original timer expires.
+- **Deleted messages and edit history.** Messages QT saw can stay in the chat after deletion. Right-click an edited message to see the versions QT saved. Each account keeps its own local copies, including messages from chats with auto-delete.
 - **Extra pins and folders.** Pin more chats and organize them into more folders. Anything beyond Telegram’s limits stays on this device.
-- **Inline calculations.** With Calcmula enabled, type an expression followed by `=` to preview the answer. Press Tab to put it in your message.
+- **Inline calculations.** Under **QT → Sending → Calculate with calcmula.app**, enable **Calculate on this device first** and **Inline results after =**. Type `90 mins=` for `1 h 30 min` or `1000 stars=` for `15 USD`, then press Tab to insert the result.
 
 ## Get started on Windows
 

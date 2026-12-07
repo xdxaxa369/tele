@@ -5,9 +5,13 @@ set(TDESKTOP_SOURCE_DIR "" CACHE PATH "tdesktop checkout with the kept-message p
 find_package(Qt6 REQUIRED COMPONENTS Core)
 enable_testing()
 
-add_executable(kept_deletion_test kept_deletion_test.cpp)
+add_executable(kept_deletion_test
+    kept_deletion_test.cpp
+    "${TDESKTOP_SOURCE_DIR}/Telegram/SourceFiles/tele/tele_kept_expiry.cpp")
 target_compile_features(kept_deletion_test PRIVATE cxx_std_20)
-target_include_directories(kept_deletion_test PRIVATE "${TDESKTOP_SOURCE_DIR}/Telegram/SourceFiles")
+target_include_directories(kept_deletion_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/stubs"
+    "${TDESKTOP_SOURCE_DIR}/Telegram/SourceFiles")
 target_link_libraries(kept_deletion_test PRIVATE Qt6::Core)
 if(MSVC)
     target_compile_options(kept_deletion_test PRIVATE /utf-8 /Zc:__cplusplus /permissive-)
