@@ -6,7 +6,7 @@ An independent Windows edition of Tele with encrypted private chats and Saved Me
 
 ## Download
 
-[Download QT for Windows x64](https://github.com/xdxaxa369/tele/releases/tag/qt-v7.5.1.1). Under **Assets**, download the Windows ZIP, choose **Extract All**, then open **QT.exe**. QT runs alongside Tele.
+[Windows x64 releases](https://github.com/xdxaxa369/tele/releases). Under **Assets**, download the Windows ZIP, choose **Extract All**, then open **QT.exe**. QT runs alongside Tele.
 
 ## Encryption
 
