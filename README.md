@@ -1,30 +1,20 @@
-# tele
+# Tele Sealed
 
-a telegram desktop fork: a queue of patches applied on top of every stable [tdesktop](https://github.com/telegramdesktop/tdesktop) release and built here automatically.
+Tele Sealed is an independent Windows x64 edition of Tele with encrypted messaging built into the chat. The first preview is based on Tele 29 and Telegram Desktop 7.4.6. [Original Tele project](https://github.com/nitreojs/tele)
 
-![tele](docs/screenshot.png)
+## Download and use
 
-## download
+Windows previews are published on this fork. Extract the complete ZIP into a writable folder of its own, open `Tele Sealed.exe` and sign in. Keep the `TelegramForcePortable` directory beside the executable. Updates are manual. [Windows releases](https://github.com/xdxaxa369/tele/releases)
 
-grab the latest build from [releases](https://github.com/nitreojs/tele/releases/latest). none of them touch an installed telegram or its data.
+To try encrypted Saved Messages, set a local app passcode and enable **Settings → Tele → Debug → Encrypted messages (experimental)**. Open **Saved Messages → ⋯ → Encryption → Encryption keys** to create or restore a key. Then choose **Enable automatic encryption** from the same submenu. Messages, pasted photos and files use the regular composer. For a private chat, both people need compatible clients and must verify each other's public-key fingerprints through another trusted channel.
 
-| platform | file | |
-|---|---|---|
-| windows x64 | `tele-<version>-win64.zip` | unpack anywhere and run `tele.exe`. it keeps its data next to the exe and adds itself to the start menu. |
-| linux x64 | `tele-<version>-linux64.zip` | unpack somewhere you can write to (like `~/.local/opt/tele`) and run `./tele`. data goes to `~/.local/share/tele`, and it adds itself to the app menu. |
-| macos (apple silicon and intel) | `tele-<version>-macos.dmg` | drag tele into applications and run the command below once, since the build isn't notarized. data goes to `~/Library/Application Support/tele`. |
+The backup password protects key exports. Keep an encrypted backup before signing out or removing the app passcode. The protocol does not provide forward secrecy. Telegram can still see the participants, timestamps and approximate sizes. [Encryption protocol](tests/sealed/protocol-v1.json)
 
-```
-xattr -dr com.apple.quarantine /Applications/tele.app
-```
+## Publish a Windows preview
 
-tele updates itself: it checks these releases every 3 hours, downloads new builds in the background and asks you to restart. the feed is signed, so a build that isn't from here won't be installed. turn it off in settings → tele → updates.
+The fork owner sets the GitHub Actions secrets `TDESKTOP_API_ID` and `TDESKTOP_API_HASH` to the credentials for the distributed application. Both values are compiled into the executable. Pushing a new tag in the form `sealed-v7.4.6.N` starts the Windows build from that exact source. Use the version in `UPSTREAM` and a fresh preview number for each release.
 
-every zip and dmg has a [build provenance attestation](https://github.com/nitreojs/tele/attestations). check a download with the [github cli](https://cli.github.com):
-
-```
-gh attestation verify tele-<version>-win64.zip --repo nitreojs/tele
-```
+The release job checks that the packaged app starts with an empty portable profile, then publishes an unsigned ZIP and its SHA-256 checksum as a prerelease. [Windows build workflow](.github/workflows/sealed-windows.yml)
 
 ## highlights
 
@@ -43,7 +33,6 @@ everything tele adds lives in settings → tele, right below the language row.
 - [rich quotes](docs/features.md#messages): quote part of a rich message and reply with it in the rich editor.
 - [sticker captions](docs/features.md#chats): send stickers with text, and see the text under them.
 - [streamer mode](docs/features.md#privacy): hide tele from screen capture, names and text from notifications, and your phone number.
-- [self-updater](docs/features.md#updates): signed updates from these releases on windows, linux and macos.
 
 ## more
 
@@ -70,5 +59,5 @@ bug fixes, conflict fixes and new features are welcome. for a feature, open an i
 - [docs/architecture.md](docs/architecture.md): the patch queue, `tele.py`, where the fork code lives and what ci does.
 - [docs/development.md](docs/development.md): building, running a dev build safely and making a change.
 - [docs/conventions.md](docs/conventions.md): code style, commits, patch hygiene and privacy rules.
-- [docs/releasing.md](docs/releasing.md): how releases are built, signed and published.
+- [Windows preview notes](docs/sealed-release-notes.md) cover installing and updating this edition.
 - [AGENTS.md](AGENTS.md): rules for ai coding agents.
