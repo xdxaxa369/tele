@@ -210,6 +210,37 @@ jobs:
           $stage = Join-Path $temp ("sealed-startup-" + [guid]::NewGuid().ToString('N'))
           $app = Join-Path $stage 'Tele Sealed'
           $profile = Join-Path $app 'TelegramForcePortable'
+          $exe = Join-Path $app 'Tele Sealed.exe'
+          $programs = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
+          $shell = New-Object -ComObject WScript.Shell
+          function Read-ProtocolCommand([string]$protocol) {
+            $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Software\Classes\$protocol\shell\open\command")
+            if ($null -ne $key) {
+              try { return $key.GetValue('', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) }
+              finally { $key.Dispose() }
+            }
+          }
+          function Get-StockIntegration {
+            $state = [ordered]@{}
+            foreach ($scheme in 'tg','ton','tonsite') {
+              foreach ($protocol in $scheme,"tdesktop.$scheme") {
+                $state[$protocol] = Read-ProtocolCommand $protocol
+              }
+            }
+            foreach ($name in 'tele.lnk','tele dev.lnk') {
+              $shortcut = Join-Path $programs $name
+              if (Test-Path -LiteralPath $shortcut -PathType Leaf) { $state[$name] = $shell.CreateShortcut($shortcut).TargetPath }
+            }
+            return (ConvertTo-Json -InputObject $state -Compress)
+          }
+          function Test-SealedRegistration {
+            $command = '^"' + [regex]::Escape($exe) + '"\s+--\s+"%1"$'
+            foreach ($protocol in 'tele-sealed','xdxaxa369.TeleSealed.tele-sealed') {
+              if ((Read-ProtocolCommand $protocol) -notmatch $command) { return $false }
+            }
+            return $true
+          }
+          $stockBefore = Get-StockIntegration
           $process = $null
           try {
             Expand-Archive -LiteralPath "dist/tele-sealed-$env:TAG-win64.zip" -DestinationPath $stage
@@ -222,16 +253,17 @@ jobs:
               } | ForEach-Object FullName | Sort-Object
             }
             $before = & $outsideProfile
-            $process = Start-Process -FilePath (Join-Path $app 'Tele Sealed.exe') -WorkingDirectory $stage -ArgumentList '-debug','-teleoffline' -WindowStyle Hidden -PassThru
+            $process = Start-Process -FilePath $exe -WorkingDirectory $stage -ArgumentList '-debug','-teleoffline' -WindowStyle Hidden -PassThru
             $deadline = [datetime]::UtcNow.AddSeconds(90)
             do {
               if ($process.HasExited) { throw "The application exited during startup ($($process.ExitCode))." }
               $ready = (Test-Path "$profile/tdata" -PathType Container) -and
                 (Select-String -Path "$profile/DebugLogs/log*.txt" -Pattern 'Application Info: showing.' -SimpleMatch -Quiet -ErrorAction SilentlyContinue)
-              if ($ready) { break }
+              if ($ready -and (Test-SealedRegistration)) { break }
               Start-Sleep -Seconds 1
             } while ([datetime]::UtcNow -lt $deadline)
             if (!$ready) { throw 'The application did not reach its first window with the portable profile.' }
+            if (!(Test-SealedRegistration)) { throw 'The tele-sealed link registrations did not point to the packaged executable.' }
             Start-Sleep -Seconds 3
             if ($process.HasExited) { throw 'The application exited after creating its first window.' }
             if (Compare-Object $before (& $outsideProfile)) { throw 'The application created files outside the portable profile in the staging directory.' }
@@ -244,6 +276,7 @@ jobs:
               Remove-Item -LiteralPath $stage -Recurse -Force
             }
           }
+          if ($stockBefore -cne (Get-StockIntegration)) { throw 'Startup changed a stock Windows link command or Start menu shortcut target.' }
 
       - name: Upload the release files
         id: upload
