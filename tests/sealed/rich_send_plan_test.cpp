@@ -3,6 +3,8 @@
 #include <array>
 #include <iostream>
 #include <limits>
+#include <map>
+#include <memory>
 #include <vector>
 
 namespace {
@@ -18,77 +20,78 @@ void Check(bool condition, const char *name) {
 	}
 }
 
-bool Equal(const Tele::SealedRichSendCursor &a, const Tele::SealedRichSendCursor &b) {
-	return a.count == b.count && a.next == b.next
-		&& a.accepted == b.accepted && a.canceled == b.canceled;
-}
 
 }
 
 int main() {
 	using namespace Tele;
+	{
+		struct Binding { std::uint64_t account = 0, peer = 0; };
+		struct Batch { Binding binding; };
+		struct Request { std::uint64_t account = 0; bool finished = false; };
+		auto pending = std::map<int, std::shared_ptr<Batch>>();
+		auto requests = std::map<int, std::weak_ptr<Request>>();
+		pending[0] = std::make_shared<Batch>(Batch{ { 41, 101 } });
+		Check(SealedRichAccountOccupied(41, pending, requests) && !SealedRichAccountOccupied(42, pending, requests),
+			"all peers on the same account share one slot, a different account is independent");
+		auto request = std::make_shared<Request>(Request{ 41 });
+		requests[1] = request;
+		pending.clear();
+		Check(SealedRichAccountOccupied(41, pending, requests), "outstanding transport retains account slot after cancellation starts");
+		request->finished = true;
+		Check(!SealedRichAccountOccupied(41, pending, requests), "terminal result releases account even while callbacks hold their reference");
+		request.reset();
+		Check(!SealedRichAccountOccupied(41, pending, requests), "discarded requests cannot retain a slot");
+	}
+	for (const auto error : { "FLOOD_WAIT_12", "FLOOD_PREMIUM_WAIT_12", "SLOWMODE_WAIT_12" }) {
+		Check(SealedRichFloodDeadline(error, 25) == 12025, "honor the complete server-supplied wait");
+	}
+	for (const auto error : { "", "PEER_FLOOD", "FLOOD_WAIT_0", "FLOOD_WAIT_-7", "FLOOD_WAIT_5x",
+			"FLOOD_WAIT_4294967296", "ERROR_12" }) {
+		Check(SealedRichFloodDeadline(error, 25) == 0, "terminal errors without a valid duration do not invent a timer");
+	}
+	Check(SealedRichFloodDeadline("FLOOD_WAIT_2", std::numeric_limits<std::int64_t>::max()) == 0, "wait arithmetic cannot overflow");
 	for (auto count = 1; count <= 64; ++count) {
 		auto cursor = SealedRichSendCursor{ .count = count };
-		Check(!TakeSealedRichTail(cursor), "tail waits for first canonical message acceptance");
-		Check(AcceptSealedRichFirst(cursor), "valid group accepts first message");
-		Check(!AcceptSealedRichFirst(cursor), "duplicate first acceptance cannot release tail twice");
-		auto visited = std::array<int, 64>();
-		while (const auto part = TakeSealedRichTail(cursor)) {
-			Check(*part >= 1 && *part < count, "tail index stays within group");
-			Check(cursor.next == *part + 1, "cursor advances before reentrant dispatch");
-			Check(++visited[*part] == 1, "each tail index released exactly once");
-			Check(!AcceptSealedRichFirst(cursor), "reentrant first callback cannot reset cursor");
+		auto now = std::int64_t(100);
+		for (auto i = 0; i < count; ++i) {
+			Check(cursor.ready(i), "a fresh single or first part is ready immediately");
+			Check(!cursor.begin(i) && !cursor.acknowledge(i, now), "no wire authorization or ack before reservation");
+			Check(!cursor.reserve(i + 1) && cursor.reserve(i), "reserve only the expected part");
+			Check(!cursor.reserve(i) && !cursor.advance(now), "duplicate preparation cannot overtake a reservation");
+			Check(!cursor.acknowledge(i, now), "queued local request is not a server acknowledgement");
+			Check(cursor.begin(i) && !cursor.begin(i), "wire request is authorized exactly once");
+			Check(!cursor.reserve(i + 1) && !cursor.advance(now + 999999), "wall clock alone does not submit the next request");
+			Check(!cursor.acknowledge(i + 1, now) && !cursor.acknowledge(i - 1, now), "stale and out-of-order acknowledgements ignored");
+			Check(cursor.acknowledge(i, now) && !cursor.acknowledge(i, now), "one matching server acknowledgement advances once");
+			if (i + 1 < count) {
+				Check(cursor.phase == SealedRichPhase::Waiting && !cursor.ready(i + 1), "one successful ack starts cooldown");
+				Check(!cursor.advance(now + kSealedRichPartDelay - 1), "an early timer cannot send");
+				now += kSealedRichPartDelay;
+				Check(cursor.advance(now) && !cursor.advance(now), "one timer opens a single next-part reservation");
+			}
 		}
-		for (auto index = 1; index < count; ++index) Check(visited[index] == 1, "all expected tail indices dispatched");
-		const auto end = cursor;
-		Check(!TakeSealedRichTail(cursor) && Equal(cursor, end), "completed cursor stays unchanged");
-		Check(cursor.next == count, "completed cursor has exact terminal index");
+		Check(cursor.phase == SealedRichPhase::Complete && !cursor.advance(now), "completion requires every server ack");
+		Check(!cursor.reserve(0) && !cursor.reserve(count), "completed batch never restarts");
 	}
-	for (const auto count : {std::numeric_limits<int>::min(), -1, 0, 65, std::numeric_limits<int>::max()}) {
-		auto cursor = SealedRichSendCursor{ .count = count };
-		const auto before = cursor;
-		Check(!AcceptSealedRichFirst(cursor) && Equal(cursor, before), "malformed count cannot accept or mutate");
-		cursor.accepted = true;
-		const auto accepted = cursor;
-		Check(!TakeSealedRichTail(cursor) && Equal(cursor, accepted), "malformed accepted count cannot dispatch or mutate");
+	for (auto stopAt : { SealedRichPhase::Ready, SealedRichPhase::Reserved, SealedRichPhase::InFlight, SealedRichPhase::Waiting }) {
+		auto c = SealedRichSendCursor{ .count = 3 };
+		if (stopAt != SealedRichPhase::Ready) Check(c.reserve(0), "prepare stopping fixture");
+		if (stopAt == SealedRichPhase::InFlight || stopAt == SealedRichPhase::Waiting) Check(c.begin(0), "prepare in-flight fixture");
+		if (stopAt == SealedRichPhase::Waiting) Check(c.acknowledge(0, 1), "prepare waiting fixture");
+		c.stop();
+		Check(!c.ready(0) && !c.reserve(1) && !c.begin(0) && !c.acknowledge(0, 1) && !c.advance(5000),
+			"failure, timeout, context change or cancellation prevents all further parts including a late ack");
 	}
-	for (const auto next : {std::numeric_limits<int>::min(), -1, 0, 2, 64, std::numeric_limits<int>::max()}) {
-		auto cursor = SealedRichSendCursor{ .count = 64, .next = next };
-		const auto before = cursor;
-		Check(!AcceptSealedRichFirst(cursor) && Equal(cursor, before), "unexpected initial next index cannot release group");
-	}
-	for (const auto next : {std::numeric_limits<int>::min(), -1, 0, 64, 65, std::numeric_limits<int>::max()}) {
-		auto cursor = SealedRichSendCursor{ .count = 64, .next = next, .accepted = true };
-		const auto before = cursor;
-		Check(!TakeSealedRichTail(cursor) && Equal(cursor, before), "invalid tail index rejected before increment or overflow");
+	for (auto count : { -1, 0, 65, std::numeric_limits<int>::max() }) {
+		auto c = SealedRichSendCursor{ .count = count };
+		Check(!c.reserve(0) && !c.begin(0), "invalid group cannot reach the wire");
 	}
 	{
-		auto cursor = SealedRichSendCursor{ .count = 64, .canceled = true };
-		const auto before = cursor;
-		Check(!AcceptSealedRichFirst(cursor) && !TakeSealedRichTail(cursor) && Equal(cursor, before), "pre-accept cancellation prevents all release");
-		cursor.canceled = false;
-		Check(AcceptSealedRichFirst(cursor), "uncanceled fixture accepts first message");
-		cursor.canceled = true;
-		const auto canceled = cursor;
-		Check(!TakeSealedRichTail(cursor) && Equal(cursor, canceled), "post-accept cancellation prevents first tail part");
-	}
-	{
-		auto cursor = SealedRichSendCursor{ .count = 64 };
-		Check(AcceptSealedRichFirst(cursor), "mid-tail fixture accepts first");
-		Check(TakeSealedRichTail(cursor) == 1 && TakeSealedRichTail(cursor) == 2, "first two tail indices released in order");
-		cursor.canceled = true;
-		const auto canceled = cursor;
-		for (auto i = 0; i < 4; ++i) Check(!TakeSealedRichTail(cursor) && Equal(cursor, canceled), "mid-tail cancellation cannot resume or advance");
-	}
-	{
-		auto cursor = SealedRichSendCursor{ .count = 5 };
-		auto dispatched = std::vector<int>();
-		Check(AcceptSealedRichFirst(cursor), "reentrant dispatcher accepts first");
-		while (const auto index = TakeSealedRichTail(cursor)) {
-			dispatched.push_back(*index);
-			if (const auto reentrant = TakeSealedRichTail(cursor)) dispatched.push_back(*reentrant);
-		}
-		Check(dispatched == std::vector<int>{1, 2, 3, 4}, "nested tail callbacks still dispatch every index once");
+		auto c = SealedRichSendCursor{ .count = 2 };
+		Check(c.reserve(0) && c.begin(0), "prepare clock edge fixture");
+		Check(!c.acknowledge(0, -1) && !c.acknowledge(0, std::numeric_limits<std::int64_t>::max()),
+			"invalid clocks cannot overflow a deadline or authorize another part");
 	}
 	Check(SealedRichSendCapacity(0, 0, 0, 1, 3202), "empty queue accepts one transport part");
 	Check(SealedRichSendCapacity(15, 960, 0, 64, 64 * 3202), "last group and exact1024 part bound accepted");

@@ -1,0 +1,364 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 05:09:17 +0100
+Subject: [PATCH] feat: collapse encrypted messages in expandable quotes
+
+---
+ Telegram/CMakeLists.txt                       |  2 +
+ Telegram/SourceFiles/apiwrap.cpp              |  3 +-
+ .../SourceFiles/tele/tele_merge_messages.cpp  |  2 +
+ Telegram/SourceFiles/tele/tele_sealed.cpp     |  5 +-
+ .../tele/tele_sealed_rich_send.cpp            |  5 +-
+ .../SourceFiles/tele/tele_sealed_send.cpp     | 54 +++++++++++------
+ Telegram/SourceFiles/tele/tele_sealed_send.h  |  8 ++-
+ .../tele/tele_sealed_transport.cpp            | 58 +++++++++++++++++++
+ .../SourceFiles/tele/tele_sealed_transport.h  | 15 +++++
+ 9 files changed, 127 insertions(+), 25 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_transport.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_transport.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 0dea18f3bcb37b92457bc0cb6152506a4631e026..4eb5122150f61de3271c3b4e0a4f5d10cbac6db9 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3440,6 +3440,8 @@ PRIVATE
+     tele/tele_sealed_send.cpp
+     tele/tele_sealed_send.h
+     tele/tele_sealed_send_plan.h
++    tele/tele_sealed_transport.cpp
++    tele/tele_sealed_transport.h
+     tele/tele_sealed_parts.cpp
+     tele/tele_sealed_parts.h
+     tele/tele_quantum_edition.cpp
+diff --git a/Telegram/SourceFiles/apiwrap.cpp b/Telegram/SourceFiles/apiwrap.cpp
+index 240f9ba68680457f286b4ae1a2f0e19145941821..d1b76febbde206dc76146cc3f9b0355f5902103f 100644
+--- a/Telegram/SourceFiles/apiwrap.cpp
++++ b/Telegram/SourceFiles/apiwrap.cpp
+@@ -5089,8 +5089,7 @@ void ApiWrap::sendMessage(
+ 			finished(true);
+ 		}
+ 		return;
+-	} else if (Tele::MergeResending()) {
+-		// The text already went through the hooks below.
++	} else if (Tele::MergeResending() || Tele::PreserveSealedSend(message)) {
+ 	} else if (Tele::Scripting::InterceptSendMessage(
+ 			_session,
+ 			message,
+diff --git a/Telegram/SourceFiles/tele/tele_merge_messages.cpp b/Telegram/SourceFiles/tele/tele_merge_messages.cpp
+index 3e6bebe27c407f9a35b2cef226ff86650aa5d2a0..c95c903bb9ed642d5714dce33b741f6273b56c96 100644
+--- a/Telegram/SourceFiles/tele/tele_merge_messages.cpp
++++ b/Telegram/SourceFiles/tele/tele_merge_messages.cpp
+@@ -30,6 +30,7 @@
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_options.h"
+ #include "tele/tele_recent_emoji.h"
++#include "tele/tele_sealed_send.h"
+ #include "tele/tele_username_aliases.h"
+ #include "ui/boxes/single_choice_box.h"
+ #include "ui/item_text_options.h"
+@@ -176,6 +177,7 @@ not_null<State*> State::For(not_null<Main::Session*> session) {
+ 		&& !item->Has<HistoryMessageVia>()
+ 		&& !item->inlineReplyMarkup()
+ 		&& !item->originalText().text.isEmpty()
++		&& !PreserveSealedCiphertext(item->originalText().text)
+ 		&& (item->computeSuggestionActions() == SuggestionActions::None);
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_sealed.cpp b/Telegram/SourceFiles/tele/tele_sealed.cpp
+index 070dcbfbe9c35505033ac0afa2a345f83c124932..35723ebb34522267f973c939f86f8ae895856d89 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed.cpp
+@@ -28,6 +28,7 @@
+ #include "tele/tele_sealed_backup.h"
+ #include "tele/tele_sealed_jobs.h"
+ #include "tele/tele_sealed_send.h"
++#include "tele/tele_sealed_transport.h"
+ #include "tele/tele_sealed_view.h"
+ #include "ui/boxes/confirm_box.h"
+ #include "ui/layers/generic_box.h"
+@@ -295,8 +296,8 @@ void ComposeBox(
+ 		auto action = Api::SendAction(session->data().history(peer));
+ 		action.clearDraft = false;
+ 		auto message = Api::MessageToSend(std::move(action));
+-		message.textWithTags = { text, {} };
+-		if (!AuthorizeSealedTextSend(message)) {
++		message.textWithTags = SealedTransportText(text);
++		if (!AuthorizeSealedTextSend(message, *keys)) {
+ 			controller->showToast(Lower(u"Encryption is unavailable. Nothing was sent."_q));
+ 			return;
+ 		}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_rich_send.cpp b/Telegram/SourceFiles/tele/tele_sealed_rich_send.cpp
+index 77d0e11d0beb1606cf09bda686ce741a709a03ac..1a64394e4e74ed66963c6047f1625a618884015a 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_rich_send.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_rich_send.cpp
+@@ -16,6 +16,7 @@
+ #include "tele/tele_sealed_send.h"
+ #include "tele/tele_sealed_send_plan.h"
+ #include "tele/tele_sealed_text.h"
++#include "tele/tele_sealed_transport.h"
+ 
+ #include <QtCore/QCryptographicHash>
+ 
+@@ -117,7 +118,7 @@ Api::MessageToSend Part(const Batch &batch, int index) {
+ 		action.replyTo = {};
+ 	}
+ 	auto result = Api::MessageToSend(action);
+-	result.textWithTags = { QString::fromLatin1(batch.tokens[index]), {} };
++	result.textWithTags = SealedTransportText(QString::fromLatin1(batch.tokens[index]));
+ 	result.webPage = { .removed = true };
+ 	return result;
+ }
+@@ -202,7 +203,7 @@ bool IsPreparedSealedRichPart(const Api::MessageToSend &message) {
+ 			|| !ContextCurrent(batch)) return false;
+ 		for (auto i = 0; i != int(batch.tokens.size()); ++i) {
+ 			if (batch.tokens[i] == token && Part(batch, i).action == message.action
+-				&& message.textWithTags.tags.isEmpty() && message.webPage.url.isEmpty()) return true;
++				&& IsSealedTransportText(message.textWithTags) && message.webPage.url.isEmpty()) return true;
+ 		}
+ 		return false;
+ 	});
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_send.cpp b/Telegram/SourceFiles/tele/tele_sealed_send.cpp
+index b9be400a5d1b6f2854632987f15da18af5d4a44f..c5d44378b1ed3265809a199f379376bc467a4659 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_send.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_send.cpp
+@@ -23,6 +23,7 @@
+ #include "tele/tele_sealed_rich_send.h"
+ #include "tele/tele_sealed_text.h"
+ #include "tele/tele_sealed_send_plan.h"
++#include "tele/tele_sealed_transport.h"
+ #include "ui/chat/attach/attach_prepare.h"
+ #include "ui/widgets/fields/input_field.h"
+ #include "window/window_controller.h"
+@@ -116,7 +117,6 @@ bool Block(not_null<History*> history, QString text) {
+ }
+ 
+ void Strip(Api::MessageToSend &message) {
+-	message.textWithTags.tags.clear();
+ 	message.webPage = { .removed = true };
+ 	message.action.replyTo.quote = {};
+ 	message.action.replyTo.quoteOffset = 0;
+@@ -196,8 +196,7 @@ bool RegisterRichBatch(
+ 	for (auto i = 0; i != int(messages.size()); ++i) {
+ 		const auto &message = messages[i];
+ 		if (message.action.history != history || !OptionsAllowed(message.action)
+-			|| (i && message.action.clearDraft) || !message.textWithTags.tags.isEmpty()
+-			|| message.textWithTags.text.isEmpty() || message.textWithTags.text.size() > 4096
++			|| (i && message.action.clearDraft) || !IsSealedTransportText(message.textWithTags)
+ 			|| !message.webPage.url.isEmpty() || message.webPage.id
+ 			|| !message.action.replyTo.quote.empty() || message.action.replyTo.richQuote
+ 			|| message.action.replyTo.storyId || !message.action.replyTo.pollOption.isEmpty()) return false;
+@@ -304,8 +303,9 @@ bool AllowedTextRequest(
+ 	auto message = MTPstring();
+ 	auto random = MTPlong();
+ 	const auto allowed = uint32(Flag::f_no_webpage) | uint32(Flag::f_silent)
+-		| uint32(Flag::f_clear_draft) | uint32(Flag::f_reply_to);
+-	if (!type.read(from, end) || !flags.read(from, end)
++		| uint32(Flag::f_clear_draft) | uint32(Flag::f_reply_to) | uint32(Flag::f_entities);
++	if (!type.read(from, end) || uint32(type.v) != mtpc_messages_sendMessage
++		|| !flags.read(from, end) || !(uint32(flags.v) & uint32(Flag::f_entities))
+ 		|| (uint32(flags.v) & ~allowed) || !peer.read(from, end)
+ 		|| Serialized(peer) != Serialized(history->peer->input())) {
+ 		return false;
+@@ -319,10 +319,13 @@ bool AllowedTextRequest(
+ 		replyBytes = QByteArray(reinterpret_cast<const char*>(start),
+ 			(from - start) * sizeof(mtpPrime));
+ 	}
+-	if (!message.read(from, end) || !random.read(from, end) || from != end) {
++	if (!message.read(from, end) || !random.read(from, end)) {
+ 		return false;
+ 	}
+ 	const auto text = qs(message);
++	if (!IsSealedTransportEntities(from, end, text.size())) {
++		return false;
++	}
+ 	const auto digest = Digest(text.toUtf8());
+ 	const auto allowedText = ranges::any_of(Get().proofs, [&](const Proof &proof) {
+ 		return SealedSendTextMatches(proof.stamp, digest, replyBytes) && Current(proof, history);
+@@ -519,19 +522,28 @@ bool PrepareSealedCompose(
+ 	return false;
+ }
+ 
++bool PreserveSealedCiphertext(const QString &text) {
++	return EncryptedMessages()
++		&& (ParseSealedEnvelope(text) || ParseSealedRichPartHeader(text));
++}
++
++bool PreserveSealedSend(const Api::MessageToSend &message) {
++	return IsSealedTransportText(message.textWithTags)
++		&& PreserveSealedCiphertext(message.textWithTags.text);
++}
++
+ bool PrepareSealedSend(Api::MessageToSend &message) {
+ 	const auto history = message.action.history;
+ 	if (!SealedDraftsMemoryOnly(history)) return false;
+ 	if (!OptionsAllowed(message.action)) return BlockSealedUnsupported(history);
+ 	auto candidate = message;
+ 	Strip(candidate);
+-	if (HasTextProof(candidate)) {
++	if (IsSealedTransportText(candidate.textWithTags) && HasTextProof(candidate)) {
+ 		message = std::move(candidate);
+ 		return false;
+ 	}
+-	if (message.textWithTags.tags.isEmpty()
+-		&& (ParseSealedEnvelope(message.textWithTags.text)
+-			|| ParseSealedRichPartHeader(message.textWithTags.text))) {
++	if (ParseSealedEnvelope(message.textWithTags.text)
++		|| ParseSealedRichPartHeader(message.textWithTags.text)) {
+ 		return Block(history, Lower(u"Encryption is unavailable. Nothing was sent."_q));
+ 	}
+ 	auto utf8 = message.textWithTags.text.toUtf8();
+@@ -559,29 +571,35 @@ bool PrepareSealedSend(Api::MessageToSend &message) {
+ 	return false;
+ }
+ 
+-bool AuthorizeSealedTextSend(Api::MessageToSend &message) {
+-	if (!SealedDraftsMemoryOnly(message.action.history)) return true;
+-	const auto keys = SealedAutomaticKeys(message.action.history, SealedKeyPurpose::Send);
+-	if (!keys || !OptionsAllowed(message.action)) return false;
++bool AuthorizeSealedTextSend(
++		Api::MessageToSend &message,
++		const SealedContactKeys &keys) {
++	if (!IsSealedTransportText(message.textWithTags) || !OptionsAllowed(message.action)) return false;
++	const auto automatic = SealedDraftsMemoryOnly(message.action.history);
++	if (automatic) {
++		const auto current = SealedAutomaticKeys(message.action.history, SealedKeyPurpose::Send);
++		if (!current || current->identity.publicKey != keys.identity.publicKey
++			|| current->peerKey != keys.peerKey) return false;
++	}
+ 	const auto context = SealedContext(&message.action.history->session(),
+ 		message.action.history->session().userId().bare,
+ 		peerToUser(message.action.history->peer->id).bare);
+ 	auto valid = false;
+ 	if (const auto envelope = ParseSealedEnvelope(message.textWithTags.text)) {
+-		auto plain = SealedDecrypt(keys->identity.privateKey, keys->identity.publicKey, *envelope, context);
++		auto plain = SealedDecrypt(keys.identity.privateKey, keys.identity.publicKey, *envelope, context);
+ 		if (plain) {
+ 			OPENSSL_cleanse(plain->data(), size_t(plain->size()));
+ 			valid = true;
+ 		}
+-	} else if (auto part = DecryptSealedRichPart(keys->identity.privateKey,
+-		keys->identity.publicKey, message.textWithTags.text, context)) {
++	} else if (auto part = DecryptSealedRichPart(keys.identity.privateKey,
++		keys.identity.publicKey, message.textWithTags.text, context)) {
+ 		OPENSSL_cleanse(part->bytes.data(), size_t(part->bytes.size()));
+ 		valid = true;
+ 	}
+ 	if (!valid) return false;
+ 	auto candidate = message;
+ 	Strip(candidate);
+-	if (!Remember(candidate, *keys)) return false;
++	if (automatic && !Remember(candidate, keys)) return false;
+ 	message = std::move(candidate);
+ 	return true;
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_send.h b/Telegram/SourceFiles/tele/tele_sealed_send.h
+index 0d8ebefd68cdc26897281aea17ae3a3f4bfa5c6e..b92a690166bb2b1948daafa95f6d8e18271dfc52 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_send.h
++++ b/Telegram/SourceFiles/tele/tele_sealed_send.h
+@@ -22,6 +22,8 @@ class SessionController;
+ 
+ namespace Tele {
+ 
++struct SealedContactKeys;
++
+ void StartSealedSend(not_null<Main::Domain*> domain, rpl::lifetime &lifetime);
+ void SetupSealedCompose(
+ 	not_null<Ui::InputField*> field,
+@@ -42,7 +44,11 @@ void SealedAutomaticModeChanged(
+ 	Api::MessageToSend &message,
+ 	TextWithTags &animationText);
+ [[nodiscard]] bool PrepareSealedSend(Api::MessageToSend &message);
+-[[nodiscard]] bool AuthorizeSealedTextSend(Api::MessageToSend &message);
++[[nodiscard]] bool PreserveSealedSend(const Api::MessageToSend &message);
++[[nodiscard]] bool PreserveSealedCiphertext(const QString &text);
++[[nodiscard]] bool AuthorizeSealedTextSend(
++	Api::MessageToSend &message,
++	const SealedContactKeys &keys);
+ [[nodiscard]] bool SealedPreparedSendAllowed(
+ 	not_null<History*> history,
+ 	const Data::Histories::PreparedMessage &request);
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_transport.cpp b/Telegram/SourceFiles/tele/tele_sealed_transport.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..91ec03bf0508bc1ed05f132eb3693b69333ad768
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_transport.cpp
+@@ -0,0 +1,58 @@
++#include "tele/tele_sealed_transport.h"
++
++#include "scheme.h"
++#include "ui/widgets/fields/input_field.h"
++
++#include <algorithm>
++#include <array>
++
++namespace Tele {
++namespace {
++
++bool ValidLength(qsizetype length) {
++	return length > 0 && length <= 4096;
++}
++
++}
++
++TextWithTags SealedTransportText(QString token) {
++	const auto length = token.size();
++	if (!ValidLength(length)) {
++		return {};
++	}
++	return {
++		std::move(token),
++		{ { 0, int(length), Ui::InputField::kTagBlockquoteCollapsed } },
++	};
++}
++
++bool IsSealedTransportText(const TextWithTags &text) {
++	if (!ValidLength(text.text.size()) || text.tags.size() != 1) {
++		return false;
++	}
++	const auto &tag = text.tags.front();
++	return tag.offset == 0
++		&& tag.length == text.text.size()
++		&& tag.id == Ui::InputField::kTagBlockquoteCollapsed;
++}
++
++bool IsSealedTransportEntities(
++		const mtpPrime *from,
++		const mtpPrime *end,
++		qsizetype length) {
++	if (!ValidLength(length)) {
++		return false;
++	}
++	using Flag = MTPDmessageEntityBlockquote::Flag;
++	const auto expected = std::array{
++		mtpPrime(mtpc_vector),
++		mtpPrime(1),
++		mtpPrime(mtpc_messageEntityBlockquote),
++		mtpPrime(Flag::f_collapsed),
++		mtpPrime(0),
++		mtpPrime(length),
++	};
++	return std::equal(from, end, expected.begin(), expected.end());
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_transport.h b/Telegram/SourceFiles/tele/tele_sealed_transport.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..b26fae50444b8e4d43a3616e7c9c1ebe8b13e6bb
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_transport.h
+@@ -0,0 +1,15 @@
++#pragma once
++
++#include "mtproto/core_types.h"
++#include "ui/text/text_entity.h"
++
++namespace Tele {
++
++[[nodiscard]] TextWithTags SealedTransportText(QString token);
++[[nodiscard]] bool IsSealedTransportText(const TextWithTags &text);
++[[nodiscard]] bool IsSealedTransportEntities(
++		const mtpPrime *from,
++		const mtpPrime *end,
++		qsizetype length);
++
++}

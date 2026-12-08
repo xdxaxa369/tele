@@ -82,5 +82,39 @@ int main() {
 		}
 		require(!changed.matches(changed), "incomplete stamp cannot authorize publication");
 	}
+	using Revision = Tele::details::SealedViewRevision<int>;
+	for (const auto &prefix : { QStringLiteral("tele-sealed:v1:"), QStringLiteral("tele-sealed:v2:") }) {
+		auto visible = Revision();
+		auto incoming = Revision();
+		auto displayed = Cache();
+		const auto token = prefix + QString(80, u'A');
+		const auto other = prefix + QString(80, u'B');
+		require(visible.observe(14, token), "first visible ciphertext triggers processing");
+		require(displayed.put("14", "visible plaintext").empty(), "fixture plaintext fits the cache");
+		auto repeats = 0;
+		for (int paint = 0; paint != 1000; ++paint) {
+			if (visible.observe(14, token)) ++repeats;
+		}
+		require(!repeats, "a thousand unchanged observations do not enqueue the same ciphertext");
+		require(incoming.observe(-6, other), "new message is independently eligible");
+		require(displayed.put("-6", "outgoing plaintext").empty(), "outgoing fixture fits beside the older message");
+		require(incoming.observe(15, other), "client ID replaced by server ID triggers processing");
+		displayed.erase("-6");
+		displayed.erase("15");
+		require(!displayed.find("-6") && !displayed.find("15"), "remap endpoints no longer contain stale plaintext");
+		require(displayed.find("14") && *displayed.find("14") == "visible plaintext",
+			"endpoint eviction preserves cached plaintext for a different message");
+		require(!visible.observe(14, token), "unrelated ID change leaves the older visible revision alone");
+		require(visible.observe(14, other), "same-ID ciphertext edit triggers processing");
+		displayed.erase("14");
+		require(!displayed.find("14"), "an invalidated edited item no longer exposes its previous plaintext");
+		require(!visible.observe(14, other), "same edit is processed once");
+		require(visible.observe(20, other), "same token on a new ID is a distinct revision");
+		require(displayed.put("15", "confirmed plaintext").empty(), "confirmation fits after remapping");
+		require(displayed.put("20", "edited plaintext").empty(), "replacement plaintext fits after editing");
+		displayed.clear();
+		require(!displayed.find("15") && !displayed.find("20") && !displayed.bytes(),
+			"a full invalidation drops plaintext for all live revisions");
+	}
 	std::cout << checks << " view cache and publication-stamp checks passed. Native visibility, view clearing, selection and clipboard routes require application testing.\n";
 }

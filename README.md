@@ -16,7 +16,7 @@ QT is an independent Windows edition of [Tele 32](https://github.com/gettele/des
 
 ## Get started on Windows
 
-When a build is published, download the `-win64.zip` file under **Assets** on the [releases page](https://github.com/xdxaxa369/tele/releases). Choose **Extract All**, then open **QT.exe**.
+When a build is published, download the `-win64.zip` file under **Assets** on the [releases page](https://github.com/xdxaxa369/tele/releases). Choose **Extract All**, then open **QT.exe**. From v7.5.1.4, use **Settings → QT → Updates → Check for updates**. Turn on **Update automatically** there for background downloads. Restart when QT says the update is ready.
 
 To try encryption, set an app passcode and turn on **Settings → QT → Debug → Encrypted messages (experimental)**. Start in **Saved Messages → ⋯ → Encryption**. For a private chat, both people need a compatible client and must compare key fingerprints through a separate trusted channel. [Encryption setup and key backups](docs/encrypted-messages.md)
 

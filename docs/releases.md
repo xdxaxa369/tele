@@ -2,7 +2,17 @@
 
 every tele patch, grouped by the release that brought it, newest first. [features](features.md) has the same rows grouped by settings page. release notes and the in-app what's new are made from these rows, so their format is strict: see [the patch row](development.md#the-patch-row).
 
-all 421 patches, newest release first.
+all 426 patches, newest release first.
+
+### QT (Quantum-Tele) v7.5.1.4
+
+| # | what it does | where to toggle |
+|---|---|---|
+| [404](../patches/tdesktop/0404-feat-collapse-encrypted-messages-in-expandable-quote.patch) | show encrypted text in a collapsed quote that readers can expand | with 397 |
+| [405](../patches/tdesktop/0405-fix-keep-decrypted-chat-bubbles-stable-on-send-and-r.patch) | keep earlier decrypted messages in place when sending or receiving a new message | with 397 |
+| [406](../patches/tdesktop/0406-feat-install-signed-windows-updates-in-qt.patch) | check for signed Windows updates in QT and restart to install them | QT → updates → update automatically, off |
+| [407](../patches/tdesktop/0407-fix-show-the-remaining-group-slow-mode-wait.patch) | show the time left in a group's slow mode countdown | always on |
+| [408](../patches/tdesktop/0408-fix-wait-for-delivery-between-encrypted-message-part.patch) | wait for confirmation before sending the next part of an encrypted message and pause for any wait Telegram reports | with 397 |
 
 ### QT (Quantum-Tele) v7.5.1.3
 

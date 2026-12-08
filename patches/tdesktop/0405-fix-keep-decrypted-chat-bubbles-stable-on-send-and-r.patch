@@ -1,0 +1,944 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 05:11:58 +0100
+Subject: [PATCH] fix: keep decrypted chat bubbles stable on send and receive
+
+---
+ Telegram/SourceFiles/history/history.cpp      |   2 +
+ Telegram/SourceFiles/history/history_item.cpp |   3 +
+ .../history/view/history_view_element.cpp     |   1 +
+ .../SourceFiles/tele/tele_sealed_media.cpp    |  12 +-
+ Telegram/SourceFiles/tele/tele_sealed_media.h |   4 +-
+ .../tele/tele_sealed_media_cache.cpp          |  49 ++++--
+ .../SourceFiles/tele/tele_sealed_parts.cpp    | 139 +++++++++++-------
+ Telegram/SourceFiles/tele/tele_sealed_parts.h |   5 +
+ .../SourceFiles/tele/tele_sealed_view.cpp     | 108 ++++++++------
+ .../SourceFiles/tele/tele_sealed_view_cache.h |  13 ++
+ 10 files changed, 215 insertions(+), 121 deletions(-)
+
+diff --git a/Telegram/SourceFiles/history/history.cpp b/Telegram/SourceFiles/history/history.cpp
+index c0f29d2ec7d2456e19477ced486b52a9851ce7e9..49c447cad33cdceed1a5deaf1e6a33fa32bdcc5f 100644
+--- a/Telegram/SourceFiles/history/history.cpp
++++ b/Telegram/SourceFiles/history/history.cpp
+@@ -79,6 +79,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/scripting/tele_script_peers.h"
+ #include "tele/scripting/tele_script_messages.h"
+ #include "tele/tele_min_peers.h"
++#include "tele/tele_sealed_parts.h"
+ #include "tele/tele_drafts_compose.h"
+ #include "tgw/tgw_storage.h"
+ #include "ui/image/image.h"
+@@ -4754,6 +4755,7 @@ void HistoryBlock::remove(
+ 	const auto itemIndex = view->indexInBlock();
+ 	const auto item = view->data();
+ 	item->clearMainView();
++	Tele::SealedPartsLayoutChanged(_history);
+ 	messages.erase(messages.begin() + itemIndex);
+ 	for (auto i = itemIndex, l = int(messages.size()); i < l; ++i) {
+ 		messages[i]->setIndexInBlock(i);
+diff --git a/Telegram/SourceFiles/history/history_item.cpp b/Telegram/SourceFiles/history/history_item.cpp
+index bdf7cabb9a2cfc7dfc7ff1e67c92966812679ee4..93ebb7254d1d834334ce2db08d86bea9c49e581d 100644
+--- a/Telegram/SourceFiles/history/history_item.cpp
++++ b/Telegram/SourceFiles/history/history_item.cpp
+@@ -81,6 +81,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/scripting/tele_script_local.h"
+ #include "tele/secret/secret_chats.h"
+ #include "tele/tele_deleted.h"
++#include "tele/tele_sealed_parts.h"
+ #include "tele/tele_deleted_reply.h"
+ #include "tele/tele_edit_history.h"
+ #include "tele/tele_options.h"
+@@ -1570,6 +1571,7 @@ void HistoryItem::setServiceText(PreparedServiceText &&prepared) {
+ 	_flags &= ~MessageFlag::HasTextLinks;
+ 	const auto data = Get<HistoryServiceData>();
+ 	const auto had = !_text.empty();
++	Tele::SealedPartsTextChanging(history(), _text.text, prepared.text.text);
+ 	_text = std::move(prepared.text);
+ 	data->textLinks = std::move(prepared.links);
+ 	if (had) {
+@@ -4931,6 +4933,7 @@ void HistoryItem::setTextValue(TextWithEntities text, bool force) {
+ 		history()->owner().registerHighlightProcess(processId, this);
+ 	}
+ 	const auto had = !_text.empty();
++	Tele::SealedPartsTextChanging(history(), _text.text, text.text);
+ 	_text = std::move(text);
+ 	RemoveComponents(HistoryMessageTranslation::Bit());
+ 	if (had || force) {
+diff --git a/Telegram/SourceFiles/history/view/history_view_element.cpp b/Telegram/SourceFiles/history/view/history_view_element.cpp
+index 8621c75e817b60ed68a8f1656f7d48a9fc8e1b50..403a6e50231aef2ba4e8e4a44677692152e8314b 100644
+--- a/Telegram/SourceFiles/history/view/history_view_element.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_element.cpp
+@@ -3274,6 +3274,7 @@ void Element::attachToBlock(not_null<HistoryBlock*> block, int index) {
+ 
+ 	_block = block;
+ 	_indexInBlock = index;
++	Tele::SealedPartsLayoutChanged(history());
+ 	_data->setMainView(this);
+ 	previousInBlocksChanged();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_media.cpp b/Telegram/SourceFiles/tele/tele_sealed_media.cpp
+index 197a00f66f620c2f457c11cfcc28587b60a1e76a..b4d5ac9853aa48230b8ce827f770d2a477f44e73 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_media.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_media.cpp
+@@ -184,6 +184,10 @@ public:
+ 		return _delegate != nullptr || _image != nullptr;
+ 	}
+ 
++	[[nodiscard]] bool shows(const SealedDecodedMedia *image) const {
++		return _image.get() == image;
++	}
++
+ 	[[nodiscard]] bool owns(const HistoryView::Media *media) const {
+ 		return _delegate.get() == media;
+ 	}
+@@ -325,18 +329,22 @@ void RefreshSealedMediaView(
+ 	}
+ }
+ 
+-void ClearSealedMediaViews() {
++void ClearSealedMediaViews(const SealedDecodedMedia *only) {
+ 	if (ClearingMediaViews) return;
+ 	ClearingMediaViews = true;
+ 	const auto reset = gsl::finally([] { ClearingMediaViews = false; });
+ 	const auto previews = Previews;
+ 	for (const auto &weak : previews) {
+-		if (const auto state = weak.lock()) ClearPreview(state, true);
++		const auto state = weak.lock();
++		if (state && (!only || state->image.get() == only)) {
++			ClearPreview(state, true);
++		}
+ 	}
+ 	std::erase_if(Previews, [](const auto &weak) { return weak.expired(); });
+ 	const auto views = Views;
+ 	for (const auto view : views) {
+ 		if (!Views.contains(view) || !view->populated()) continue;
++		if (only && !view->shows(only)) continue;
+ 		const auto parent = base::make_weak(view->parent().get());
+ 		view->clear();
+ 		if (!parent) continue;
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_media.h b/Telegram/SourceFiles/tele/tele_sealed_media.h
+index 045e39383f38396df56aa31354a5b1898fe1aa66..3b500051d878e17f1ebf4ffd4a9ffbe357821faa 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_media.h
++++ b/Telegram/SourceFiles/tele/tele_sealed_media.h
+@@ -13,6 +13,8 @@ class Media;
+ 
+ namespace Tele {
+ 
++struct SealedDecodedMedia;
++
+ [[nodiscard]] std::unique_ptr<HistoryView::Media> CreateSealedMediaView(
+ 	HistoryView::Element *view,
+ 	HistoryItem *item,
+@@ -20,7 +22,7 @@ namespace Tele {
+ void RefreshSealedMediaView(
+ 	HistoryView::Element *view,
+ 	const std::function<void()> &refresh);
+-void ClearSealedMediaViews();
++void ClearSealedMediaViews(const SealedDecodedMedia *only = nullptr);
+ [[nodiscard]] bool SealedMediaViewAuthenticated(const HistoryView::Element *view);
+ [[nodiscard]] bool SealedMediaInWebPage(
+ 	const HistoryView::Element *view,
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_media_cache.cpp b/Telegram/SourceFiles/tele/tele_sealed_media_cache.cpp
+index 957f98cf13f7fc42d5454b29adb109d1a2293bfa..d0f665183303413dda1bbee34da8ba6d4895dba3 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_media_cache.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_media_cache.cpp
+@@ -282,14 +282,20 @@ public:
+ 		session->data().itemVisibilitiesUpdates() | rpl::on_next([=] { schedule(); }, lifetime);
+ 		session->downloaderTaskFinished() | rpl::on_next([=] { schedule(); }, lifetime);
+ 		session->data().viewRemoved() | rpl::on_next([=](not_null<const HistoryView::Element*> view) {
+-			views.erase(view);
+-			schedule();
++			if (views.erase(view)) schedule();
++		}, lifetime);
++		session->data().itemRemoved() | rpl::on_next([=](not_null<const HistoryItem*> item) {
++			invalidate(item->fullId());
++		}, lifetime);
++		session->data().itemIdChanged() | rpl::on_next([=](const Data::Session::IdChange &change) {
++			invalidate({ change.newId.peer, change.oldId });
++			invalidate(change.newId);
+ 		}, lifetime);
+-		session->data().itemRemoved() | rpl::on_next([=](not_null<const HistoryItem*>) { schedule(); }, lifetime);
+-		session->data().itemIdChanged() | rpl::on_next([=] { clear(); schedule(); }, lifetime);
+ 		session->data().sessionDataAboutToBeCleared() | rpl::on_next([=] { clear(); usable = false; }, lifetime);
+ 		SealedAutomaticChanges() | rpl::on_next([=] { schedule(); }, lifetime);
+-		SealedDecryptJobsChanges() | rpl::on_next([=] { schedule(); }, lifetime);
++		SealedDecryptJobsChanges() | rpl::on_next([=] {
++			if (waitingForPermit) schedule();
++		}, lifetime);
+ 		const auto weak = base::make_weak(session.get());
+ 		const auto token = instance;
+ 		crl::on_main(session, [=] {
+@@ -350,6 +356,19 @@ public:
+ 		if (!job->worker && job->counted) { --Pipelines; job->counted = false; }
+ 	}
+ 
++	void invalidate(FullMsgId id) {
++		const auto stopped = active && active->id == id;
++		if (stopped) stop();
++		const auto erased = attempted.erase(id);
++		const auto removed = std::erase_if(images, [&](auto &entry) {
++			if (entry.second.id != id) return false;
++			ClearSealedMediaViews(entry.second.photo.get());
++			Cleanse(entry.second.photo->image);
++			return true;
++		});
++		if (stopped || erased || removed) schedule();
++	}
++
+ 	void clear() {
+ 		stop();
+ 		ClearSealedMediaViews();
+@@ -360,9 +379,10 @@ public:
+ 
+ 	void touch(const HistoryView::Element *view) {
+ 		auto &record = views[view];
++		record.touched = ++clock;
++		if (record.view && record.id == view->data()->fullId()) return;
+ 		record.view = base::make_weak(const_cast<HistoryView::Element*>(view));
+ 		record.id = view->data()->fullId();
+-		record.touched = ++clock;
+ 		while (views.size() > kViewCount) {
+ 			const auto old = std::min_element(views.begin(), views.end(), [](const auto &a, const auto &b) {
+ 				return a.second.touched < b.second.touched;
+@@ -381,7 +401,7 @@ public:
+ 			const auto i = weak ? Sessions.find(weak.get()) : Sessions.end();
+ 			if (i != Sessions.end() && i->second->instance == token) {
+ 				i->second->queued = false;
+-				PumpAll();
++				i->second->pump();
+ 			}
+ 		});
+ 	}
+@@ -400,7 +420,7 @@ public:
+ 
+ 	void process(const std::shared_ptr<Job> &job, Source source, Candidate candidate) {
+ 		auto permit = TrySealedDecryptJob();
+-		if (!permit) return;
++		if (!permit) { waitingForPermit = true; return; }
+ 		job->worker = true;
+ 		timer.cancel();
+ 		const auto weak = base::make_weak(session.get());
+@@ -441,6 +461,7 @@ public:
+ 	}
+ 
+ 	void pump() {
++		waitingForPermit = false;
+ 		if (Clearing || !usable || Core::Quitting()) return;
+ 		std::erase_if(views, [](const auto &entry) { return !entry.second.view; });
+ 		for (auto &[pointer, record] : views) {
+@@ -452,10 +473,13 @@ public:
+ 			if (!current || current->binding != entry.binding || !visible(entry.id)
+ 				|| !SourceCurrent(entry, current->document)) stale.push_back(key);
+ 		}
+-		if (!stale.empty()) ClearSealedMediaViews();
+ 		for (const auto &key : stale) {
+ 			const auto found = images.find(key);
+-			if (found != images.end()) { Cleanse(found->second.photo->image); images.erase(found); }
++			if (found != images.end()) {
++				ClearSealedMediaViews(found->second.photo.get());
++				Cleanse(found->second.photo->image);
++				images.erase(found);
++			}
+ 		}
+ 		std::erase_if(attempted, [&](const auto &entry) { return !visible(entry.first); });
+ 		if (active) {
+@@ -513,6 +537,7 @@ public:
+ 	quint64 instance = 0;
+ 	quint64 clock = 0;
+ 	bool queued = false;
++	bool waitingForPermit = false;
+ 	bool usable = true;
+ 	base::Timer timer;
+ 	std::map<const HistoryView::Element*, ViewRecord> views;
+@@ -532,7 +557,6 @@ void MakeRoom(qsizetype bytes) {
+ 		}
+ 	}
+ 	if (count < size_t(kImageCount) && used + bytes <= kImageBytes) return;
+-	ClearSealedMediaViews();
+ 	while (count >= size_t(kImageCount) || used + bytes > kImageBytes) {
+ 		auto owner = (SessionMedia*)nullptr;
+ 		auto key = QByteArray();
+@@ -548,6 +572,7 @@ void MakeRoom(qsizetype bytes) {
+ 		}
+ 		if (!owner) return;
+ 		const auto entry = owner->images.find(key);
++		ClearSealedMediaViews(entry->second.photo.get());
+ 		used -= entry->second.photo->image.sizeInBytes();
+ 		Cleanse(entry->second.photo->image);
+ 		owner->images.erase(entry);
+@@ -578,7 +603,7 @@ void TouchSealedMediaView(const HistoryView::Element *view) {
+ void ForgetSealedMediaView(const HistoryView::Element *view) {
+ 	if (!view) return;
+ 	const auto i = Sessions.find(&view->history()->session());
+-	if (i != Sessions.end()) { i->second->views.erase(view); i->second->schedule(); }
++	if (i != Sessions.end() && i->second->views.erase(view)) i->second->schedule();
+ }
+ 
+ std::shared_ptr<const SealedDecodedMedia> SealedMediaImageFor(const HistoryView::Element *view) {
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_parts.cpp b/Telegram/SourceFiles/tele/tele_sealed_parts.cpp
+index aedc0e4b4fcbe41fb1fec0bbbc4a6130f3f8684a..23e511f11ec5b07d07347ee800fc1c03eb0d5537 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_parts.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_parts.cpp
+@@ -19,6 +19,7 @@
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_sealed_auto.h"
+ #include "tele/tele_sealed_text.h"
++#include "tele/tele_sealed_view_cache.h"
+ #include "tele/tele_sealed_jobs.h"
+ #include "ui/text/text_entity.h"
+ #include "ui/widgets/fields/input_field.h"
+@@ -221,14 +222,15 @@ struct Entry {
+ 	std::shared_ptr<Result> result;
+ 	qsizetype bytes = 0;
+ 	quint64 touched = 0;
++	mutable bool checkedLayout = false;
+ };
+ 
+-struct ViewRecord {
++struct ViewRecord : details::SealedViewRevision<FullMsgId> {
+ 	base::weak_ptr<HistoryView::Element> view;
+-	QString token;
+ 	std::optional<SealedRichPartHeader> header;
+ 	QByteArray groupKey;
+-	QByteArray renderKey;
++	uint64 renderEpoch = 0;
++	bool renderedLeader = false;
+ 	bool populated = false;
+ 	quint64 touched = 0;
+ };
+@@ -244,7 +246,6 @@ std::map<Main::Session*, SessionParts*> Sessions;
+ bool Clearing = false;
+ quint64 NextInstance = 0;
+ 
+-void PumpAll();
+ std::optional<SealedRichPartHeader> HeaderFor(const HistoryView::Element *view);
+ 
+ QByteArray Digest(const QByteArray &bytes) {
+@@ -262,6 +263,14 @@ QByteArray GroupKey(const Proof &proof) {
+ 
+ 
+ 
++}
++
++void SealedPartsTextChanging(not_null<History*> history, const QString &before, const QString &after) {
++	if (!Sessions.empty()
++		&& (before.startsWith(u"tele-sealed:v2:"_q) || after.startsWith(u"tele-sealed:v2:"_q))
++		&& before != after) {
++		SealedPartsLayoutChanged(history);
++	}
+ }
+ 
+ bool SealedPartItemEligible(const HistoryItem *item) {
+@@ -300,18 +309,7 @@ bool Visible(const HistoryView::Element *view) {
+ 		&& view->history()->owner().queryItemVisibility(view->data(), view);
+ }
+ 
+-bool ProofLive(const Proof &proof, not_null<Main::Session*> session) {
+-	if (Clearing || !proof.epoch || proof.epoch != SealedAutomaticEpoch() || proof.members.empty()) return false;
+-	for (auto i = size_t(); i < proof.members.size(); ++i) {
+-		const auto &member = proof.members[i];
+-		const auto view = member.view.get();
+-		const auto item = session->data().message(member.id);
+-		if (!view || !item || view->data() != item || !Eligible(item)
+-			|| Scope(view) != proof.scope || item->from()->id != proof.sender
+-			|| item->originalText().text != member.token || (i && ExtraFollowerUi(view))) return false;
+-	}
+-	const auto first = proof.members.front().view.get();
+-	if (!first || !SealedAutomaticSelected(first->history())) return false;
++bool MembersInOrder(const Proof &proof, HistoryView::Element *first) {
+ 	const auto nearby = Neighbors(first);
+ 	const auto start = std::find(nearby.begin(), nearby.end(), first);
+ 	if (start == nearby.end() || size_t(nearby.end() - start) < proof.members.size()) return false;
+@@ -328,7 +326,25 @@ bool ProofLive(const Proof &proof, not_null<Main::Session*> session) {
+ 			|| proof.members[header->index].view.get() != view) return false;
+ 		++count;
+ 	}
+-	if (count != int(proof.members.size())) return false;
++	return count == int(proof.members.size());
++}
++
++bool ProofLive(const Proof &proof, not_null<Main::Session*> session, bool *checkedLayout = nullptr) {
++	if (Clearing || !proof.epoch || proof.epoch != SealedAutomaticEpoch() || proof.members.empty()) return false;
++	for (auto i = size_t(); i < proof.members.size(); ++i) {
++		const auto &member = proof.members[i];
++		const auto view = member.view.get();
++		const auto item = session->data().message(member.id);
++		if (!view || !item || view->data() != item || !Eligible(item)
++			|| Scope(view) != proof.scope || item->from()->id != proof.sender
++			|| item->originalText().text != member.token || (i && ExtraFollowerUi(view))) return false;
++	}
++	const auto first = proof.members.front().view.get();
++	if (!first || !SealedAutomaticSelected(first->history())) return false;
++	if (!first->block() || !checkedLayout || !*checkedLayout) {
++		if (!MembersInOrder(proof, first)) return false;
++		if (checkedLayout && first->block()) *checkedLayout = true;
++	}
+ 	const auto own = proof.sender == session->userPeerId();
+ 	const auto keys = SealedAutomaticKeys(first->history(), own
+ 		? SealedKeyPurpose::ReadOwn : SealedKeyPurpose::ReadIncoming);
+@@ -397,18 +413,25 @@ public:
+ 			invalidate(item->fullId());
+ 			std::erase_if(views, [&](const auto &entry) { return entry.second.view && entry.second.view->data() == item; });
+ 		}, lifetime);
+-		session->data().itemIdChanged() | rpl::on_next([=] { clear(); schedule(); }, lifetime);
++		session->data().itemIdChanged() | rpl::on_next([=](const Data::Session::IdChange &change) {
++			invalidate({ change.newId.peer, change.oldId });
++			invalidate(change.newId);
++			if (TokenItem(session->data().message(change.newId))) schedule();
++		}, lifetime);
+ 		session->data().itemDataChanges() | rpl::on_next([=](not_null<HistoryItem*> item) {
+ 			validate(item->fullId());
+-			schedule();
++			if (TokenItem(item)) schedule();
+ 		}, lifetime);
+ 		session->data().sessionDataAboutToBeCleared() | rpl::on_next([=] { clear(); }, lifetime);
+ 		SealedAutomaticChanges() | rpl::on_next([=] { schedule(); }, lifetime);
+-		SealedDecryptJobsChanges() | rpl::on_next([=] { schedule(); }, lifetime);
++		SealedDecryptJobsChanges() | rpl::on_next([=] {
++			if (waitingForPermit) schedule();
++		}, lifetime);
+ 		session->changes().historyUpdates(Data::HistoryUpdate::Flag::OutboxRead
+-			| Data::HistoryUpdate::Flag::UnreadView) | rpl::on_next([=] {
++			| Data::HistoryUpdate::Flag::UnreadView) | rpl::on_next([=](const Data::HistoryUpdate &update) {
+ 			for (const auto &[key, entry] : groups) {
+-				if (const auto view = entry.proof.members.front().view.get()) view->repaint();
++				const auto view = entry.proof.members.front().view.get();
++				if (view && view->history() == update.history) view->repaint();
+ 			}
+ 		}, lifetime);
+ 		const auto weak = base::make_weak(session.get());
+@@ -449,15 +472,13 @@ public:
+ 
+ 	void touch(HistoryView::Element *view) {
+ 		auto &record = views[view];
+-		record.view = base::make_weak(view);
+ 		record.touched = ++clock;
+-		if (record.token != view->data()->originalText().text) {
+-			const auto old = record.groupKey;
+-			record.token = view->data()->originalText().text;
+-			record.header = header(view);
+-			record.renderKey.clear();
+-			if (!old.isEmpty()) drop(old);
+-		}
++		if (!record.observe(view->data()->fullId(), view->data()->originalText().text)) return;
++		record.view = base::make_weak(view);
++		const auto group = record.groupKey;
++		record.header = header(view);
++		record.populated = false;
++		if (!group.isEmpty()) drop(group);
+ 		while (views.size() > kViewLimit) {
+ 			const auto old = std::min_element(views.begin(), views.end(), [](const auto &a, const auto &b) {
+ 				return a.second.touched < b.second.touched;
+@@ -501,7 +522,7 @@ public:
+ 		groups.erase(i);
+ 		bytes -= old.bytes;
+ 		for (auto &[pointer, record] : views) {
+-			if (record.groupKey == key) { record.groupKey.clear(); record.renderKey.clear(); }
++			if (record.groupKey == key) { record.groupKey.clear(); record.populated = false; }
+ 		}
+ 		if (repaint) notify(old.proof);
+ 	}
+@@ -519,7 +540,6 @@ public:
+ 		for (auto &[pointer, record] : views) {
+ 			if (record.populated && record.view) remaining.push_back(record.view);
+ 			record.populated = false;
+-			record.renderKey.clear();
+ 		}
+ 		for (const auto &view : remaining) {
+ 			if (view) {
+@@ -550,7 +570,7 @@ public:
+ 		auto keys = std::vector<QByteArray>();
+ 		for (const auto &[key, entry] : groups) {
+ 			if (std::any_of(entry.proof.members.begin(), entry.proof.members.end(), [&](const Member &member) { return member.id == id; })
+-				&& !ProofLive(entry.proof, session)) keys.push_back(key);
++				&& !ProofLive(entry.proof, session, &entry.checkedLayout)) keys.push_back(key);
+ 		}
+ 		for (const auto &key : keys) { attempted.erase(key); drop(key); }
+ 	}
+@@ -559,7 +579,7 @@ public:
+ 		const auto record = views.find(view);
+ 		if (record == views.end() || record->second.groupKey.isEmpty()) return nullptr;
+ 		const auto i = groups.find(record->second.groupKey);
+-		if (i == groups.end() || !ProofLive(i->second.proof, session)) return nullptr;
++		if (i == groups.end() || !ProofLive(i->second.proof, session, &i->second.checkedLayout)) return nullptr;
+ 		i->second.touched = ++clock;
+ 		return &i->second;
+ 	}
+@@ -573,16 +593,17 @@ public:
+ 			const auto i = weak ? Sessions.find(weak.get()) : Sessions.end();
+ 			if (i == Sessions.end() || i->second->instance != token) return;
+ 			i->second->queued = false;
+-			PumpAll();
++			i->second->pump();
+ 		});
+ 	}
+ 
+ 	void pump() {
++		waitingForPermit = false;
+ 		if (Clearing || Core::Quitting()) return;
+ 		std::erase_if(views, [](const auto &entry) { return !entry.second.view; });
+ 		auto stale = std::vector<QByteArray>();
+ 		for (const auto &[key, entry] : groups) {
+-			if (!ProofLive(entry.proof, session) || !GroupVisible(entry.proof)) stale.push_back(key);
++			if (!ProofLive(entry.proof, session, &entry.checkedLayout) || !GroupVisible(entry.proof)) stale.push_back(key);
+ 		}
+ 		for (const auto &key : stale) drop(key);
+ 		std::erase_if(attempted, [&](const auto &entry) {
+@@ -595,12 +616,12 @@ public:
+ 		for (const auto &[key, job] : jobs) {
+ 			if (!ProofLive(job.proof, session) || !GroupVisible(job.proof)) job.canceled->store(true);
+ 		}
+-		if (!SealedDecryptJobAvailable()) return;
+ 		auto checked = std::map<const void*, std::set<std::pair<PeerId, QByteArray>>>();
+ 		const auto records = views;
+ 		for (const auto &[pointer, record] : records) {
+ 			const auto view = record.view.get();
+-			if (!view || !record.header || !Visible(view) || !SealedAutomaticSelected(view->history())
++			if (!view || !record.header || groups.contains(record.groupKey)
++				|| !Visible(view) || !SealedAutomaticSelected(view->history())
+ 				|| !checked[Scope(view)].emplace(view->data()->from()->id, record.header->group).second) continue;
+ 			auto recipe = Build(view);
+ 			if (!recipe) continue;
+@@ -610,7 +631,7 @@ public:
+ 			const auto attempt = attempted.find(key);
+ 			if (attempt != attempted.end() && attempt->second.signature == signature) continue;
+ 			auto permit = TrySealedDecryptJob();
+-			if (!permit) return;
++			if (!permit) { waitingForPermit = true; return; }
+ 			attempted[key] = { signature, recipe->proof.group, recipe->proof.scope };
+ 			const auto proof = recipe->proof;
+ 			const auto generation = serial;
+@@ -677,10 +698,8 @@ public:
+ 							}
+ 						}
+ 					}
+-					if (!Core::Quitting()) PumpAll();
+ 				});
+ 			});
+-			if (!SealedDecryptJobAvailable()) return;
+ 		}
+ 	}
+ 
+@@ -697,6 +716,7 @@ public:
+ 	qsizetype bytes = 0;
+ 	int resetting = 0;
+ 	bool queued = false;
++	bool waitingForPermit = false;
+ 	std::map<const HistoryView::Element*, ViewRecord> views;
+ 	std::map<const HistoryView::Element*, HeaderRecord> headers;
+ 	std::map<QByteArray, Entry> groups;
+@@ -706,10 +726,6 @@ public:
+ 	rpl::lifetime lifetime;
+ };
+ 
+-void PumpAll() {
+-	for (const auto &[session, state] : Sessions) state->pump();
+-}
+-
+ SessionParts &State(not_null<Main::Session*> session) {
+ 	const auto i = Sessions.find(session);
+ 	return i != Sessions.end() ? *i->second : *session->lifetime().make_state<SessionParts>(session);
+@@ -732,14 +748,22 @@ Entry *ForItem(HistoryItem *item) {
+ 	const auto state = Sessions.find(&item->history()->session());
+ 	if (state == Sessions.end()) return nullptr;
+ 	for (auto &[key, entry] : state->second->groups) {
+-		if (!ProofLive(entry.proof, state->second->session) || !GroupVisible(entry.proof)) continue;
+-		if (std::any_of(entry.proof.members.begin(), entry.proof.members.end(), [&](const Member &member) { return member.id == item->fullId(); })) return &entry;
++		if (std::any_of(entry.proof.members.begin(), entry.proof.members.end(), [&](const Member &member) { return member.id == item->fullId(); })
++			&& ProofLive(entry.proof, state->second->session, &entry.checkedLayout) && GroupVisible(entry.proof)) return &entry;
+ 	}
+ 	return nullptr;
+ }
+ 
+ }
+ 
++void SealedPartsLayoutChanged(not_null<History*> history) {
++	const auto state = Sessions.find(&history->session());
++	if (state == Sessions.end()) return;
++	for (auto &[key, entry] : state->second->groups) {
++		if (entry.proof.scope == static_cast<const void*>(history.get())) entry.checkedLayout = false;
++	}
++}
++
+ void SetupSealedPartsList(
+ 		const HistoryView::ElementDelegate *scope,
+ 		std::function<std::vector<HistoryView::Element*>(const HistoryView::Element*, int)> neighbors,
+@@ -785,17 +809,18 @@ std::vector<HistoryView::Element*> SealedPartsListWindow(
+ 
+ void TouchSealedPartsView(const HistoryView::Element *view) {
+ 	if (Clearing || Core::Quitting() || !ContextAllowed(view)
+-		|| !SealedAutomaticSelected(view->history()) || !TokenItem(view->data())) return;
++		|| !TokenItem(view->data()) || !SealedAutomaticSelected(view->history())) return;
+ 	State(&view->history()->session()).touch(const_cast<HistoryView::Element*>(view));
+ }
+ 
+ void ForgetSealedPartsView(const HistoryView::Element *view) {
+ 	if (!view) return;
++	if (view->block()) SealedPartsLayoutChanged(view->history());
+ 	const auto i = Sessions.find(&view->history()->session());
+ 	if (i == Sessions.end()) return;
+-	i->second->views.erase(view);
++	const auto removed = i->second->views.erase(view);
+ 	i->second->headers.erase(view);
+-	i->second->schedule();
++	if (removed) i->second->schedule();
+ }
+ 
+ void ResetSealedPartsViewText(const HistoryView::Element *view) {
+@@ -805,7 +830,6 @@ void ResetSealedPartsViewText(const HistoryView::Element *view) {
+ 	const auto record = i->second->views.find(view);
+ 	if (record != i->second->views.end()) {
+ 		record->second.populated = false;
+-		record->second.renderKey.clear();
+ 	}
+ 	if (!i->second->resetting) i->second->validate(view->data()->fullId());
+ }
+@@ -830,16 +854,17 @@ bool UpdateSealedPartsViewText(
+ 	if (record == state.views.end()) return false;
+ 	const auto entry = ForView(view);
+ 	const auto leader = entry && entry->proof.members.front().view.get() == view;
+-	const auto key = QByteArray(leader ? "rich:" : "part:")
+-		+ QByteArray::number(SealedAutomaticEpoch()) + Digest(view->data()->originalText().text.toUtf8());
+-	if (!record->second.populated || record->second.renderKey != key) {
++	const auto epoch = SealedAutomaticEpoch();
++	if (!record->second.populated || record->second.renderedLeader != leader
++		|| record->second.renderEpoch != epoch) {
+ 		auto text = TextWithEntities();
+ 		if (leader && NativeResult(*entry->result, text)) {
+ 		} else {
+ 			text.text = Lower(u"Encrypted message · part %1 of %2"_q).arg(header->index + 1).arg(header->count);
+ 		}
+ 		record->second.populated = true;
+-		record->second.renderKey = key;
++		record->second.renderedLeader = leader;
++		record->second.renderEpoch = epoch;
+ 		apply(text);
+ 	}
+ 	return true;
+@@ -877,8 +902,8 @@ HistoryItem *SealedPartsJumpItem(HistoryItem *item) {
+ 	const auto state = Sessions.find(&item->history()->session());
+ 	if (state == Sessions.end()) return item;
+ 	for (const auto &[key, entry] : state->second->groups) {
+-		if (!ProofLive(entry.proof, state->second->session)) continue;
+-		if (std::any_of(entry.proof.members.begin(), entry.proof.members.end(), [&](const Member &member) { return member.id == item->fullId(); })) {
++		if (std::any_of(entry.proof.members.begin(), entry.proof.members.end(), [&](const Member &member) { return member.id == item->fullId(); })
++			&& ProofLive(entry.proof, state->second->session, &entry.checkedLayout)) {
+ 			const auto first = item->history()->owner().message(entry.proof.members.front().id);
+ 			return first ? first : item;
+ 		}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_parts.h b/Telegram/SourceFiles/tele/tele_sealed_parts.h
+index 8fe8541558ebb24c42f085424e6dff27fea93c62..6435ba5fc4422a7ff9176bba4e22b3fcacf518ae 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_parts.h
++++ b/Telegram/SourceFiles/tele/tele_sealed_parts.h
+@@ -5,7 +5,9 @@
+ #include <functional>
+ #include <vector>
+ 
++class History;
+ class HistoryItem;
++class QString;
+ struct FullMsgId;
+ struct TextWithEntities;
+ struct TextWithTags;
+@@ -27,6 +29,9 @@ namespace Tele {
+ 
+ struct SealedRichText;
+ 
++void SealedPartsLayoutChanged(gsl::not_null<History*> history);
++void SealedPartsTextChanging(gsl::not_null<History*> history, const QString &before, const QString &after);
++
+ [[nodiscard]] bool SealedPartItemEligible(const HistoryItem *item);
+ [[nodiscard]] bool SealedRichFromNative(const TextWithTags &source, SealedRichText &result);
+ [[nodiscard]] bool SealedRichToNative(const SealedRichText &source, TextWithEntities &result);
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_view.cpp b/Telegram/SourceFiles/tele/tele_sealed_view.cpp
+index 1845b17252f220915bd7d8c3b0544db988248f68..0775f180d7b425d70fd4d46f4cf1ac388713a7f5 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_view.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_view.cpp
+@@ -41,19 +41,20 @@ namespace {
+ constexpr auto kViewLimit = 256;
+ constexpr auto kTokenLimit = 4096;
+ 
+-struct ViewRecord {
++struct ViewRecord : details::SealedViewRevision<FullMsgId> {
+ 	base::weak_ptr<HistoryView::Element> view;
+-	FullMsgId id;
+ 	quint64 touched = 0;
+ 	bool applied = false;
+ 	bool populated = false;
+ 	bool protectedText = false;
+-	QByteArray displayKey;
++	uint64 displayEpoch = 0;
++	QByteArray cacheKey;
+ };
+ 
+ struct CacheRecord {
+ 	FullMsgId id;
+ 	details::SealedViewProof proof;
++	QString token;
+ };
+ 
+ struct Candidate {
+@@ -77,17 +78,12 @@ std::map<Main::Session*, SessionViews*> Sessions;
+ bool Clearing = false;
+ quint64 NextInstance = 0;
+ 
+-void PumpAll();
+-
+ [[nodiscard]] bool EnvelopeItem(HistoryItem *item) {
+-	if (!item || item->isService() || item->media()
+-		|| item->Get<HistoryMessageForwarded>()
+-		|| !item->history()->peer->asUser()
+-		|| !item->computeUnavailableReason().isEmpty()) {
+-		return false;
+-	}
++	if (!item) return false;
+ 	const auto &text = item->originalText().text;
+-	return text.size() <= kTokenLimit && text.startsWith(u"tele-sealed:v1:"_q);
++	return text.size() <= kTokenLimit && text.startsWith(u"tele-sealed:v1:"_q)
++		&& !item->isService() && !item->media() && !item->Get<HistoryMessageForwarded>()
++		&& item->history()->peer->asUser() && item->computeUnavailableReason().isEmpty();
+ }
+ 
+ [[nodiscard]] bool ViewContext(const HistoryView::Element *view) {
+@@ -98,7 +94,7 @@ void PumpAll();
+ 		|| view->context() == Context::SavedSublist;
+ }
+ 
+-[[nodiscard]] std::optional<Candidate> Current(HistoryItem *item) {
++[[nodiscard]] std::optional<Candidate> Current(HistoryItem *item, const QByteArray &knownDigest = {}) {
+ 	if (Clearing || Core::Quitting() || !item
+ 		|| !SealedAutomaticSelected(item->history()) || !EnvelopeItem(item)) {
+ 		return std::nullopt;
+@@ -119,7 +115,9 @@ void PumpAll();
+ 	}
+ 	auto proof = details::SealedViewProof{
+ 		.epoch = epoch,
+-		.cipherDigest = QCryptographicHash::hash(item->originalText().text.toUtf8(), QCryptographicHash::Sha256),
++		.cipherDigest = knownDigest.isEmpty()
++			? QCryptographicHash::hash(item->originalText().text.toUtf8(), QCryptographicHash::Sha256)
++			: knownDigest,
+ 		.ownPublic = keys->identity.publicKey,
+ 		.expectedPublic = own ? keys->identity.publicKey : keys->peerKey,
+ 		.context = SealedContext(session,
+@@ -129,6 +127,12 @@ void PumpAll();
+ 	return Candidate{ std::move(proof), std::move(*keys) };
+ }
+ 
++[[nodiscard]] bool Matches(const CacheRecord &entry, HistoryItem *item) {
++	if (!item || item->fullId() != entry.id || item->originalText().text != entry.token) return false;
++	const auto current = Current(item, entry.proof.cipherDigest);
++	return current && entry.proof.matches(current->proof);
++}
++
+ [[nodiscard]] QByteArray CacheKey(FullMsgId id, const details::SealedViewProof &proof) {
+ 	auto bytes = QByteArray();
+ 	QDataStream stream(&bytes, QIODevice::WriteOnly);
+@@ -152,13 +156,17 @@ public:
+ 			forget(item->fullId());
+ 		}, lifetime);
+ 		session->data().viewRemoved() | rpl::on_next([=](not_null<const HistoryView::Element*> view) {
+-			views.erase(view);
+-			schedule();
++			if (views.erase(view)) schedule();
+ 		}, lifetime);
+ 		session->data().sessionDataAboutToBeCleared() | rpl::on_next([=] { clear(); }, lifetime);
+-		session->data().itemIdChanged() | rpl::on_next([=] { clear(); schedule(); }, lifetime);
++		session->data().itemIdChanged() | rpl::on_next([=](const Data::Session::IdChange &change) {
++			forget({ change.newId.peer, change.oldId });
++			forget(change.newId);
++		}, lifetime);
+ 		SealedAutomaticChanges() | rpl::on_next([=] { schedule(); }, lifetime);
+-		SealedDecryptJobsChanges() | rpl::on_next([=] { schedule(); }, lifetime);
++		SealedDecryptJobsChanges() | rpl::on_next([=] {
++			if (waitingForPermit) schedule();
++		}, lifetime);
+ 		const auto weak = base::make_weak(session.get());
+ 		const auto token = instance;
+ 		crl::on_main(session, [=] {
+@@ -239,9 +247,12 @@ public:
+ 
+ 	void touch(HistoryView::Element *view) {
+ 		auto &record = views[view];
+-		record.view = base::make_weak(view);
+-		record.id = view->data()->fullId();
+ 		record.touched = ++clock;
++		const auto item = view->data();
++		if (!record.observe(item->fullId(), item->originalText().text)) return;
++		record.view = base::make_weak(view);
++		record.populated = false;
++		record.cacheKey.clear();
+ 		while (views.size() > size_t(kViewLimit)) {
+ 			const auto old = std::min_element(views.begin(), views.end(), [](const auto &a, const auto &b) {
+ 				return a.second.touched < b.second.touched;
+@@ -273,20 +284,23 @@ public:
+ 			const auto i = weak ? Sessions.find(weak.get()) : Sessions.end();
+ 			if (i != Sessions.end() && i->second->instance == token) {
+ 				i->second->queued = false;
+-				PumpAll();
++				i->second->pump();
+ 			}
+ 		});
+ 	}
+ 
+ 	void pump() {
++		waitingForPermit = false;
+ 		if (Clearing || Core::Quitting()) return;
+ 		std::erase_if(views, [](const auto &entry) { return !entry.second.view; });
+ 		auto obsolete = std::vector<std::pair<QByteArray, FullMsgId>>();
++		auto checked = std::set<FullMsgId>();
+ 		for (const auto &[key, entry] : entries) {
+ 			const auto item = session->data().message(entry.id);
+-			const auto current = item ? Current(item) : std::nullopt;
+-			if (!current || !entry.proof.matches(current->proof) || !visible(entry.id)) {
++			if (!Matches(entry, item) || !visible(entry.id)) {
+ 				obsolete.emplace_back(key, entry.id);
++			} else {
++				checked.insert(entry.id);
+ 			}
+ 		}
+ 		for (const auto &[key, id] : obsolete) {
+@@ -299,8 +313,6 @@ public:
+ 			i = !visible(i->second) ? attempted.erase(i) : std::next(i);
+ 		}
+ 
+-		if (!SealedDecryptJobAvailable()) return;
+-		auto checked = std::set<FullMsgId>();
+ 		for (const auto &[pointer, record] : views) {
+ 			const auto view = record.view.get();
+ 			if (!view || !ViewContext(view)
+@@ -310,9 +322,10 @@ public:
+ 			if (!candidate) continue;
+ 			const auto key = CacheKey(record.id, candidate->proof);
+ 			if (cache.find(key) || inflight.contains(key) || attempted.contains(key)) continue;
++			if (!SealedDecryptJobAvailable()) { waitingForPermit = true; return; }
+ 			const auto envelope = ParseSealedEnvelope(view->data()->originalText().text);
+ 			auto permit = envelope ? TrySealedDecryptJob() : nullptr;
+-			if (envelope && !permit) return;
++			if (envelope && !permit) { waitingForPermit = true; return; }
+ 			std::erase_if(attempted, [&](const auto &entry) { return entry.second == record.id; });
+ 			attempted.emplace(key, record.id);
+ 			while (attempted.size() > size_t(kViewLimit)) attempted.erase(attempted.begin());
+@@ -349,14 +362,12 @@ public:
+ 									state->reset(removed);
+ 								}
+ 							}
+-							state->entries[key] = { id, proof };
++							state->entries[key] = { id, proof, item->originalText().text };
+ 							state->reset(id);
+ 						}
+ 					}
+-					if (!Core::Quitting()) PumpAll();
+ 				});
+ 			});
+-			if (!SealedDecryptJobAvailable()) return;
+ 		}
+ 	}
+ 
+@@ -365,6 +376,7 @@ public:
+ 	quint64 serial = 0;
+ 	quint64 clock = 0;
+ 	bool queued = false;
++	bool waitingForPermit = false;
+ 	details::SealedViewPlaintextCache cache;
+ 	std::map<const HistoryView::Element*, ViewRecord> views;
+ 	std::map<QByteArray, CacheRecord> entries;
+@@ -373,12 +385,6 @@ public:
+ 	rpl::lifetime lifetime;
+ };
+ 
+-void PumpAll() {
+-	for (const auto &[session, state] : Sessions) {
+-		state->pump();
+-	}
+-}
+-
+ [[nodiscard]] SessionViews &State(not_null<Main::Session*> session) {
+ 	const auto i = Sessions.find(session);
+ 	return i != Sessions.end() ? *i->second : *session->lifetime().make_state<SessionViews>(session);
+@@ -388,13 +394,19 @@ void PumpAll() {
+ 	if (Clearing || !view || !ViewContext(view)) return nullptr;
+ 	const auto i = Sessions.find(&view->history()->session());
+ 	if (i == Sessions.end() || !i->second->cache.size()) return nullptr;
+-	const auto candidate = Current(view->data());
+-	if (!candidate || !i->second->session->data().queryItemVisibility(view->data(), view)) return nullptr;
+-	const auto key = CacheKey(view->data()->fullId(), candidate->proof);
+-	const auto entry = i->second->entries.find(key);
+-	return entry != i->second->entries.end() && entry->second.proof.matches(candidate->proof)
+-		? i->second->cache.find(key)
+-		: nullptr;
++	const auto record = i->second->views.find(view);
++	if (record == i->second->views.end() || !i->second->session->data().queryItemVisibility(view->data(), view)) return nullptr;
++	auto &key = record->second.cacheKey;
++	auto entry = i->second->entries.find(key);
++	const auto item = view->data();
++	if (entry == i->second->entries.end() || entry->second.token != item->originalText().text) {
++		entry = std::find_if(i->second->entries.begin(), i->second->entries.end(), [&](const auto &pair) {
++			return pair.second.id == item->fullId() && pair.second.token == item->originalText().text;
++		});
++		if (entry == i->second->entries.end()) return nullptr;
++		key = entry->first;
++	}
++	return Matches(entry->second, view->data()) ? i->second->cache.find(key) : nullptr;
+ }
+ 
+ }
+@@ -411,7 +423,7 @@ void ClearSealedViews() {
+ void TouchSealedView(const HistoryView::Element *view) {
+ 	if (!Clearing) TouchSealedPartsView(view);
+ 	if (Clearing || Core::Quitting() || !view || !ViewContext(view)
+-		|| !SealedAutomaticSelected(view->history()) || !EnvelopeItem(view->data())) return;
++		|| !EnvelopeItem(view->data()) || !SealedAutomaticSelected(view->history())) return;
+ 	State(&view->history()->session()).touch(const_cast<HistoryView::Element*>(view));
+ }
+ 
+@@ -436,7 +448,6 @@ void ResetSealedViewText(const HistoryView::Element *view) {
+ 	if (record == i->second->views.end()) return;
+ 	record->second.applied = false;
+ 	record->second.populated = false;
+-	record->second.displayKey.clear();
+ }
+ 
+ bool UpdateSealedViewText(
+@@ -461,14 +472,13 @@ bool UpdateSealedViewText(
+ 	if (found == state.views.end()) return false;
+ 	auto &record = found->second;
+ 	const auto plain = Plain(view);
+-	const auto version = QByteArray(plain ? "plain:" : "pending:")
+-		+ QByteArray::number(SealedAutomaticEpoch())
+-		+ QCryptographicHash::hash(view->data()->originalText().text.toUtf8(), QCryptographicHash::Sha256);
+-	const auto changed = !record.populated || record.displayKey != version;
++	const auto epoch = SealedAutomaticEpoch();
++	const auto changed = !record.populated || record.applied != (plain != nullptr)
++		|| record.displayEpoch != epoch;
+ 	record.applied = plain != nullptr;
+ 	record.protectedText = true;
+ 	record.populated = true;
+-	record.displayKey = version;
++	record.displayEpoch = epoch;
+ 	if (changed) {
+ 		apply(plain
+ 			? TextWithEntities{ QString::fromUtf8(*plain), {} }
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_view_cache.h b/Telegram/SourceFiles/tele/tele_sealed_view_cache.h
+index b493b94393f0e142b3d713be76705938ed442db8..84d2a46da46a485c3f2af6f2545e57a57a1540ed 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_view_cache.h
++++ b/Telegram/SourceFiles/tele/tele_sealed_view_cache.h
+@@ -13,6 +13,19 @@ namespace Tele {
+ 
+ namespace details {
+ 
++template <typename Id>
++struct SealedViewRevision {
++	Id id = {};
++	QString token;
++
++	[[nodiscard]] bool observe(Id next, const QString &text) {
++		if (id == next && token == text) return false;
++		id = next;
++		token = text;
++		return true;
++	}
++};
++
+ class SealedViewPlaintextCache final {
+ public:
+ 	static constexpr auto EntryLimit = 64;

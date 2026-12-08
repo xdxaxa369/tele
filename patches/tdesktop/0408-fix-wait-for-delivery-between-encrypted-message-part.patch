@@ -1,0 +1,990 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 05:30:57 +0100
+Subject: [PATCH] fix: wait for delivery between encrypted message parts
+
+---
+ Telegram/Resources/tele/translations/ru.json  |   3 +
+ Telegram/Resources/tele/translations/uk.json  |   3 +
+ Telegram/SourceFiles/apiwrap.cpp              |  13 +-
+ Telegram/SourceFiles/data/data_histories.cpp  |  16 +-
+ Telegram/SourceFiles/tele/tele_sealed.cpp     |   5 +
+ .../tele/tele_sealed_attachments.cpp          |   3 +-
+ .../tele/tele_sealed_rich_send.cpp            | 244 ++++++++++++++----
+ .../SourceFiles/tele/tele_sealed_rich_send.h  |  18 +-
+ .../tele/tele_sealed_rich_send_plan.h         |  84 ++++--
+ .../SourceFiles/tele/tele_sealed_send.cpp     |  45 ++--
+ Telegram/SourceFiles/tele/tele_sealed_send.h  |   3 +-
+ .../SourceFiles/tele/tele_sealed_upload.cpp   |  43 +--
+ Telegram/SourceFiles/tele/tele_send_order.cpp |   8 +
+ Telegram/SourceFiles/tele/tele_send_order.h   |   1 +
+ 14 files changed, 375 insertions(+), 114 deletions(-)
+
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index 64aeb6efc1eb22048033e257d38e96e3e53e63af..cd153ea9313b4fdbd9c7e211bab5c63b23d85f41 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -2589,6 +2589,9 @@
+ 		"Volumes": "Громкость",
+ 		"Wait for the current encrypted upload to finish preparing.": "Дождитесь завершения подготовки текущего зашифрованного вложения.",
+ 		"Wait for the queued encrypted messages to finish.": "Дождитесь отправки зашифрованных сообщений из очереди.",
++		"Encrypted sending stopped. Check which parts arrived.": "Отправка остановлена. Проверьте, какие части сообщения доставлены.",
++		"Send timed out. Check the chat before sending again.": "Время ожидания истекло. Проверьте чат перед повторной отправкой.",
++		"Telegram paused encrypted sending. Try again in %1 s.": "Telegram приостановил отправку зашифрованных сообщений. Повторите через %1 с.",
+ 		"Wait until the files are ready.": "Дождитесь, пока файлы будут готовы.",
+ 		"Waiting %1 to send %2 of %3…": "Ожидание %1 перед отправкой %2 из %3…",
+ 		"Waiting for %1 to get online": "Ожидаем, когда %1 появится в сети",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index 9886cb053bc4506f348ef4ea57d4082dcfcbae3e..07f42b3704e83927ddb7f6b72b3ea1bf49d86326 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -2589,6 +2589,9 @@
+ 		"Volumes": "Гучність",
+ 		"Wait for the current encrypted upload to finish preparing.": "Дочекайтеся завершення підготовки поточного зашифрованого вкладення.",
+ 		"Wait for the queued encrypted messages to finish.": "Дочекайтеся надсилання зашифрованих повідомлень із черги.",
++		"Encrypted sending stopped. Check which parts arrived.": "Надсилання зупинено. Перевірте, які частини повідомлення доставлено.",
++		"Send timed out. Check the chat before sending again.": "Час очікування вичерпано. Перевірте чат перед повторним надсиланням.",
++		"Telegram paused encrypted sending. Try again in %1 s.": "Telegram призупинив надсилання зашифрованих повідомлень. Спробуйте через %1 с.",
+ 		"Wait until the files are ready.": "Дочекайтеся, поки файли будуть готові.",
+ 		"Waiting %1 to send %2 of %3…": "Очікування %1 перед надсиланням %2 з %3…",
+ 		"Waiting for %1 to get online": "Очікування, поки %1 з'явиться в мережі",
+diff --git a/Telegram/SourceFiles/apiwrap.cpp b/Telegram/SourceFiles/apiwrap.cpp
+index fd61332dfe0a60f2538745db61903276df393459..e154027ce052c31de6c3f854f54bfbbd0e874113 100644
+--- a/Telegram/SourceFiles/apiwrap.cpp
++++ b/Telegram/SourceFiles/apiwrap.cpp
+@@ -7,7 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "apiwrap.h"
+ #include "tele/tele_sealed_send.h"
++#include "tele/tele_sealed_rich_send.h"
+ #include "tele/tele_sealed_upload.h"
++#include "tele/tele_send_order.h"
+ 
+ #include "api/api_attached_stickers.h"
+ #include "api/api_authorizations.h"
+@@ -5192,6 +5194,7 @@ void ApiWrap::sendMessage(
+ 		auto randomId = base::RandomValue<uint64>();
+ 
+ 		TextUtilities::Trim(sending);
++		const auto sealedRequest = Tele::TrackSealedRichRequest(message, action, randomId);
+ 
+ 		_session->data().registerMessageRandomId(randomId, newId);
+ 		_session->data().registerMessageSentData(
+@@ -5315,6 +5318,7 @@ void ApiWrap::sendMessage(
+ 		const auto done = [=](
+ 				const MTPUpdates &result,
+ 				const MTP::Response &response) {
++			if (!Tele::FinishSealedRichRequest(sealedRequest)) return;
+ 			if (clearCloudDraft) {
+ 				history->finishSavingCloudDraft(
+ 					draftTopicRootId,
+@@ -5328,11 +5332,12 @@ void ApiWrap::sendMessage(
+ 		const auto fail = [=](
+ 				const MTP::Error &error,
+ 				const MTP::Response &response) {
++			if (!Tele::FinishSealedRichRequest(sealedRequest, error.type())) return;
+ 			if (error.type() == u"MESSAGE_EMPTY"_q) {
+ 				lastMessage->destroy();
+ 			} else {
+ 				sendMessageFail(error, peer, randomId, newId);
+-				if (!commandOnly && !action.options.scheduled
++				if (!sealedRequest && !commandOnly && !action.options.scheduled
+ 					&& !action.options.shortcutId) {
+ 					Core::App().materializeLocalDrafts();
+ 					const auto failed = _session->data().message(newId);
+@@ -5381,6 +5386,12 @@ void ApiWrap::sendMessage(
+ 			}
+ 			report(false);
+ 		};
++		if (sealedRequest) {
++			Tele::SetSealedRichRequestCancel(history, randomId, [=] {
++				Tele::DiscardHeldSend(history, newId);
++				fail(MTP::Error::Local(u"TELE_ENCRYPTED_SEND_TIMEOUT"_q, QString()), MTP::Response());
++			});
++		}
+ 		const auto mtpShortcut = Data::ShortcutIdToMTP(
+ 			_session,
+ 			action.options.shortcutId);
+diff --git a/Telegram/SourceFiles/data/data_histories.cpp b/Telegram/SourceFiles/data/data_histories.cpp
+index e8776c7994b5c3595bcedcc2ee255b7ed8003588..6798c9a56a72b22039535054be053ffe2af4da63 100644
+--- a/Telegram/SourceFiles/data/data_histories.cpp
++++ b/Telegram/SourceFiles/data/data_histories.cpp
+@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "data/data_histories.h"
+ #include "tele/tele_sealed_send.h"
++#include "tele/tele_sealed_rich_send.h"
+ 
+ #include "api/api_text_entities.h"
+ #include "apiwrap.h"
+@@ -1261,7 +1262,7 @@ int Histories::sendPreparedMessage(
+ 	return v::match(message(history, realReplyTo), [&](const auto &request) {
+ 		const auto type = RequestType::Send;
+ 		return sendRequest(history, type, [=](Fn<void()> finish) {
+-			if (!Tele::SealedPreparedSendAllowed(history, request)) {
++			if (!Tele::SealedPreparedSendAllowed(history, request, randomId)) {
+ 				crl::on_main(&_owner->session(), [=] {
+ 					fail(MTP::Error::Local(u"TELE_ENCRYPTION_REQUIRED"_q, QString()), MTP::Response());
+ 					finish();
+@@ -1270,9 +1271,9 @@ int Histories::sendPreparedMessage(
+ 			}
+ 			const auto session = &_owner->session();
+ 			const auto api = &session->api();
+-			history->sendRequestId = api->request(
+-				base::duplicate(request)
+-			).done([=](
++			auto builder = api->request(base::duplicate(request));
++			if (Tele::HasSealedRichRequest(history, randomId)) (void)builder.handleFloodErrors();
++			history->sendRequestId = builder.done([=](
+ 					const MTPUpdates &result,
+ 					const MTP::Response &response) {
+ 				api->applyUpdates(result, randomId);
+@@ -1286,6 +1287,13 @@ int Histories::sendPreparedMessage(
+ 			}).afterRequest(
+ 				history->sendRequestId
+ 			).send();
++			if (Tele::HasSealedRichRequest(history, randomId)) {
++				Tele::SetSealedRichRequestCancel(history, randomId, [=, id = history->sendRequestId] {
++					api->request(id).cancel();
++					fail(MTP::Error::Local(u"TELE_ENCRYPTED_SEND_TIMEOUT"_q, QString()), MTP::Response());
++					finish();
++				});
++			}
+ 			return history->sendRequestId;
+ 		});
+ 	});
+diff --git a/Telegram/SourceFiles/tele/tele_sealed.cpp b/Telegram/SourceFiles/tele/tele_sealed.cpp
+index 35723ebb34522267f973c939f86f8ae895856d89..c78302aba0b9962e4a665142f3871080c4e9d901 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed.cpp
+@@ -28,6 +28,7 @@
+ #include "tele/tele_sealed_backup.h"
+ #include "tele/tele_sealed_jobs.h"
+ #include "tele/tele_sealed_send.h"
++#include "tele/tele_sealed_rich_send.h"
+ #include "tele/tele_sealed_transport.h"
+ #include "tele/tele_sealed_view.h"
+ #include "ui/boxes/confirm_box.h"
+@@ -297,6 +298,10 @@ void ComposeBox(
+ 		action.clearDraft = false;
+ 		auto message = Api::MessageToSend(std::move(action));
+ 		message.textWithTags = SealedTransportText(text);
++		if (SealedRichSendBusy(message.action.history)) {
++			controller->showToast(SealedRichWaitText(message.action.history));
++			return;
++		}
+ 		if (!AuthorizeSealedTextSend(message, *keys)) {
+ 			controller->showToast(Lower(u"Encryption is unavailable. Nothing was sent."_q));
+ 			return;
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_attachments.cpp b/Telegram/SourceFiles/tele/tele_sealed_attachments.cpp
+index 5100b89abdc292780447e42f30cee309666099a3..8b5525d5441908869e2b152ba5f0db959e2d31ba 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_attachments.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_attachments.cpp
+@@ -26,6 +26,7 @@
+ #include "tele/tele_sealed_files.h"
+ #include "tele/tele_sealed_jobs.h"
+ #include "tele/tele_sealed_send.h"
++#include "tele/tele_sealed_rich_send.h"
+ #include "ui/chat/attach/attach_prepare.h"
+ #include "ui/layers/generic_box.h"
+ #include "ui/widgets/buttons.h"
+@@ -177,7 +178,7 @@ void Upload(
+ 	}
+ 	auto list = Ui::PreparedList();
+ 	if (!AuthorizeSealedFileContent(controller->session().data().history(peer), ciphertext)) {
+-		controller->showToast(Lower(u"Wait for the queued encrypted messages to finish."_q));
++		controller->showToast(SealedRichWaitText(controller->session().data().history(peer)));
+ 		return;
+ 	}
+ 	auto file = Ui::PreparedFile(QString());
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_rich_send.cpp b/Telegram/SourceFiles/tele/tele_sealed_rich_send.cpp
+index 1a64394e4e74ed66963c6047f1625a618884015a..723cc3dcc68a84fb3aaafbbb2b6831831117c20b 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_rich_send.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_rich_send.cpp
+@@ -1,6 +1,7 @@
+ #include "tele/tele_sealed_rich_send.h"
+ 
+ #include "apiwrap.h"
++#include "base/timer.h"
+ #include "base/weak_ptr.h"
+ #include "core/application.h"
+ #include "crl/crl_on_main.h"
+@@ -12,17 +13,34 @@
+ #include "main/main_account.h"
+ #include "main/main_session.h"
+ #include "tele/tele_sealed_auto.h"
++#include "tele/tele_lowercase.h"
+ #include "tele/tele_sealed_rich_send_plan.h"
+ #include "tele/tele_sealed_send.h"
+ #include "tele/tele_sealed_send_plan.h"
+ #include "tele/tele_sealed_text.h"
+ #include "tele/tele_sealed_transport.h"
++#include "window/window_controller.h"
++#include "window/window_session_controller.h"
+ 
+ #include <QtCore/QCryptographicHash>
+ 
+ #include <map>
+ 
+ namespace Tele {
++
++struct SealedRichRequest {
++	base::weak_ptr<History> history;
++	uint64 account = 0;
++	uint64 epoch = 0;
++	QByteArray digest;
++	Fn<bool()> authorize;
++	Fn<void(bool)> finish;
++	Fn<void()> cancel;
++	base::Timer timer;
++	bool issued = false;
++	bool finished = false;
++};
++
+ namespace {
+ 
+ static_assert(kSealedRichPartLimit == 64);
+@@ -40,15 +58,26 @@ struct Batch {
+ 	crl::time created = 0;
+ 	qsizetype bytes = 0;
+ 	bool registered = false;
+-	Fn<void()> after;
++	Fn<void(bool)> after;
++	base::Timer timer;
+ };
+ 
+ std::map<QByteArray, std::shared_ptr<Batch>> Pending;
++std::map<std::pair<uint64, uint64>, std::weak_ptr<SealedRichRequest>> Requests;
++std::map<uint64, crl::time> PausedUntil;
+ 
+ QByteArray Digest(const QByteArray &bytes) {
+ 	return QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
+ }
+ 
++void Notice(not_null<History*> history, const QString &text) {
++	if (const auto window = Core::App().windowFor(history->peer)) {
++		if (const auto controller = window->sessionController(); controller && &controller->session() == &history->session()) {
++			controller->showToast(text);
++		}
++	}
++}
++
+ Api::SendAction Sanitize(const Api::SendAction &source) {
+ 	auto result = source;
+ 	result.replyTo.quote = {};
+@@ -64,7 +93,7 @@ bool ContextCurrent(const Batch &batch) {
+ 	const auto history = batch.history.get();
+ 	const auto now = crl::now();
+ 	if (batch.created < 0 || now < batch.created || now - batch.created > kSealedSendProofLifetime) return false;
+-	if (!history || batch.cursor.canceled || Core::Quitting()
++	if (!history || batch.cursor.phase == SealedRichPhase::Stopped || Core::Quitting()
+ 		|| batch.binding.epoch != SealedAutomaticEpoch()
+ 		|| history->session().account().maybeSession() != &history->session()
+ 		|| history->session().uniqueId() != batch.binding.account
+@@ -81,24 +110,31 @@ bool ContextCurrent(const Batch &batch) {
+ 			peerToUser(history->peer->id).bare) == batch.binding.context;
+ }
+ 
+-void Remove(const std::shared_ptr<Batch> &batch) {
++void End(std::shared_ptr<Batch> batch, bool success = false) {
+ 	const auto i = Pending.find(batch->firstDigest);
+-	if (i != Pending.end() && i->second == batch) Pending.erase(i);
++	if (i == Pending.end() || i->second != batch) return;
++	Pending.erase(i);
++	batch->timer.cancel();
++	batch->cursor.stop();
++	if (const auto callback = std::exchange(batch->after, {})) {
++		callback(success);
++	} else if (!success && batch->registered && batch->history && !Core::Quitting()
++		&& batch->binding.epoch == SealedAutomaticEpoch() && batch->cursor.count > 1) {
++		Notice(batch->history.get(), Lower(u"Encrypted sending stopped. Check which parts arrived."_q));
++	}
+ }
+ 
+ void Prune() {
+ 	const auto now = crl::now();
+-	for (auto i = Pending.begin(); i != Pending.end();) {
+-		const auto &batch = *i->second;
+-		if (!batch.history || batch.cursor.canceled || batch.created < 0 || now < batch.created
+-			|| now - batch.created > kSealedSendProofLifetime
+-			|| batch.binding.epoch != SealedAutomaticEpoch()) {
+-			i->second->cursor.canceled = true;
+-			i = Pending.erase(i);
+-		} else {
+-			++i;
+-		}
++	std::erase_if(Requests, [](const auto &entry) { return entry.second.expired(); });
++	std::erase_if(PausedUntil, [&](const auto &entry) { return entry.second <= now; });
++	auto expired = std::vector<std::shared_ptr<Batch>>();
++	for (const auto &[key, batch] : Pending) {
++		if (!batch->history || batch->created < 0 || now < batch->created
++			|| now - batch->created > kSealedSendProofLifetime
++			|| batch->binding.epoch != SealedAutomaticEpoch()) expired.push_back(batch);
+ 	}
++	for (const auto &batch : expired) End(batch);
+ }
+ 
+ bool Capacity(int parts, qsizetype bytes) {
+@@ -140,6 +176,27 @@ SealedRichPreparedSend Failed(SealedRichPrepareError error) {
+ 	return { .error = error };
+ }
+ 
++void OnTimer(const std::weak_ptr<Batch> &weak) {
++	const auto batch = weak.lock();
++	if (!batch) return;
++	if (!ContextCurrent(*batch) || batch->cursor.phase != SealedRichPhase::Waiting) {
++		End(batch);
++		return;
++	}
++	const auto now = crl::now();
++	if (!batch->cursor.advance(now)) {
++		batch->timer.callOnce(batch->cursor.resume - now);
++		return;
++	}
++	batch->timer.callOnce(kSealedRichAttemptTimeout);
++	batch->history->session().api().sendMessage(Part(*batch, batch->cursor.index));
++}
++
++std::shared_ptr<SealedRichRequest> Request(not_null<History*> history, uint64 randomId) {
++	const auto i = Requests.find({ history->session().uniqueId(), randomId });
++	return i != end(Requests) ? i->second.lock() : nullptr;
++}
++
+ }
+ 
+ SealedRichPreparedSend PrepareSealedRichSend(
+@@ -150,6 +207,7 @@ SealedRichPreparedSend PrepareSealedRichSend(
+ 	if (!SealedSendOptionsAllowed(action)) return Failed(SealedRichPrepareError::Unsupported);
+ 	if (!registerBatch || !ValidateSealedRichText(text)) return Failed(SealedRichPrepareError::InvalidText);
+ 	const auto history = action.history;
++	if (SealedRichSendBusy(history)) return Failed(SealedRichPrepareError::QueueFull);
+ 	auto keys = SealedAutomaticKeys(history, SealedKeyPurpose::Send);
+ 	if (!keys || !Data::CanSendTexts(history->peer)) return Failed(SealedRichPrepareError::Unavailable);
+ 	const auto epoch = SealedAutomaticEpoch();
+@@ -186,71 +244,161 @@ SealedRichPreparedSend PrepareSealedRichSend(
+ 	parts.reserve(batch->tokens.size());
+ 	for (auto i = 0; i != int(batch->tokens.size()); ++i) parts.push_back(Part(*batch, i));
+ 	if (!registerBatch(history, batch->binding, parts) || !ContextCurrent(*batch)) {
+-		batch->cursor.canceled = true;
+-		Remove(batch);
++		End(batch);
+ 		return Failed(SealedRichPrepareError::ProofFailed);
+ 	}
+ 	batch->registered = true;
++	batch->timer.setCallback([weak = std::weak_ptr<Batch>(batch)] { OnTimer(weak); });
++	batch->timer.callOnce(kSealedRichAttemptTimeout);
+ 	return { .first = std::move(parts.front()), .parts = int(parts.size()) };
+ }
+ 
+ bool IsPreparedSealedRichPart(const Api::MessageToSend &message) {
+-	Prune();
+-	const auto token = message.textWithTags.text.toUtf8();
++	const auto token = message.textWithTags.text.toLatin1();
+ 	return ranges::any_of(Pending, [&](const auto &entry) {
+ 		const auto &batch = *entry.second;
+-		if (!batch.registered || batch.history.get() != message.action.history.get()
+-			|| !ContextCurrent(batch)) return false;
+-		for (auto i = 0; i != int(batch.tokens.size()); ++i) {
+-			if (batch.tokens[i] == token && Part(batch, i).action == message.action
+-				&& IsSealedTransportText(message.textWithTags) && message.webPage.url.isEmpty()) return true;
+-		}
+-		return false;
++		const auto i = batch.cursor.index;
++		return batch.registered && batch.history.get() == message.action.history.get()
++			&& batch.cursor.ready(i) && batch.tokens[i] == token && ContextCurrent(batch)
++			&& Part(batch, i).action == message.action && IsSealedTransportText(message.textWithTags)
++			&& message.webPage.url.isEmpty();
+ 	});
+ }
+ 
+-bool ReleaseSealedRichTail(not_null<History*> history, const QString &firstToken) {
++bool SealedRichSendBusy(not_null<History*> history) {
+ 	Prune();
+-	const auto i = Pending.find(Digest(firstToken.toUtf8()));
+-	if (i == Pending.end() || !i->second->registered || i->second->history.get() != history.get()) return false;
+-	const auto batch = i->second;
+-	if (batch->tokens.front() != firstToken.toUtf8() || !ContextCurrent(*batch)) return false;
+-	if (!AcceptSealedRichFirst(batch->cursor)) return false;
+-	const auto weak = batch->history;
+-	crl::on_main(&history->session(), [=] {
+-		while (!batch->cursor.canceled && ContextCurrent(*batch)) {
+-			const auto index = TakeSealedRichTail(batch->cursor);
+-			if (!index) break;
+-			const auto strong = weak.get();
+-			if (!strong || !ContextCurrent(*batch)) { batch->cursor.canceled = true; break; }
+-			strong->session().api().sendMessage(Part(*batch, *index));
++	const auto account = history->session().uniqueId();
++	return PausedUntil.contains(account) || SealedRichAccountOccupied(account, Pending, Requests);
++}
++
++bool SealedRichSendPaused(not_null<History*> history) {
++	const auto i = PausedUntil.find(history->session().uniqueId());
++	return i != end(PausedUntil) && i->second > crl::now();
++}
++
++QString SealedRichWaitText(not_null<History*> history) {
++	const auto i = PausedUntil.find(history->session().uniqueId());
++	const auto remaining = (i == end(PausedUntil)) ? 0 : i->second - crl::now();
++	return (remaining > 0)
++		? Lower(u"Telegram paused encrypted sending. Try again in %1 s."_q).arg((remaining + 999) / 1000)
++		: Lower(u"Wait for the queued encrypted messages to finish."_q);
++}
++
++std::shared_ptr<SealedRichRequest> TrackSealedRichRequest(
++		const Api::MessageToSend &message,
++		const Api::SendAction &actualAction,
++		uint64 randomId) {
++	if (!PreserveSealedSend(message)) return {};
++	if (actualAction.options.scheduled && !SealedAutomaticSelected(message.action.history)) return {};
++	Prune();
++	const auto history = message.action.history;
++	const auto account = history->session().uniqueId();
++	const auto token = message.textWithTags.text.toLatin1();
++	const auto request = std::make_shared<SealedRichRequest>();
++	request->history = base::make_weak(history);
++	request->account = account;
++	request->epoch = SealedAutomaticEpoch();
++	request->digest = Digest(token);
++	for (const auto &[_, batch] : Pending) {
++		const auto i = batch->cursor.index;
++		if (batch->history.get() != history.get() || !batch->cursor.ready(i)
++			|| batch->tokens[i] != token || !batch->cursor.reserve(i)) continue;
++		batch->timer.cancel();
++		const auto weak = std::weak_ptr<Batch>(batch);
++		request->authorize = [weak, i] {
++			const auto batch = weak.lock();
++			return batch && ContextCurrent(*batch) && batch->cursor.begin(i);
++		};
++		request->finish = [weak, i](bool success) {
++			const auto batch = weak.lock();
++			if (!batch) return;
++			if (!success || !ContextCurrent(*batch) || !batch->cursor.acknowledge(i, crl::now())) {
++				End(batch);
++			} else if (batch->cursor.phase == SealedRichPhase::Complete) {
++				End(batch, true);
++			} else {
++				batch->timer.callOnce(kSealedRichPartDelay);
++			}
++		};
++		break;
++	}
++	if (!request->authorize) {
++		const auto available = !SealedRichSendBusy(history);
++		request->authorize = [=] { return available; };
++	}
++	Requests[{ account, randomId }] = request;
++	request->timer.setCallback([weak = std::weak_ptr<SealedRichRequest>(request)] {
++		if (const auto request = weak.lock(); request && !request->finished) {
++			const auto cancel = std::exchange(request->cancel, {});
++			if (cancel && request->history) cancel();
++			else FinishSealedRichRequest(request, u"TELE_ENCRYPTED_SEND_TIMEOUT"_q);
+ 		}
+-		const auto complete = ContextCurrent(*batch) && batch->cursor.next == batch->cursor.count;
+-		auto after = complete ? std::move(batch->after) : Fn<void()>();
+-		batch->cursor.canceled = true;
+-		Remove(batch);
+-		if (after) after();
+ 	});
++	request->timer.callOnce(kSealedRichAttemptTimeout);
++	return request;
++}
++
++bool HasSealedRichRequest(not_null<History*> history, uint64 randomId) {
++	return bool(Request(history, randomId));
++}
++
++bool AllowSealedRichRequest(not_null<History*> history, uint64 randomId, const QString &token) {
++	const auto request = Request(history, randomId);
++	if (!request || request->finished || request->issued || request->history.get() != history.get()
++		|| request->epoch != SealedAutomaticEpoch() || Core::Quitting()
++		|| request->digest != Digest(token.toUtf8()) || SealedRichSendPaused(history)
++		|| !request->authorize()) return false;
++	request->issued = true;
++	return true;
++}
++
++void SetSealedRichRequestCancel(not_null<History*> history, uint64 randomId, Fn<void()> cancel) {
++	if (const auto request = Request(history, randomId); request && !request->finished) {
++		request->cancel = std::move(cancel);
++	}
++}
++
++bool FinishSealedRichRequest(const std::shared_ptr<SealedRichRequest> &request, const QString &error) {
++	if (!request) return true;
++	if (std::exchange(request->finished, true)) return false;
++	request->timer.cancel();
++	request->cancel = nullptr;
++	if (request->issued && !error.isEmpty()) {
++		const auto errorBytes = error.toLatin1();
++		if (const auto until = SealedRichFloodDeadline(errorBytes.toStdString(), crl::now())) {
++			auto &deadline = PausedUntil[request->account];
++			deadline = std::max(deadline, crl::time(until));
++			if (request->history) Notice(request->history.get(), SealedRichWaitText(request->history.get()));
++		}
++	}
++	if (error.endsWith(u"TELE_ENCRYPTED_SEND_TIMEOUT"_q) && request->history) {
++		Notice(request->history.get(), Lower(u"Send timed out. Check the chat before sending again."_q));
++	}
++	if (request->finish) request->finish(request->issued && error.isEmpty());
+ 	return true;
+ }
+ 
+ bool AfterSealedRichSend(
+ 		not_null<History*> history,
+ 		const QString &firstToken,
+-		Fn<void()> callback) {
++		Fn<void(bool)> callback) {
+ 	Prune();
+ 	const auto i = Pending.find(Digest(firstToken.toUtf8()));
+ 	if (!callback || i == Pending.end() || !i->second->registered
+ 		|| i->second->history.get() != history.get() || i->second->after
+-		|| i->second->cursor.accepted || i->second->tokens.front() != firstToken.toUtf8()
++		|| !i->second->cursor.ready(0) || i->second->tokens.front() != firstToken.toUtf8()
+ 		|| !ContextCurrent(*i->second)) return false;
+ 	i->second->after = std::move(callback);
+ 	return true;
+ }
+ 
++void CancelSealedRichSend(not_null<History*> history, const QString &firstToken) {
++	const auto i = Pending.find(Digest(firstToken.toUtf8()));
++	if (i != Pending.end() && i->second->history.get() == history.get()) End(i->second);
++}
++
+ void ClearSealedRichSendBatches() {
+-	for (const auto &[key, batch] : Pending) batch->cursor.canceled = true;
+-	Pending.clear();
++	while (!Pending.empty()) End(Pending.begin()->second);
+ }
+ 
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_rich_send.h b/Telegram/SourceFiles/tele/tele_sealed_rich_send.h
+index d535b34fee12f4831ff398ba6fd9aa8470315025..1d8bbff770756b14140306636d5870cc964297c7 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_rich_send.h
++++ b/Telegram/SourceFiles/tele/tele_sealed_rich_send.h
+@@ -8,6 +8,7 @@
+ namespace Tele {
+ 
+ struct SealedRichText;
++struct SealedRichRequest;
+ 
+ enum class SealedRichPrepareError {
+ 	None,
+@@ -45,13 +46,22 @@ struct SealedRichPreparedSend {
+ 	const SealedRichText &text,
+ 	const SealedRichRegisterBatch &registerBatch);
+ [[nodiscard]] bool IsPreparedSealedRichPart(const Api::MessageToSend &message);
+-[[nodiscard]] bool ReleaseSealedRichTail(
+-	not_null<History*> history,
+-	const QString &firstToken);
++[[nodiscard]] bool SealedRichSendBusy(not_null<History*> history);
++[[nodiscard]] bool SealedRichSendPaused(not_null<History*> history);
++[[nodiscard]] QString SealedRichWaitText(not_null<History*> history);
++[[nodiscard]] std::shared_ptr<SealedRichRequest> TrackSealedRichRequest(
++	const Api::MessageToSend &message,
++	const Api::SendAction &actualAction,
++	uint64 randomId);
++[[nodiscard]] bool HasSealedRichRequest(not_null<History*> history, uint64 randomId);
++[[nodiscard]] bool AllowSealedRichRequest(not_null<History*> history, uint64 randomId, const QString &token);
++void SetSealedRichRequestCancel(not_null<History*> history, uint64 randomId, Fn<void()> cancel);
++bool FinishSealedRichRequest(const std::shared_ptr<SealedRichRequest> &request, const QString &error = {});
+ [[nodiscard]] bool AfterSealedRichSend(
+ 	not_null<History*> history,
+ 	const QString &firstToken,
+-	Fn<void()> callback);
++	Fn<void(bool)> callback);
++void CancelSealedRichSend(not_null<History*> history, const QString &firstToken);
+ void ClearSealedRichSendBatches();
+ 
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_rich_send_plan.h b/Telegram/SourceFiles/tele/tele_sealed_rich_send_plan.h
+index 67c19f04bf642fc943b43b3c332475237fd2900c..56d31543c1b1907041a373b20ba5c699415365a3 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_rich_send_plan.h
++++ b/Telegram/SourceFiles/tele/tele_sealed_rich_send_plan.h
+@@ -2,7 +2,9 @@
+ 
+ #include <cstddef>
+ #include <cstdint>
+-#include <optional>
++#include <charconv>
++#include <limits>
++#include <string_view>
+ 
+ namespace Tele {
+ 
+@@ -25,28 +27,74 @@ inline constexpr auto kSealedRichSendByteLimit = std::int64_t(4 * 1024 * 1024);
+ 		&& bytes <= kSealedRichSendByteLimit - addedBytes;
+ }
+ 
+-struct SealedRichSendCursor {
+-	int count = 0;
+-	int next = 1;
+-	bool accepted = false;
+-	bool canceled = false;
+-};
++inline constexpr auto kSealedRichPartDelay = 1500;
++inline constexpr auto kSealedRichAttemptTimeout = 90 * 1000;
+ 
+-[[nodiscard]] inline bool AcceptSealedRichFirst(SealedRichSendCursor &cursor) {
+-	if (cursor.canceled || cursor.accepted || cursor.count < 1 || cursor.count > 64
+-		|| cursor.next != 1) {
+-		return false;
++inline std::int64_t SealedRichFloodDeadline(std::string_view error, std::int64_t now) {
++	for (const auto prefix : { std::string_view("FLOOD_WAIT_"), std::string_view("FLOOD_PREMIUM_WAIT_"), std::string_view("SLOWMODE_WAIT_") }) {
++		if (!error.starts_with(prefix)) continue;
++		const auto digits = error.substr(prefix.size());
++		auto seconds = std::uint32_t();
++		const auto end = digits.data() + digits.size();
++		const auto parsed = std::from_chars(digits.data(), end, seconds);
++		const auto ms = std::int64_t(seconds) * 1000;
++		if (parsed.ec == std::errc() && parsed.ptr == end && ms > 0 && now >= 0
++			&& now <= std::numeric_limits<std::int64_t>::max() - ms) return now + ms;
+ 	}
+-	cursor.accepted = true;
+-	return true;
++	return 0;
+ }
+ 
+-[[nodiscard]] inline std::optional<int> TakeSealedRichTail(SealedRichSendCursor &cursor) {
+-	if (cursor.canceled || !cursor.accepted || cursor.count < 1 || cursor.count > 64
+-		|| cursor.next < 1 || cursor.next >= cursor.count) {
+-		return std::nullopt;
++inline bool SealedRichAccountOccupied(std::uint64_t account, const auto &pending, const auto &requests) {
++	for (const auto &[key, batch] : pending) {
++		if (batch->binding.account == account) return true;
++	}
++	for (const auto &[key, weak] : requests) {
++		if (const auto attempt = weak.lock(); attempt && !attempt->finished && attempt->account == account) return true;
+ 	}
+-	return cursor.next++;
++	return false;
+ }
+ 
++enum class SealedRichPhase { Ready, Reserved, InFlight, Waiting, Complete, Stopped };
++
++struct SealedRichSendCursor {
++	int count = 0;
++	int index = 0;
++	SealedRichPhase phase = SealedRichPhase::Ready;
++	std::int64_t resume = 0;
++
++	[[nodiscard]] bool ready(int part) const {
++		return phase == SealedRichPhase::Ready && count >= 1 && count <= 64
++			&& index >= 0 && index < count && part == index;
++	}
++	[[nodiscard]] bool reserve(int part) {
++		if (!ready(part)) return false;
++		phase = SealedRichPhase::Reserved;
++		return true;
++	}
++	[[nodiscard]] bool begin(int part) {
++		if (phase != SealedRichPhase::Reserved || part != index) return false;
++		phase = SealedRichPhase::InFlight;
++		return true;
++	}
++	[[nodiscard]] bool acknowledge(int part, std::int64_t now) {
++		if (phase != SealedRichPhase::InFlight || part != index || now < 0
++			|| now > std::numeric_limits<std::int64_t>::max() - kSealedRichPartDelay) return false;
++		if (++index == count) {
++			phase = SealedRichPhase::Complete;
++		} else {
++			phase = SealedRichPhase::Waiting;
++			resume = now + kSealedRichPartDelay;
++		}
++		return true;
++	}
++	[[nodiscard]] bool advance(std::int64_t now) {
++		if (phase != SealedRichPhase::Waiting || now < resume) return false;
++		phase = SealedRichPhase::Ready;
++		return true;
++	}
++	void stop() {
++		phase = SealedRichPhase::Stopped;
++	}
++};
++
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_send.cpp b/Telegram/SourceFiles/tele/tele_sealed_send.cpp
+index c5d44378b1ed3265809a199f379376bc467a4659..e9fed7a2c56d50c658af924818ab05138014245f 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_send.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_send.cpp
+@@ -46,6 +46,7 @@ constexpr auto kProofLimit = 1024;
+ struct Proof {
+ 	base::weak_ptr<History> history;
+ 	SealedSendProof stamp;
++	bool richBatch = false;
+ };
+ 
+ struct Field {
+@@ -154,7 +155,8 @@ bool HasTextProof(Api::MessageToSend &message) {
+ 	const auto digest = Digest(message.textWithTags.text.toUtf8());
+ 	const auto reply = ReplyBytes(history, message.action.replyTo);
+ 	return ranges::any_of(Get().proofs, [&](const Proof &proof) {
+-		return SealedSendTextMatches(proof.stamp, digest, reply) && Current(proof, history);
++		return SealedSendTextMatches(proof.stamp, digest, reply) && Current(proof, history)
++			&& (!proof.richBatch || IsPreparedSealedRichPart(message));
+ 	});
+ }
+ 
+@@ -209,6 +211,7 @@ bool RegisterRichBatch(
+ 				.own = binding.ownPublic, .peer = binding.peerPublic,
+ 				.epoch = binding.epoch, .when = crl::now(),
+ 			},
++			.richBatch = true,
+ 		});
+ 	}
+ 	if (binding.epoch != SealedAutomaticEpoch()) return false;
+@@ -290,7 +293,10 @@ void Invalidate(bool clearAll, Main::Session *only = nullptr) {
+ 
+ bool AllowedTextRequest(
+ 		not_null<History*> history,
+-		const MTPmessages_SendMessage &request) {
++		const MTPmessages_SendMessage &request,
++		uint64 randomId,
++		bool tracked,
++		bool automatic) {
+ 	using Flag = MTPmessages_sendMessage::Flag;
+ 	auto buffer = mtpBuffer();
+ 	request.write(buffer);
+@@ -319,7 +325,7 @@ bool AllowedTextRequest(
+ 		replyBytes = QByteArray(reinterpret_cast<const char*>(start),
+ 			(from - start) * sizeof(mtpPrime));
+ 	}
+-	if (!message.read(from, end) || !random.read(from, end)) {
++	if (!message.read(from, end) || !random.read(from, end) || uint64(random.v) != randomId) {
+ 		return false;
+ 	}
+ 	const auto text = qs(message);
+@@ -327,14 +333,11 @@ bool AllowedTextRequest(
+ 		return false;
+ 	}
+ 	const auto digest = Digest(text.toUtf8());
+-	const auto allowedText = ranges::any_of(Get().proofs, [&](const Proof &proof) {
+-		return SealedSendTextMatches(proof.stamp, digest, replyBytes) && Current(proof, history);
++	const auto allowedText = !automatic || ranges::any_of(Get().proofs, [&](const Proof &proof) {
++		return (!proof.richBatch || tracked)
++			&& SealedSendTextMatches(proof.stamp, digest, replyBytes) && Current(proof, history);
+ 	});
+-	if (allowedText) {
+-		const auto released = ReleaseSealedRichTail(history, text);
+-		(void)released;
+-	}
+-	return allowedText;
++	return allowedText && (!tracked || AllowSealedRichRequest(history, randomId, text));
+ }
+ 
+ bool AllowedMediaRequest(
+@@ -534,7 +537,10 @@ bool PreserveSealedSend(const Api::MessageToSend &message) {
+ 
+ bool PrepareSealedSend(Api::MessageToSend &message) {
+ 	const auto history = message.action.history;
+-	if (!SealedDraftsMemoryOnly(history)) return false;
++	if (!SealedDraftsMemoryOnly(history)) {
++		return PreserveSealedSend(message) && SealedRichSendBusy(history)
++			&& Block(history, SealedRichWaitText(history));
++	}
+ 	if (!OptionsAllowed(message.action)) return BlockSealedUnsupported(history);
+ 	auto candidate = message;
+ 	Strip(candidate);
+@@ -563,7 +569,7 @@ bool PrepareSealedSend(Api::MessageToSend &message) {
+ 			|| prepared.error == SealedRichPrepareError::TooLarge) {
+ 			return Block(history, Lower(u"Encrypted messages support up to 64 parts. Shorten the text or formatting."_q));
+ 		} else if (prepared.error == SealedRichPrepareError::QueueFull) {
+-			return Block(history, Lower(u"Wait for the queued encrypted messages to finish."_q));
++			return Block(history, SealedRichWaitText(history));
+ 		}
+ 		return Block(history, Lower(u"Encryption is unavailable. Nothing was sent."_q));
+ 	}
+@@ -575,6 +581,7 @@ bool AuthorizeSealedTextSend(
+ 		Api::MessageToSend &message,
+ 		const SealedContactKeys &keys) {
+ 	if (!IsSealedTransportText(message.textWithTags) || !OptionsAllowed(message.action)) return false;
++	if (SealedRichSendBusy(message.action.history)) return false;
+ 	const auto automatic = SealedDraftsMemoryOnly(message.action.history);
+ 	if (automatic) {
+ 		const auto current = SealedAutomaticKeys(message.action.history, SealedKeyPurpose::Send);
+@@ -606,15 +613,16 @@ bool AuthorizeSealedTextSend(
+ 
+ bool SealedPreparedSendAllowed(
+ 		not_null<History*> history,
+-		const Data::Histories::PreparedMessage &request) {
+-	if (!SealedDraftsMemoryOnly(history)) {
+-		return true;
+-	}
++		const Data::Histories::PreparedMessage &request,
++		uint64 randomId) {
++	const auto automatic = SealedDraftsMemoryOnly(history);
++	const auto tracked = HasSealedRichRequest(history, randomId);
++	if (!automatic && !tracked) return true;
+ 	Prune();
+ 	return v::match(request, [&](const MTPmessages_SendMessage &text) {
+-		return AllowedTextRequest(history, text);
++		return AllowedTextRequest(history, text, randomId, tracked, automatic);
+ 	}, [&](const MTPmessages_SendMedia &media) {
+-		return AllowedMediaRequest(history, media);
++		return !tracked && !SealedRichSendPaused(history) && AllowedMediaRequest(history, media);
+ 	}, [](const auto &) { return false; });
+ }
+ 
+@@ -638,6 +646,7 @@ bool HasSealedFileContentAuthorization(
+ }
+ 
+ bool AuthorizeSealedFileContent(not_null<History*> history, const QByteArray &content) {
++	if (SealedRichSendPaused(history)) return false;
+ 	if (!SealedDraftsMemoryOnly(history)) {
+ 		return true;
+ 	}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_send.h b/Telegram/SourceFiles/tele/tele_sealed_send.h
+index b92a690166bb2b1948daafa95f6d8e18271dfc52..14ecf7caaf3026514fa267384d0ee69e5091d7eb 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_send.h
++++ b/Telegram/SourceFiles/tele/tele_sealed_send.h
+@@ -51,7 +51,8 @@ void SealedAutomaticModeChanged(
+ 	const SealedContactKeys &keys);
+ [[nodiscard]] bool SealedPreparedSendAllowed(
+ 	not_null<History*> history,
+-	const Data::Histories::PreparedMessage &request);
++	const Data::Histories::PreparedMessage &request,
++	uint64 randomId);
+ bool BlockSealedUnsupported(not_null<History*> history);
+ [[nodiscard]] bool SealedSendOptionsAllowed(const Api::SendAction &action);
+ [[nodiscard]] bool HasSealedFileContentAuthorization(
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_upload.cpp b/Telegram/SourceFiles/tele/tele_sealed_upload.cpp
+index d3067595a8c54816c21daf8408a0f99a7db4c367..b0b79840e03c6cfba0d91434bdbfc953556a225c 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_upload.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_upload.cpp
+@@ -18,6 +18,7 @@
+ #include "tele/tele_sealed_rich_send.h"
+ #include "tele/tele_sealed_text.h"
+ #include "tele/tele_sealed_send.h"
++#include "tele/tele_sealed_send_plan.h"
+ #include "ui/chat/attach/attach_prepare.h"
+ #include "window/window_controller.h"
+ #include "window/window_session_controller.h"
+@@ -95,7 +96,7 @@ struct Dispatch {
+ 	QByteArray own;
+ 	QByteArray remote;
+ 	std::vector<Encrypted> files;
+-	std::vector<std::optional<Api::MessageToSend>> captions;
++	QString activeCaption;
+ 	size_t index = 0;
+ 	size_t fileIndex = 0;
+ 	base::Timer timeout;
+@@ -113,7 +114,12 @@ void Toast(not_null<History*> history, const QString &text) {
+ }
+ 
+ void EndDispatch(const std::shared_ptr<Dispatch> &state) {
+-	if (Dispatching == state) Dispatching.reset();
++	if (Dispatching != state) return;
++	Dispatching.reset();
++	state->timeout.cancel();
++	if (state->history && !state->activeCaption.isEmpty()) {
++		CancelSealedRichSend(state->history.get(), std::exchange(state->activeCaption, {}));
++	}
+ }
+ 
+ bool DispatchValid(const std::shared_ptr<Dispatch> &state) {
+@@ -148,13 +154,18 @@ bool SendDispatchFile(const std::shared_ptr<Dispatch> &state) {
+ 
+ void AdvanceDispatch(const std::shared_ptr<Dispatch> &state) {
+ 	if (!DispatchValid(state)) { EndDispatch(state); return; }
+-	while (state->index < state->captions.size()) {
+-		if (state->captions[state->index]) {
+-			auto message = std::move(*state->captions[state->index]);
+-			state->captions[state->index].reset();
++	while (state->index < state->files.size()) {
++		auto &caption = state->files[state->index].caption;
++		if (!caption.text.isEmpty()) {
++			auto message = Api::MessageToSend(state->send);
++			message.textWithTags = std::move(caption);
++			if (PrepareSealedSend(message)) { EndDispatch(state); return; }
++			state->activeCaption = message.textWithTags.text;
+ 			const auto weak = std::weak_ptr<Dispatch>(state);
+-			if (!AfterSealedRichSend(state->history.get(), message.textWithTags.text, [weak] {
++			if (!AfterSealedRichSend(state->history.get(), state->activeCaption, [weak](bool sent) {
+ 				if (const auto state = weak.lock()) {
++					state->activeCaption.clear();
++					if (!sent) { FailDispatch(state); return; }
+ 					++state->index;
+ 					AdvanceDispatch(state);
+ 				}
+@@ -269,6 +280,10 @@ bool InterceptSealedUploads(
+ 	if (list.files.size() == 1
+ 		&& list.files.front().content.size() <= kCiphertextBytes
+ 		&& HasSealedFileContentAuthorization(history, list.files.front().content)) return false;
++	if (SealedRichSendBusy(history)) {
++		Toast(history, SealedRichWaitText(history));
++		return true;
++	}
+ 	auto keys = SealedAutomaticKeys(history, SealedKeyPurpose::Send);
+ 	if (!keys || !SealedSendOptionsAllowed(action) || action.replyTo) {
+ 		Toast(history, Lower(u"Encryption is unavailable. Nothing was sent."_q));
+@@ -368,21 +383,12 @@ bool InterceptSealedUploads(
+ 			auto send = Api::SendAction(weak.get());
+ 			send.clearDraft = false;
+ 			send.options.silent = silent;
+-			auto captions = std::vector<std::optional<Api::MessageToSend>>();
+-			captions.reserve(result->size());
+ 			for (auto &encrypted : *result) {
+ 				if (!valid()) return;
+ 				if (!AuthorizeSealedFileContent(weak.get(), encrypted.file)) {
+-					Toast(weak.get(), Lower(u"Wait for the queued encrypted messages to finish."_q));
++					Toast(weak.get(), SealedRichWaitText(weak.get()));
+ 					return;
+ 				}
+-				auto caption = std::optional<Api::MessageToSend>();
+-				if (!encrypted.caption.text.isEmpty()) {
+-					caption.emplace(send);
+-					caption->textWithTags = std::move(encrypted.caption);
+-					if (PrepareSealedSend(*caption)) return;
+-				}
+-				captions.push_back(std::move(caption));
+ 			}
+ 			if (!valid()) return;
+ 			auto state = std::make_shared<Dispatch>(send);
+@@ -391,7 +397,6 @@ bool InterceptSealedUploads(
+ 			state->own = own;
+ 			state->remote = remote;
+ 			state->files = std::move(*result);
+-			state->captions = std::move(captions);
+ 			const auto weakState = std::weak_ptr<Dispatch>(state);
+ 			SealedAutomaticChanges() | rpl::on_next([weakState] {
+ 				if (const auto state = weakState.lock(); state && !DispatchValid(state)) EndDispatch(state);
+@@ -399,7 +404,7 @@ bool InterceptSealedUploads(
+ 			state->timeout.setCallback([weakState] {
+ 				if (const auto state = weakState.lock()) FailDispatch(state);
+ 			});
+-			state->timeout.callOnce(90 * 1000);
++			state->timeout.callOnce(kSealedSendProofLifetime);
+ 			Dispatching = state;
+ 			AdvanceDispatch(state);
+ 		});
+diff --git a/Telegram/SourceFiles/tele/tele_send_order.cpp b/Telegram/SourceFiles/tele/tele_send_order.cpp
+index 834087a5d1e4441d91e2387d67305691d76dd515..b5237472adb06041534ca89ad9ff27f3a54049f5 100644
+--- a/Telegram/SourceFiles/tele/tele_send_order.cpp
++++ b/Telegram/SourceFiles/tele/tele_send_order.cpp
+@@ -806,6 +806,14 @@ bool SendHeldOnDoubleEnter(History *history, bool empty) {
+ 	return true;
+ }
+ 
++void DiscardHeldSend(not_null<History*> history, FullMsgId id) {
++	if (const auto queue = FindQueue(&history->session())) {
++		std::erase_if(queue->held, [&](const Held &entry) {
++			return entry.history == history && entry.ids.size() == 1 && entry.ids.front() == id;
++		});
++	}
++}
++
+ bool IsHeldBehindMedia(not_null<HistoryItem*> item) {
+ 	return FindHeld(FindQueue(&item->history()->session()), item) != nullptr;
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_send_order.h b/Telegram/SourceFiles/tele/tele_send_order.h
+index 46699b940596fe27facdcd51774fa1ba2fcef06b..b5bb6aedcf50b20a099272cbad4fe97d8e918806 100644
+--- a/Telegram/SourceFiles/tele/tele_send_order.h
++++ b/Telegram/SourceFiles/tele/tele_send_order.h
+@@ -62,6 +62,7 @@ void ApplySentDate(
+ 	const Data::Histories::PreparedMessage &message,
+ 	Fn<void()> send);
+ [[nodiscard]] bool SendHeldOnDoubleEnter(History *history, bool empty);
++void DiscardHeldSend(not_null<History*> history, FullMsgId id);
+ [[nodiscard]] bool IsHeldBehindMedia(not_null<HistoryItem*> item);
+ [[nodiscard]] QString HeldBehindMediaText(not_null<HistoryItem*> item);
+ void AddSendHeldNowAction(not_null<Ui::PopupMenu*> menu, HistoryItem *item);

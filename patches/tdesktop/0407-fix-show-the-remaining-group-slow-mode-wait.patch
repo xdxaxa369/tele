@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 05:24:13 +0100
+Subject: [PATCH] fix: show the remaining group slow mode wait
+
+---
+ Telegram/CMakeLists.txt                     |  2 ++
+ Telegram/SourceFiles/apiwrap.cpp            |  6 +++--
+ Telegram/SourceFiles/data/data_channel.cpp  | 12 +++++----
+ Telegram/SourceFiles/data/data_channel.h    |  1 +
+ Telegram/SourceFiles/tele/tele_slowmode.cpp | 18 +++++++++++++
+ Telegram/SourceFiles/tele/tele_slowmode.h   | 28 +++++++++++++++++++++
+ 6 files changed, 60 insertions(+), 7 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_slowmode.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_slowmode.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 2ba9aefd09933d0be97a64fc69b3ca5aab0f616f..5b1dbbbf0073ade07f6860423a93d937cca8a41a 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3503,6 +3503,8 @@ PRIVATE
+     tele/tele_tray_menu.h
+     tele/tele_silent.cpp
+     tele/tele_silent.h
++    tele/tele_slowmode.cpp
++    tele/tele_slowmode.h
+     tele/tele_smooth_scroll.cpp
+     tele/tele_smooth_scroll.h
+     tele/tele_spoilers.cpp
+diff --git a/Telegram/SourceFiles/apiwrap.cpp b/Telegram/SourceFiles/apiwrap.cpp
+index d1b76febbde206dc76146cc3f9b0355f5902103f..fd61332dfe0a60f2538745db61903276df393459 100644
+--- a/Telegram/SourceFiles/apiwrap.cpp
++++ b/Telegram/SourceFiles/apiwrap.cpp
+@@ -121,6 +121,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/scripting/tele_script_hooks.h"
+ #include "tele/secret/secret_chats.h"
+ #include "tele/tele_min_peers.h"
++#include "tele/tele_slowmode.h"
+ #include "tele/tele_secret_media.h"
+ #include "tele/tele_ghost.h"
+ #include "tele/tele_inline_via.h"
+@@ -644,8 +645,9 @@ void ApiWrap::sendMessageFail(
+ 		if (const auto channel = peer->asChannel()) {
+ 			const auto seconds = channel->slowmodeSeconds();
+ 			if (seconds >= left) {
+-				channel->growSlowmodeLastMessage(
+-					base::unixtime::now() - (left - seconds));
++				Tele::SetReportedSlowmodeUntil(
++					channel,
++					Tele::SlowmodeWaitUntil(base::unixtime::now(), left));
+ 			} else {
+ 				requestFullPeer(peer);
+ 			}
+diff --git a/Telegram/SourceFiles/data/data_channel.cpp b/Telegram/SourceFiles/data/data_channel.cpp
+index 24550a6fc0832b6fa07432d954010e9d506621a4..38ca32d2dafb7174cdf9b80a54a987b0beaacecb 100644
+--- a/Telegram/SourceFiles/data/data_channel.cpp
++++ b/Telegram/SourceFiles/data/data_channel.cpp
+@@ -42,6 +42,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/scripting/tele_script_peers.h"
+ #include "tele/tele_badges.h"
+ #include "tele/tele_invisible.h"
++#include "tele/tele_slowmode.h"
+ #include "ui/unread_badge.h"
+ #include "window/notifications_manager.h"
+ 
+@@ -1030,7 +1031,11 @@ TimeId ChannelData::slowmodeLastMessage() const {
+ 		|| unrestrictedByBoosts()
+ 		|| !mgInfo)
+ 		? 0
+-		: mgInfo->slowmodeLastMessage;
++		: Tele::SlowmodeLastMessage(
++			mgInfo->slowmodeLastMessage,
++			mgInfo->slowmodeReportedUntil,
++			mgInfo->slowmodeSeconds,
++			base::unixtime::now());
+ }
+ 
+ void ChannelData::growSlowmodeLastMessage(TimeId when) {
+@@ -1448,10 +1453,7 @@ void ApplyChannelUpdate(
+ 	channel->session().api().shareThemes().apply(
+ 		channel,
+ 		update.vshare_theme());
+-	if (const auto next = update.vslowmode_next_send_date()) {
+-		channel->growSlowmodeLastMessage(
+-			next->v - channel->slowmodeSeconds());
+-	}
++	Tele::SetReportedSlowmodeUntil(channel, update.vslowmode_next_send_date().value_or_empty());
+ 	if (const auto invite = update.vexported_invite()) {
+ 		channel->session().api().inviteLinks().setMyPermanent(
+ 			channel,
+diff --git a/Telegram/SourceFiles/data/data_channel.h b/Telegram/SourceFiles/data/data_channel.h
+index 4ff2f03f91b77a07206d1b075a60e69013acb89c..5b5a50e2d91f21461389f9131606044da0f5add9 100644
+--- a/Telegram/SourceFiles/data/data_channel.h
++++ b/Telegram/SourceFiles/data/data_channel.h
+@@ -168,6 +168,7 @@ public:
+ 
+ 	int slowmodeSeconds = 0;
+ 	TimeId slowmodeLastMessage = 0;
++	int64 slowmodeReportedUntil = 0;
+ 
+ private:
+ 	ChatData *_migratedFrom = nullptr;
+diff --git a/Telegram/SourceFiles/tele/tele_slowmode.cpp b/Telegram/SourceFiles/tele/tele_slowmode.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..cc4ee4c2b79aab9a4801c7a5606513feaca925a0
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_slowmode.cpp
+@@ -0,0 +1,18 @@
++#include "tele/tele_slowmode.h"
++
++#include "data/data_channel.h"
++#include "data/data_changes.h"
++#include "main/main_session.h"
++
++namespace Tele {
++
++void SetReportedSlowmodeUntil(ChannelData *channel, std::int64_t until) {
++	const auto info = channel->mgInfo.get();
++	if (!info || info->slowmodeReportedUntil == until) {
++		return;
++	}
++	info->slowmodeReportedUntil = until;
++	channel->session().changes().peerUpdated(channel, Data::PeerUpdate::Flag::Slowmode);
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_slowmode.h b/Telegram/SourceFiles/tele/tele_slowmode.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..b0f430bd922043ed2070a899a366b23cd94d70e4
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_slowmode.h
+@@ -0,0 +1,28 @@
++#pragma once
++
++#include <algorithm>
++#include <cstdint>
++
++class ChannelData;
++
++namespace Tele {
++
++[[nodiscard]] constexpr std::int64_t SlowmodeWaitUntil(int now, int remaining) {
++	return (remaining > 0) ? (std::int64_t(now) + remaining) : 0;
++}
++
++[[nodiscard]] constexpr int SlowmodeLastMessage(
++		int confirmed,
++		std::int64_t reportedUntil,
++		int interval,
++		int now) {
++	if (interval <= 0 || reportedUntil <= now) {
++		return confirmed;
++	}
++	const auto reported = std::clamp<std::int64_t>(reportedUntil - interval, 0, now);
++	return std::max(confirmed, int(reported));
++}
++
++void SetReportedSlowmodeUntil(ChannelData *channel, std::int64_t until);
++
++}

@@ -71,6 +71,33 @@ add_executable(sealed_view_cache_test view_cache_test.cpp)
 configure_sealed_test(sealed_view_cache_test)
 target_link_libraries(sealed_view_cache_test PRIVATE Qt6::Core OpenSSL::Crypto)
 
+set(quote_schema "${TDESKTOP_SOURCE_DIR}/Telegram/SourceFiles/mtproto/scheme/api.tl")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${quote_schema}")
+file(STRINGS "${quote_schema}" vector_definition REGEX "^vector#")
+file(STRINGS "${quote_schema}" quote_definition REGEX "^messageEntityBlockquote#")
+if(NOT vector_definition MATCHES "^vector#([0-9a-f]+) ")
+    message(FATAL_ERROR "Missing TL vector constructor")
+endif()
+set(quote_vector_id "${CMAKE_MATCH_1}")
+if(NOT quote_definition MATCHES "^messageEntityBlockquote#([0-9a-f]+) flags:# collapsed:flags[.]([0-9]+)[?]true offset:int length:int = MessageEntity")
+    message(FATAL_ERROR "Review the collapsed quote fixture for the new TL schema")
+endif()
+set(quote_constructor_id "${CMAKE_MATCH_1}")
+set(quote_flag_bit "${CMAKE_MATCH_2}")
+configure_file(transport_facade/scheme.h.in quote_facade/scheme.h @ONLY)
+add_executable(sealed_transport_test
+    transport_test.cpp
+    "${TDESKTOP_SOURCE_DIR}/Telegram/SourceFiles/tele/tele_sealed_transport.cpp"
+)
+configure_sealed_test(sealed_transport_test)
+target_include_directories(sealed_transport_test BEFORE PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/transport_facade"
+    "${CMAKE_CURRENT_BINARY_DIR}/quote_facade"
+)
+target_link_libraries(sealed_transport_test PRIVATE Qt6::Core)
+add_test(NAME sealed_transport COMMAND sealed_transport_test)
+set_tests_properties(sealed_transport PROPERTIES LABELS standalone)
+
 add_executable(sealed_files_test
     files_test.cpp
     "${TDESKTOP_SOURCE_DIR}/Telegram/SourceFiles/tele/tele_sealed_files.cpp"
