@@ -47,6 +47,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           path: tele
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - &source
@@ -316,6 +317,7 @@ jobs:
     name: Publish the Windows prerelease
     needs: build
     runs-on: ubuntu-latest
+    environment: qt-update-signing
     permissions:
       contents: write
     steps:
@@ -327,6 +329,30 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: Check the release archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="${TAG}-win64.zip"
+          (cd dist && sha256sum "$archive" | cmp - "$archive.sha256")
+
+      - name: Prepare the update signer
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! /usr/bin/python3 -I -c 'from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey'; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends python3-cryptography
+          fi
+
+      - name: Sign the Windows update
+        shell: bash
+        env:
+          QT_UPDATE_SIGNING_KEY: ${{ secrets.QT_UPDATE_SIGNING_KEY }}
+        run: |
+          /usr/bin/python3 -I tele/ci/qt_update_sign.py sign --ci-key --tag "$TAG" \
+            --archive "dist/${TAG}-win64.zip" --output dist/qt-update-win64.json
+
       - name: Publish to the fork
         shell: bash
         env:
@@ -337,20 +363,20 @@ jobs:
           cd dist
           archive="${TAG}-win64.zip"
           checksum="$archive.sha256"
-          sha256sum "$archive" | cmp - "$checksum"
+          feed=qt-update-win64.json
           notes=../tele/docs/qt-release-notes.md
           title="QT (Quantum-Tele) for Windows ${TAG#qt-}"
           test -s "$notes"
           remote=$(git ls-remote --exit-code "https://github.com/$GH_REPO.git" "refs/tags/$TAG" "refs/tags/$TAG^{}" | tail -1 | cut -f1)
           [[ "$remote" == "$(git -C ../tele rev-parse HEAD)" ]]
           if ! release=$(gh release view "$TAG" --json isDraft,isPrerelease,assets 2>/dev/null); then
-            gh release create "$TAG" "$archive" "$checksum" --verify-tag --prerelease --latest=false --title "$title" --notes-file "$notes"
+            gh release create "$TAG" "$archive" "$checksum" "$feed" --verify-tag --prerelease --latest=false --title "$title" --notes-file "$notes"
             exit 0
           fi
           draft=$(jq -r '.isDraft' <<< "$release")
-          jq -e --arg zip "$archive" --arg sum "$checksum" \
-            '(.isDraft or .isPrerelease) and all(.assets[]; .name == $zip or .name == $sum)' <<< "$release" >/dev/null
-          for file in "$archive" "$checksum"; do
+          jq -e --arg zip "$archive" --arg sum "$checksum" --arg feed "$feed" \
+            '(.isDraft or .isPrerelease) and all(.assets[]; .name == $zip or .name == $sum or .name == $feed)' <<< "$release" >/dev/null
+          for file in "$archive" "$checksum" "$feed"; do
             existing=$(jq -r --arg file "$file" '.assets[] | select(.name == $file) | .digest' <<< "$release")
             if [[ -n "$existing" ]]; then
               [[ "$existing" == "sha256:$(sha256sum < "$file" | cut -d' ' -f1)" ]]

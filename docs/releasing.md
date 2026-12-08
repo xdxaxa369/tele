@@ -2,6 +2,12 @@
 
 for maintainers. releases are built and published by github actions and need the repository's secrets, so contributors never release anything themselves. this page explains how it works, so everyone knows what a release is made of and how to check one.
 
+## QT Windows releases
+
+Push a tag in the form `qt-v7.5.1.4` to the QT fork. GitHub builds the Windows ZIP, tests startup and signs `qt-update-win64.json` with the `QT_UPDATE_SIGNING_KEY` secret in the `qt-update-signing` environment. The updater checks the signature with the public key in `ci/qt-update-public-key.hex`. It downloads updates from the fork's latest stable release. Promote a tested prerelease to **Latest release** to make it available in the app.
+
+The Windows signing key is protected by the publisher's Windows account. Run `python ci/qt_update_sign.py backup --output E:/qt-update-backup.pem` on that PC to save a password-encrypted backup to your chosen offline drive. Enter the password at the local prompt. On a replacement PC, `python ci/qt_update_sign.py restore --backup E:/qt-update-backup.pem` restores the same key. `python ci/qt_update_sign.py public` prints the public key for comparison with the repository.
+
 ## versions
 
 - a release is tagged `<UPSTREAM>-tele.<N>`, for example `v7.2.9-tele.10`, and titled `tele N · <upstream tag>`.
