@@ -29,6 +29,8 @@ def available_targets(source, build, pin):
     targets = [target for target in TARGETS if target in declared and target in platform_targets]
     if pin == "v7.5.2" and set(targets) != platform_targets:
         raise ValueError("Missing 7.5.2 native test targets: " + ", ".join(sorted(platform_targets - declared)))
+    if pin == "v7.5.2" and os.name != "nt":
+        targets.append("test_update_verify")
     return targets
 
 

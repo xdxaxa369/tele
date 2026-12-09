@@ -1,5 +1,6 @@
 import argparse
 import base64
+from contextlib import contextmanager
 import ctypes
 import getpass
 import hashlib
@@ -8,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import struct
 import sys
 import tempfile
 import warnings
@@ -185,7 +187,8 @@ def check_executable(archive, member):
     raise ValueError(f'Expected a 64-bit Windows executable: {member.filename}')
 
 
-def archive_hashes(path):
+@contextmanager
+def package_snapshot(path):
     whole = hashlib.sha256()
     size = 0
     with path.open('rb') as source, tempfile.TemporaryFile() as snapshot:
@@ -197,39 +200,150 @@ def archive_hashes(path):
             snapshot.write(block)
         snapshot.seek(0)
         with zipfile.ZipFile(snapshot) as archive:
-            entries = archive.infolist()
-            if len(entries) != len(MEMBERS) or {entry.filename for entry in entries} != MEMBERS:
-                raise ValueError('ZIP members do not exactly match the QT Windows package')
-            hashes = {}
-            for entry in entries:
-                directory = entry.filename == MARKER
-                kind = stat.S_IFMT(entry.external_attr >> 16)
-                size_allowed = entry.file_size == 0 if directory else 0 < entry.file_size <= MEMBER_LIMIT
-                if (entry.orig_filename != entry.filename or entry.flag_bits & 1
-                        or entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
-                        or kind not in (0, stat.S_IFDIR if directory else stat.S_IFREG)
-                        or not size_allowed):
-                    raise ValueError(f'Invalid ZIP member: {entry.filename}')
-                if entry.filename in (EXE, HELPER):
-                    check_executable(archive, entry)
+            yield archive, size, whole.hexdigest()
+
+
+def archive_hashes(path):
+    with package_snapshot(path) as (archive, _, digest):
+        entries = archive.infolist()
+        if len(entries) != len(MEMBERS) or {entry.filename for entry in entries} != MEMBERS:
+            raise ValueError('ZIP members do not exactly match the QT Windows package')
+        hashes = {}
+        for entry in entries:
+            directory = entry.filename == MARKER
+            kind = stat.S_IFMT(entry.external_attr >> 16)
+            size_allowed = entry.file_size == 0 if directory else 0 < entry.file_size <= MEMBER_LIMIT
+            if (entry.orig_filename != entry.filename or entry.flag_bits & 1
+                    or entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                    or kind not in (0, stat.S_IFDIR if directory else stat.S_IFREG)
+                    or not size_allowed):
+                raise ValueError(f'Invalid ZIP member: {entry.filename}')
+            if entry.filename in (EXE, HELPER):
+                check_executable(archive, entry)
+            with archive.open(entry) as stream:
+                hashes[entry.filename] = hashlib.file_digest(stream, 'sha256').hexdigest()
+        return digest, hashes[EXE], hashes[HELPER]
+
+
+UNIX_BINARIES = {
+    'linux64': ('QT/QT', 'QT/TelegramHelpers/TelegramWidgetHelper'),
+    'macos': ('QT.app/Contents/MacOS/QT', 'QT.app/Contents/Helpers/TelegramWidgetHelper'),
+}
+
+
+def check_unix_binary(stream, platform, size):
+    if platform == 'linux64':
+        header = stream.read(64)
+        if len(header) != 64 or header[:7] != b'\x7fELF\x02\x01\x01':
+            return False
+        kind, machine, version, _, offset = struct.unpack_from('<HHIQQ', header, 16)
+        header_size, entry_size, entries = struct.unpack_from('<HHH', header, 52)
+        return (kind in (2, 3) and machine == 62 and version == 1 and header_size == 64
+                and entry_size == 56 and entries > 0 and header_size <= offset <= size - entries * entry_size)
+
+    header = stream.read(8)
+    if len(header) != 8:
+        return False
+    magic, count = struct.unpack('>II', header)
+    if magic not in (0xcafebabe, 0xcafebabf) or count != 2:
+        return False
+    layout = '>IIIII' if magic == 0xcafebabe else '>IIQQII'
+    end_of_table = 8 + count * struct.calcsize(layout)
+    table = stream.read(end_of_table - 8)
+    if len(table) + 8 != end_of_table:
+        return False
+    slices = sorted(((row[2], row[3], row[0]) for row in struct.iter_unpack(layout, table)))
+    if {cpu for _, _, cpu in slices} != {0x01000007, 0x0100000c}:
+        return False
+    previous_end = end_of_table
+    for offset, length, cpu in slices:
+        if length < 32 or offset < previous_end or offset > size - length:
+            return False
+        stream.seek(offset)
+        header = stream.read(32)
+        magic, slice_cpu, _, kind = struct.unpack_from('<IIII', header)
+        if (magic, slice_cpu, kind) != (0xfeedfacf, cpu, 2):
+            return False
+        previous_end = offset + length
+    return True
+
+
+def unix_hashes(path, platform):
+    binaries = UNIX_BINARIES[platform]
+    hashes = {}
+    seen = set()
+    files = set()
+    directories = set()
+    total = 0
+    with package_snapshot(path) as (archive, size, digest):
+        for entry in archive.infolist():
+            name = entry.filename.rstrip('/')
+            parts = name.split('/')
+            kind = stat.S_IFMT(entry.external_attr >> 16)
+            if (entry.orig_filename != entry.filename or '\\' in name or name in seen
+                    or any(part in ('', '.', '..') for part in parts)
+                    or entry.flag_bits & 1 or entry.file_size > MEMBER_LIMIT
+                    or entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)):
+                raise ValueError(f'Invalid ZIP member: {entry.filename}')
+            parents = {'/'.join(parts[:i]) for i in range(1, len(parts))}
+            total += entry.file_size
+            if files & parents or (not entry.is_dir() and name in directories) or total > 3 * MEMBER_LIMIT:
+                raise ValueError(f'Invalid ZIP layout or expanded size: {name}')
+            directories.update(parents)
+            if not entry.is_dir():
+                files.add(name)
+            seen.add(name)
+            if platform == 'macos':
+                if parts[0] != 'QT.app':
+                    raise ValueError(f'Unexpected macOS package member: {entry.filename}')
+            elif name not in (*binaries, 'QT', 'QT/TelegramHelpers') or (name not in binaries and not entry.is_dir()):
+                raise ValueError(f'Unexpected Linux package member: {entry.filename}')
+            if entry.is_dir():
+                if kind not in (0, stat.S_IFDIR) or entry.file_size:
+                    raise ValueError(f'Invalid directory: {name}')
+                continue
+            if name in binaries:
+                if kind != stat.S_IFREG or not (entry.external_attr >> 16) & 0o100:
+                    raise ValueError(f'Expected an executable file: {name}')
                 with archive.open(entry) as stream:
-                    hashes[entry.filename] = hashlib.file_digest(stream, 'sha256').hexdigest()
-    return whole.hexdigest(), hashes[EXE], hashes[HELPER]
+                    if not check_unix_binary(stream, platform, entry.file_size):
+                        raise ValueError(f'Unexpected architecture: {name}')
+                with archive.open(entry) as stream:
+                    hashes[name] = hashlib.file_digest(stream, 'sha256').hexdigest()
+            elif kind == stat.S_IFLNK:
+                if entry.file_size > 4096:
+                    raise ValueError(f'Invalid link: {name}')
+                link = archive.read(entry)
+                if not link or link.startswith(b'/') or b'..' in link.split(b'/') or b'\x00' in link:
+                    raise ValueError(f'Invalid link: {name}')
+            elif kind in (0, stat.S_IFREG):
+                with archive.open(entry) as stream:
+                    while stream.read(1024 * 1024):
+                        pass
+            else:
+                raise ValueError(f'Invalid member type: {name}')
+        if set(hashes) != set(binaries):
+            raise ValueError('ZIP is missing the application or widget helper')
+        return digest, hashes[binaries[0]], hashes[binaries[1]], size
 
 
 def compact_json(data):
     return json.dumps(data, separators=(',', ':')).encode('ascii')
 
 
-def sign(archive, tag, output, key, pin):
+def sign(archive, tag, output, key, pin, platform='win64'):
     base, counter = version(tag)
     if bytes.fromhex(public_hex(key)) != pin:
         raise ValueError('Signing key does not match the pinned public key')
-    if archive.name != tag + '-win64.zip':
+    if platform not in ('win64', *UNIX_BINARIES) or archive.name != f'{tag}-{platform}.zip':
         raise ValueError('ZIP filename must match its release tag')
-    zip_hash, exe_hash, helper_hash = archive_hashes(archive)
+    extra = {}
+    if platform == 'win64':
+        zip_hash, exe_hash, helper_hash = archive_hashes(archive)
+    else:
+        zip_hash, exe_hash, helper_hash, extra['zip_size'] = unix_hashes(archive, platform)
     feed = compact_json({
-        'tag': tag, 'base': base, 'counter': counter, 'platform': 'win64',
+        'tag': tag, 'base': base, 'counter': counter, 'platform': platform, **extra,
         'url': f'{BASE_URL}/{tag}/{archive.name}', 'zip_sha256': zip_hash,
         'exe_sha256': exe_hash, 'helper_sha256': helper_hash,
     })
@@ -245,7 +359,7 @@ def sign(archive, tag, output, key, pin):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='Manage local QT signing keys and sign Windows update feeds.')
+    parser = argparse.ArgumentParser(description='Manage local QT signing keys and sign desktop update feeds.')
     commands = parser.add_subparsers(dest='command', required=True)
     for name, description in (
             ('generate', 'create a new protected signing key and print its public key'),
@@ -255,13 +369,14 @@ def main(argv=None):
             ('sign', 'validate the release ZIP and write its signed update feed')):
         cmd = commands.add_parser(name, help=description)
         keys = cmd.add_mutually_exclusive_group() if name == 'sign' else cmd
-        keys.add_argument('--key', type=Path, help='local signing key (Windows defaults to the current user’s DPAPI key)')
+        keys.add_argument('--key', type=Path, help='local signing key (Windows defaults to the current userâ€™s DPAPI key)')
         if name in ('backup', 'sign'):
             cmd.add_argument('--output', type=Path, required=True)
         if name == 'restore':
             cmd.add_argument('--backup', type=Path, required=True, help='encrypted PKCS#8 backup')
         if name == 'sign':
             keys.add_argument('--ci-key', action='store_true', help='sign using the QT_UPDATE_SIGNING_KEY environment secret')
+            cmd.add_argument('--platform', choices=('win64', *UNIX_BINARIES), default='win64')
             cmd.add_argument('--archive', type=Path, required=True)
             cmd.add_argument('--tag', required=True)
             pins = cmd.add_mutually_exclusive_group()
@@ -276,7 +391,7 @@ def main(argv=None):
                 expected = small_file(args.public_key_file, 256).decode('ascii').strip()
             pin = read_pin(expected)
             key = ci_key() if args.ci_key else read_key(key_path(args.key))
-            sign(args.archive, args.tag, args.output, key, pin)
+            sign(args.archive, args.tag, args.output, key, pin, args.platform)
             return
         path = key_path(args.key)
         if args.command == 'generate':
