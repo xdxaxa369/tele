@@ -521,6 +521,7 @@ always on, or without a switch of their own.
 | [412](../patches/tdesktop/0412-fix-adapt-export-test-fixtures-to-telegram-desktop-7.patch) | check message export against the current Telegram message types | always on |
 | [413](../patches/tdesktop/0413-fix-link-native-export-settings-and-editor-tests.patch) | check export and editor behavior with the QT settings used in the desktop client | always on |
 | [418](../patches/tdesktop/0418-fix-test-bot-invitations-and-branded-export-notices.patch) | check message export against the current Telegram message types | always on |
+| [419](../patches/tdesktop/0419-fix-give-quantum-tele-its-own-linux-and-macos-deskto.patch) | give QT its own desktop identity and link handler on Linux and macOS | always on |
 | [1001](../patches/Telegram/lib_ui/0001-fix-unbreakable-characters-no-longer-scroll-text-fie.patch) | a text field with a long run of characters that can't wrap no longer scrolls sideways and hides everything else | always on |
 | [1005](../patches/Telegram/lib_ui/0005-fix-the-maximize-button-follows-the-real-window-stat.patch) | the maximize button of a window shows and does the right thing after resizing or moving the window drops its maximized or full screen state | always on |
 | [1008](../patches/Telegram/lib_rpl/0001-fix-topic-tabs-no-longer-crash-after-you-move-them.patch) | topic and direct message tabs no longer crash after you move them to the top, bottom or side and then scroll them. the cause was in the library that passes events around, so anything else that lost updates the same way is fixed too | always on |
@@ -555,4 +556,5 @@ everything else.
 | [408](../patches/tdesktop/0408-fix-support-mentions-replies-and-forwarding-in-encry.patch) | open mentions, read decrypted reply previews, send stickers and choose how to forward into an encrypted chat | with 396 |
 | [416](../patches/tdesktop/0416-fix-draw-scripted-messages-with-the-chat-paint-conte.patch) | draw messages styled by scripts with the current chat colors | scripting |
 | [417](../patches/tdesktop/0417-fix-refresh-highlights-when-searching-tele-settings.patch) | refresh highlighted controls when switching versions or searching in What’s new | settings > tele > what’s new |
+| [420](../patches/tdesktop/0420-feat-install-signed-qt-updates-on-linux-and-macos.patch) | check and install signed QT updates on Linux and macOS | settings → QT → updates |
 | [1006](../patches/Telegram/lib_ui/0006-feat-let-scripts-swap-label-texts-and-find-full-widt.patch) | text a script changed in tele's windows comes back exactly as it was, formatting and custom emoji included, when the script stops, and rows a script adds to info tables stay above their last full-width line | with 300 |

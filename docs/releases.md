@@ -2,7 +2,7 @@
 
 every tele patch, grouped by the release that brought it, newest first. [features](features.md) has the same rows grouped by settings page. release notes and the in-app what's new are made from these rows, so their format is strict: see [the patch row](development.md#the-patch-row).
 
-all 436 patches, newest release first.
+all 438 patches, newest release first.
 
 ### QT (Quantum-Tele) v7.5.2.1
 
@@ -21,6 +21,8 @@ Telegram Desktop 7.5.2 now includes Tele’s fix for wrapped text in tables.
 | [416](../patches/tdesktop/0416-fix-draw-scripted-messages-with-the-chat-paint-conte.patch) | draw messages styled by scripts with the current chat colors | scripting |
 | [417](../patches/tdesktop/0417-fix-refresh-highlights-when-searching-tele-settings.patch) | refresh highlighted controls when switching versions or searching in What’s new | settings > tele > what’s new |
 | [418](../patches/tdesktop/0418-fix-test-bot-invitations-and-branded-export-notices.patch) | check message export against the current Telegram message types | always on |
+| [419](../patches/tdesktop/0419-fix-give-quantum-tele-its-own-linux-and-macos-deskto.patch) | give QT its own desktop identity and link handler on Linux and macOS | always on |
+| [420](../patches/tdesktop/0420-feat-install-signed-qt-updates-on-linux-and-macos.patch) | check and install signed QT updates on Linux and macOS | settings → QT → updates |
 
 ### QT (Quantum-Tele) v7.5.1.4
 

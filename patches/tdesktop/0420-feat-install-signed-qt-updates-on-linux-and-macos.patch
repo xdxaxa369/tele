@@ -1,0 +1,1155 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 16:05:34 +0100
+Subject: [PATCH] feat: install signed qt updates on linux and macos
+
+---
+ Telegram/CMakeLists.txt                       |  11 +-
+ .../tele/tele_quantum_update_feed.cpp         |  29 +-
+ .../tele/tele_quantum_update_feed.h           |  12 +-
+ Telegram/SourceFiles/tele/tele_updater.cpp    | 532 +++++++-----------
+ .../tests/test_quantum_update_feed.h          |  57 ++
+ .../SourceFiles/tests/test_update_verify.cpp  |   4 +
+ Telegram/cmake/test_update_verify.cmake       |   2 +
+ 7 files changed, 315 insertions(+), 332 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tests/test_quantum_update_feed.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 2dab742147c3d34476d74e17c5157ae3a3633b58..0492fae6337356a42af413d0e5ad97634046721a 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -2994,7 +2994,8 @@ if (NOT QT_RELEASE_COUNTER STREQUAL "0" OR NOT QT_UPDATE_PUBLIC_KEY_HEX STREQUAL
+         message(FATAL_ERROR "Quantum-Tele releases require a 32-byte Ed25519 public key in lowercase hexadecimal.")
+     endif()
+ endif()
+-if (WIN32 AND (NOT DESKTOP_APP_DISABLE_AUTOUPDATE OR NOT TELE_BUILD STREQUAL "0"))
++if ((WIN32 OR NOT QT_RELEASE_COUNTER STREQUAL "0")
++    AND (NOT DESKTOP_APP_DISABLE_AUTOUPDATE OR NOT TELE_BUILD STREQUAL "0"))
+     message(FATAL_ERROR "QT (Quantum-Tele) requires DESKTOP_APP_DISABLE_AUTOUPDATE=ON and TELE_BUILD=0.")
+ endif()
+ nice_target_sources(td_iv ${src_loc}
+@@ -3646,6 +3647,8 @@ PRIVATE
+     tele/tele_unsorted_folder.h
+     tele/tele_update_buttons.cpp
+     tele/tele_update_buttons.h
++    tele/tele_quantum_update_feed.cpp
++    tele/tele_quantum_update_feed.h
+     tele/tele_updater.h
+     tele/tele_upload_edit.cpp
+     tele/tele_upload_edit.h
+@@ -3683,8 +3686,6 @@ PRIVATE
+ )
+ if (WIN32)
+     nice_target_sources(Telegram ${src_loc} PRIVATE
+-        tele/tele_quantum_update_feed.cpp
+-        tele/tele_quantum_update_feed.h
+         tele/tele_quantum_update_files.cpp
+         tele/tele_quantum_update_files.h
+         tele/tele_quantum_updater.cpp
+@@ -3698,7 +3699,9 @@ set_source_files_properties(${src_loc}/tele/tele_build.cpp
+ PROPERTIES
+     COMPILE_DEFINITIONS "TELE_BUILD=${TELE_BUILD};QT_RELEASE_COUNTER=${QT_RELEASE_COUNTER}U"
+ )
+-set_source_files_properties(${src_loc}/tele/tele_quantum_updater.cpp
++set_source_files_properties(
++    ${src_loc}/tele/tele_quantum_updater.cpp
++    ${src_loc}/tele/tele_updater.cpp
+ PROPERTIES
+     COMPILE_DEFINITIONS "QT_UPDATE_PUBLIC_KEY_HEX=\"${QT_UPDATE_PUBLIC_KEY_HEX}\""
+ )
+diff --git a/Telegram/SourceFiles/tele/tele_quantum_update_feed.cpp b/Telegram/SourceFiles/tele/tele_quantum_update_feed.cpp
+index 5e48a17c671b7002b8256dda62ef5b94d3c53561..df951206582b28a79c387a5356a064acf5ed9630 100644
+--- a/Telegram/SourceFiles/tele/tele_quantum_update_feed.cpp
++++ b/Telegram/SourceFiles/tele/tele_quantum_update_feed.cpp
+@@ -36,11 +36,28 @@ QuantumUpdateAction QuantumUpdateFor(
+ 	return (available == current) ? QuantumUpdateAction::CheckHelper : QuantumUpdateAction::Install;
+ }
+ 
+-std::optional<QuantumUpdateFeed> ParseQuantumUpdateFeed(const QByteArray &bytes) {
++QString QuantumUpdatePlatformName(QuantumUpdatePlatform platform) {
++	switch (platform) {
++	case QuantumUpdatePlatform::Win64: return QStringLiteral("win64");
++	case QuantumUpdatePlatform::Linux64: return QStringLiteral("linux64");
++	case QuantumUpdatePlatform::MacOS: return QStringLiteral("macos");
++	}
++	return {};
++}
++
++std::optional<QuantumUpdateFeed> ParseQuantumUpdateFeed(
++		const QByteArray &bytes,
++		QuantumUpdatePlatform platform) {
+ 	const auto object = QJsonDocument::fromJson(bytes).object();
+ 	const auto base = PositiveInteger(object.value(QStringLiteral("base")));
+ 	const auto counter = PositiveInteger(object.value(QStringLiteral("counter")));
+-	if (!base || !counter || object.value(QStringLiteral("platform")).toString() != QStringLiteral("win64")) {
++	const auto platformName = QuantumUpdatePlatformName(platform);
++	const auto size = object.value(QStringLiteral("zip_size"));
++	const auto zipSize = PositiveInteger(size);
++	if (!base || !counter || platformName.isEmpty()
++		|| object.value(QStringLiteral("platform")).toString() != platformName
++		|| ((platform != QuantumUpdatePlatform::Win64 || !size.isUndefined())
++			&& (!zipSize || zipSize > 512 * 1024 * 1024))) {
+ 		return std::nullopt;
+ 	}
+ 	auto result = QuantumUpdateFeed{
+@@ -49,12 +66,13 @@ std::optional<QuantumUpdateFeed> ParseQuantumUpdateFeed(const QByteArray &bytes)
+ 		.zipSha256 = object.value(QStringLiteral("zip_sha256")).toString().toLatin1(),
+ 		.exeSha256 = object.value(QStringLiteral("exe_sha256")).toString().toLatin1(),
+ 		.helperSha256 = object.value(QStringLiteral("helper_sha256")).toString().toLatin1(),
++		.zipSize = zipSize,
+ 		.base = base,
+ 		.counter = counter,
+ 	};
+ 	const auto tag = QStringLiteral("qt-v%1.%2.%3.%4")
+ 		.arg(base / 1000000).arg((base / 1000) % 1000).arg(base % 1000).arg(counter);
+-	const auto url = QStringLiteral("https://github.com/xdxaxa369/tele/releases/download/%1/%1-win64.zip").arg(tag);
++	const auto url = QStringLiteral("https://github.com/xdxaxa369/tele/releases/download/%1/%1-%2.zip").arg(tag, platformName);
+ 	if (result.tag != tag || result.url != url || !IsDigest(result.zipSha256)
+ 		|| !IsDigest(result.exeSha256) || !IsDigest(result.helperSha256)) {
+ 		return std::nullopt;
+@@ -65,7 +83,8 @@ std::optional<QuantumUpdateFeed> ParseQuantumUpdateFeed(const QByteArray &bytes)
+ std::optional<QuantumUpdateFeed> VerifyQuantumUpdateFeed(
+ 		const QByteArray &envelope,
+ 		const QByteArray &publicKey,
+-		QString *error) {
++		QString *error,
++		QuantumUpdatePlatform platform) {
+ 	const auto fields = QJsonDocument::fromJson(envelope).object();
+ 	const auto decode = [&](const QString &name) {
+ 		const auto encoded = fields.value(name).toString().toLatin1();
+@@ -82,7 +101,7 @@ std::optional<QuantumUpdateFeed> VerifyQuantumUpdateFeed(
+ 	if (!Core::Updates::VerifySignature(key, bytes, signature, error)) {
+ 		return std::nullopt;
+ 	}
+-	auto result = ParseQuantumUpdateFeed(bytes);
++	auto result = ParseQuantumUpdateFeed(bytes, platform);
+ 	if (!result && error) *error = QStringLiteral("malformed feed");
+ 	return result;
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_quantum_update_feed.h b/Telegram/SourceFiles/tele/tele_quantum_update_feed.h
+index 88e08dda355a3fc0b5423c69c19977161efd92cf..6abfd88f87bf1652556638459659f64848929a66 100644
+--- a/Telegram/SourceFiles/tele/tele_quantum_update_feed.h
++++ b/Telegram/SourceFiles/tele/tele_quantum_update_feed.h
+@@ -7,12 +7,17 @@
+ 
+ namespace Tele {
+ 
++enum class QuantumUpdatePlatform { Win64, Linux64, MacOS };
++
++[[nodiscard]] QString QuantumUpdatePlatformName(QuantumUpdatePlatform platform);
++
+ struct QuantumUpdateFeed {
+ 	QString tag;
+ 	QString url;
+ 	QByteArray zipSha256;
+ 	QByteArray exeSha256;
+ 	QByteArray helperSha256;
++	qint64 zipSize = 0;
+ 	quint32 base = 0;
+ 	quint32 counter = 0;
+ };
+@@ -23,10 +28,13 @@ enum class QuantumUpdateAction { Latest, CheckHelper, Install };
+ 	const QuantumUpdateFeed &release,
+ 	quint32 runningBase,
+ 	quint32 runningCounter);
+-[[nodiscard]] std::optional<QuantumUpdateFeed> ParseQuantumUpdateFeed(const QByteArray &bytes);
++[[nodiscard]] std::optional<QuantumUpdateFeed> ParseQuantumUpdateFeed(
++	const QByteArray &bytes,
++	QuantumUpdatePlatform platform = QuantumUpdatePlatform::Win64);
+ [[nodiscard]] std::optional<QuantumUpdateFeed> VerifyQuantumUpdateFeed(
+ 	const QByteArray &envelope,
+ 	const QByteArray &publicKey,
+-	QString *error);
++	QString *error,
++	QuantumUpdatePlatform platform = QuantumUpdatePlatform::Win64);
+ 
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_updater.cpp b/Telegram/SourceFiles/tele/tele_updater.cpp
+index 24a4bc47e6b5eec9dc3c10074d66854f6132207f..ce61cf53f0533131cc45067e07b539f136fa18b6 100644
+--- a/Telegram/SourceFiles/tele/tele_updater.cpp
++++ b/Telegram/SourceFiles/tele/tele_updater.cpp
+@@ -4,25 +4,23 @@
+ #include "base/timer.h"
+ #include "base/zlib_help.h"
+ #include "core/application.h"
+-#include "core/update_verify.h"
+ #include "core/version.h"
+ #include "settings.h"
+ #include "tele/tele_build.h"
+ #include "tele/tele_launch_flags.h"
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_options.h"
+-#include "tele/tele_repo.h"
++#include "tele/tele_quantum_update_feed.h"
+ 
+ #include <QtCore/QCoreApplication>
+ #include <QtCore/QCryptographicHash>
+ #include <QtCore/QDir>
+-#include <QtCore/QDirIterator>
+ #include <QtCore/QFile>
+ #include <QtCore/QFileInfo>
+-#include <QtCore/QJsonDocument>
+-#include <QtCore/QJsonObject>
++#include <QtCore/QLockFile>
+ #include <QtCore/QPointer>
+-#include <QtCore/QThread>
++#include <QtCore/QSaveFile>
++#include <QtCore/QTemporaryFile>
+ #include <QtNetwork/QNetworkAccessManager>
+ #include <QtNetwork/QNetworkReply>
+ #include <QtNetwork/QNetworkRequest>
+@@ -30,16 +28,18 @@
+ #if defined Q_OS_MAC
+ #define __ASSERT_MACROS_DEFINE_VERSIONS_WITHOUT_UNDERSCORES 0
+ #include <CoreServices/CoreServices.h>
++#include <Security/Security.h>
+ #include <cerrno>
+ #include <cstdio>
+ #include <cstring>
+ #include <sys/stat.h>
+-#include <sys/xattr.h>
+ #include <unistd.h>
+-#elif !defined Q_OS_WIN
++#elif defined Q_OS_LINUX
+ #include <ksandbox.h>
+ #endif
+ 
++#include <future>
++
+ namespace Tele {
+ namespace {
+ 
+@@ -53,50 +53,23 @@ constexpr crl::time kRetryDelays[] = {
+ };
+ constexpr auto kTransferTimeout = 60 * 1000;
+ constexpr auto kMaxFeedSize = qint64(64 * 1024);
+-constexpr auto kMaxZipSize = qint64(512 * 1024 * 1024);
+ constexpr auto kMaxExeSize = 1024 * 1024 * 1024;
+-constexpr auto kPublicKeyHex = "b824f455f8a50732a1f062b7e29029a7"
+-	"7691cab1e88bc23f84187bba26d82ea7";
+-constexpr auto kFeedUrlPrefix = "https://github.com/nitreojs/tele/releases/"
+-	"latest/download/tele-update-";
+-
+-#if defined Q_OS_MAC
+-constexpr auto kPlatform = "macos";
+-constexpr auto kBundleInZip = "tele.app/";
+-constexpr auto kExeInBundle = "Contents/MacOS/tele";
+-#elif defined Q_OS_WIN && defined Q_PROCESSOR_X86_64
+-constexpr auto kPlatform = "win64";
+-#elif defined Q_OS_LINUX && defined Q_PROCESSOR_X86_64
+-constexpr auto kPlatform = "linux64";
++#ifdef Q_OS_MAC
++constexpr auto kPlatform = QuantumUpdatePlatform::MacOS;
++constexpr auto kBundleInZip = "QT.app/";
++constexpr auto kExeInBundle = "Contents/MacOS/QT";
++constexpr auto kHelperInBundle = "Contents/Helpers/TelegramWidgetHelper";
+ #else
+-constexpr auto kPlatform = "";
+-#endif
+-
+-#if defined Q_OS_WIN
+-constexpr auto kExeInZip = "tele.exe";
+-constexpr auto kHelperInZip = "modules/x64/TelegramWidgetHelper.exe";
+-constexpr auto kRenameAttempts = 10;
+-constexpr auto kRenameRetryDelay = 100;
+-#elif !defined Q_OS_MAC
+-constexpr auto kExeInZip = "tele";
+-constexpr auto kHelperInZip = "TelegramHelpers/TelegramWidgetHelper";
++constexpr auto kPlatform = QuantumUpdatePlatform::Linux64;
++constexpr auto kExeInZip = "QT/QT";
++constexpr auto kHelperInZip = "QT/TelegramHelpers/TelegramWidgetHelper";
++constexpr auto kHelperPath = "TelegramHelpers/TelegramWidgetHelper";
+ #endif
+ 
+-struct Release {
+-	QString tag;
+-	QString url;
+-	QByteArray zipSha256;
+-	QByteArray exeSha256;
+-	QByteArray helperSha256;
++struct Release : QuantumUpdateFeed {
+ 	bool helperOnly = false;
+ };
+ 
+-[[nodiscard]] quint64 RunningVersion() {
+-	return Core::Updates::MakeUpdateVersion(
+-		quint32(AppVersion),
+-		quint32(BuildNumber()));
+-}
+-
+ [[nodiscard]] QByteArray Sha256Hex(const QByteArray &data) {
+ 	return QCryptographicHash::hash(
+ 		data,
+@@ -119,26 +92,17 @@ struct Release {
+ 	return cExeDir() + cExeName();
+ }
+ 
+-[[nodiscard]] QString MainExePath() {
+-#ifdef Q_OS_MAC
+-	return InstallPath() + '/' + QString::fromLatin1(kExeInBundle);
+-#else
+-	return InstallPath();
+-#endif
+-}
+-
+ [[nodiscard]] QString HelperPath() {
+ #ifdef Q_OS_MAC
+-	return QString();
++	return InstallPath() + '/' + QString::fromLatin1(kHelperInBundle);
+ #else
+-	return cExeDir() + QString::fromLatin1(kHelperInZip);
++	return cExeDir() + QString::fromLatin1(kHelperPath);
+ #endif
+ }
+ 
+ [[nodiscard]] QString FeedUrl() {
+-	return QString::fromLatin1(kFeedUrlPrefix)
+-		+ QString::fromLatin1(kPlatform)
+-		+ u".json"_q;
++	return u"https://github.com/xdxaxa369/tele/releases/latest/download/qt-update-%1.json"_q
++		.arg(QuantumUpdatePlatformName(kPlatform));
+ }
+ 
+ [[nodiscard]] QString PartName(const Release &release) {
+@@ -146,7 +110,7 @@ struct Release {
+ }
+ 
+ void RemoveParts(const QString &keep) {
+-	const auto mask = u"*-"_q + QString::fromLatin1(kPlatform) + u".zip.part"_q;
++	const auto mask = u"qt-v*-"_q + QuantumUpdatePlatformName(kPlatform) + u".zip.part"_q;
+ 	const auto dir = QDir(cExeDir());
+ 	for (const auto &name : dir.entryList({ mask }, QDir::Files)) {
+ 		if (name != keep) {
+@@ -170,42 +134,33 @@ void RemoveParts(const QString &keep) {
+ }
+ 
+ [[nodiscard]] std::optional<QString> DisabledReason() {
+-	if (BuildNumber() <= 0) {
++	if (UpdatesOffForLaunch()) {
++		return u"Updates are off for this launch."_q;
++	} else if (!QuantumReleaseCounter()) {
+ 		return QString();
+-	} else if (!*kPlatform) {
+-		return u"There are no tele builds for this platform."_q;
+ 	}
+-#if !defined Q_OS_WIN && !defined Q_OS_MAC
++#if defined Q_OS_MAC && !defined OS_MAC_STORE
++	if (cExeName() == u"QT.app"_q) return std::nullopt;
++#elif defined Q_OS_LINUX && defined Q_PROCESSOR_X86_64
+ 	if (KSandbox::isInside()) {
+ 		return u"Sandboxed installs don't update themselves."_q;
++	} else if (cExeName() == u"QT"_q) {
++		return std::nullopt;
+ 	}
+ #endif
+-	return std::nullopt;
++	return QString();
+ }
+ 
+ [[nodiscard]] bool CanWriteNextToInstall() {
+-	const auto probe = InstallPath() + u".probe"_q;
+-	auto file = QFile(probe);
+-	if (!file.open(QIODevice::WriteOnly)) {
+-		return false;
+-	}
+-	file.close();
+-	return QFile::remove(probe);
++	auto file = QTemporaryFile(QDir(cExeDir()).filePath(u"qt-update-XXXXXX"_q));
++	return file.open();
+ }
+ 
+-#ifdef Q_OS_WIN
+-[[nodiscard]] bool RenameWithRetries(const QString &from, const QString &to) {
+-	for (auto attempt = 0; attempt != kRenameAttempts; ++attempt) {
+-		if (QFile::rename(from, to)) {
+-			return true;
+-		}
+-		QThread::msleep(kRenameRetryDelay);
+-	}
+-	return false;
++#ifdef Q_OS_MAC
++[[nodiscard]] QString StagedBundlePath() {
++	return QDir(cExeDir()).filePath(u".qt-update-staged.app"_q);
+ }
+-#endif
+ 
+-#ifdef Q_OS_MAC
+ [[nodiscard]] QString ErrnoText() {
+ 	return QString::fromLocal8Bit(std::strerror(errno));
+ }
+@@ -223,25 +178,29 @@ void RegisterBundle(const QString &path) {
+ 	}
+ }
+ 
+-void RemoveQuarantine(const QString &root) {
+-	const auto strip = [](const QString &path) {
+-		removexattr(
+-			QFile::encodeName(path).constData(),
+-			"com.apple.quarantine",
+-			XATTR_NOFOLLOW);
+-	};
+-	strip(root);
+-	auto i = QDirIterator(
+-		root,
+-		QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot,
+-		QDirIterator::Subdirectories);
+-	while (i.hasNext()) {
+-		strip(i.next());
+-	}
++[[nodiscard]] bool ValidBundle(const QString &path) {
++	const auto url = QUrl::fromLocalFile(path).toCFURL();
++	if (!url) return false;
++	auto code = SecStaticCodeRef();
++	const auto opened = SecStaticCodeCreateWithPath(url, kSecCSDefaultFlags, &code);
++	CFRelease(url);
++	if (opened != errSecSuccess) return false;
++	auto requirement = SecRequirementRef();
++	const auto created = SecRequirementCreateWithString(
++		CFSTR("identifier \"io.github.xdxaxa369.QuantumTele\""),
++		kSecCSDefaultFlags,
++		&requirement);
++	const auto valid = (created == errSecSuccess) && SecStaticCodeCheckValidity(
++		code,
++		kSecCSCheckAllArchitectures | kSecCSCheckNestedCode | kSecCSStrictValidate,
++		requirement) == errSecSuccess;
++	if (requirement) CFRelease(requirement);
++	CFRelease(code);
++	return valid;
+ }
+ 
+ [[nodiscard]] bool SafeRelativePath(const QString &path) {
+-	if (path.contains('\\')) {
++	if (path.contains('\\') || path.contains(QChar::Null)) {
+ 		return false;
+ 	}
+ 	for (const auto &part : path.split('/')) {
+@@ -253,8 +212,10 @@ void RemoveQuarantine(const QString &root) {
+ }
+ 
+ [[nodiscard]] QString Unpack(const Release &release, const QByteArray &zip) {
+-	const auto target = InstallPath() + u".new"_q;
+-	base::Platform::DeleteDirectory(target);
++	const auto target = StagedBundlePath();
++	if (QFileInfo::exists(target) && !base::Platform::DeleteDirectory(target)) {
++		return u"can't clear %1"_q.arg(target);
++	}
+ 	const auto fail = [&](const QString &error) {
+ 		base::Platform::DeleteDirectory(target);
+ 		return error;
+@@ -269,7 +230,9 @@ void RemoveQuarantine(const QString &root) {
+ 	}
+ 	const auto prefix = QString::fromLatin1(kBundleInZip);
+ 	const auto exeInBundle = QString::fromLatin1(kExeInBundle);
++	const auto helperInBundle = QString::fromLatin1(kHelperInBundle);
+ 	auto sawExe = false;
++	auto sawHelper = false;
+ 	for (auto i = uLong(0); i != global.number_entry; ++i) {
+ 		const auto moved = (i == 0)
+ 			? archive.goToFirstFile()
+@@ -309,13 +272,20 @@ void RemoveQuarantine(const QString &root) {
+ 		const auto path = relative.isEmpty()
+ 			? target
+ 			: (target + '/' + relative);
++		for (auto parent = QFileInfo(path).absolutePath();
++				parent.startsWith(target + '/');
++				parent = QFileInfo(parent).absolutePath()) {
++			if (QFileInfo(parent).isSymLink()) {
++				return fail(u"unsafe path %1 in the archive"_q.arg(entry));
++			}
++		}
+ 		const auto encoded = QFile::encodeName(path);
+ 		const auto permissions = mode & 0777;
+ 		if (directory) {
+-			if (!QDir().mkpath(path)) {
++			if (QFileInfo(path).isSymLink() || !QDir().mkpath(path)
++				|| ::chmod(encoded.constData(), permissions ? permissions : 0755)) {
+ 				return fail(u"can't create %1"_q.arg(path));
+ 			}
+-			::chmod(encoded.constData(), permissions ? permissions : 0755);
+ 			continue;
+ 		}
+ 		QDir().mkpath(QFileInfo(path).path());
+@@ -326,6 +296,7 @@ void RemoveQuarantine(const QString &root) {
+ 			if (archive.error() != UNZ_OK
+ 				|| link.isEmpty()
+ 				|| link.startsWith('/')
++				|| link.contains('\0')
+ 				|| link.split('/').contains(QByteArray(".."))
+ 				|| !resolved.startsWith(target + '/')) {
+ 				return fail(u"unsafe link %1 in the archive"_q.arg(entry));
+@@ -336,28 +307,34 @@ void RemoveQuarantine(const QString &root) {
+ 		}
+ 		const auto content = archive.readCurrentFileContent(kMaxExeSize);
+ 		if (archive.error() != UNZ_OK
+-			|| (content.isEmpty() && info.uncompressed_size > 0)) {
++			|| quint64(content.size()) != info.uncompressed_size) {
+ 			return fail(u"can't unpack %1 from the archive"_q.arg(entry));
+ 		} else if (relative == exeInBundle) {
+ 			if (Sha256Hex(content) != release.exeSha256) {
+ 				return fail(u"unpacked app doesn't match the feed"_q);
+ 			}
+ 			sawExe = true;
++		} else if (relative == helperInBundle) {
++			if (Sha256Hex(content) != release.helperSha256) {
++				return fail(u"unpacked widget helper doesn't match the feed"_q);
++			}
++			sawHelper = true;
+ 		}
+ 		auto file = QFile(path);
+-		if (!file.open(QIODevice::WriteOnly)
++		if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)
+ 			|| file.write(content) != content.size()
+ 			|| !file.flush()) {
+ 			return fail(u"can't write %1"_q.arg(path));
+ 		}
+ 		base::Platform::FlushFileData(file);
+ 		file.close();
+-		::chmod(encoded.constData(), permissions ? permissions : 0644);
++		if (::chmod(encoded.constData(), permissions ? permissions : 0644)) {
++			return fail(u"can't set permissions on %1"_q.arg(path));
++		}
+ 	}
+-	if (!sawExe) {
+-		return fail(u"the archive has no %1"_q.arg(prefix + exeInBundle));
++	if (!sawExe || !sawHelper) {
++		return fail(u"the archive has no %1"_q.arg(prefix + (sawExe ? helperInBundle : exeInBundle)));
+ 	}
+-	RemoveQuarantine(target);
+ 	return QString();
+ }
+ #else
+@@ -366,29 +343,23 @@ void RemoveQuarantine(const QString &root) {
+ 		const QByteArray &data,
+ 		QFileDevice::Permissions permissions) {
+ 	const auto newPath = path + u".new"_q;
+-	QFile::remove(newPath);
+-	QDir().mkpath(QFileInfo(path).absolutePath());
+-	auto file = QFile(newPath);
+-	if (!file.open(QIODevice::WriteOnly)
++	auto file = QSaveFile(newPath);
++	if (!QDir().mkpath(QFileInfo(path).absolutePath())
++		|| !file.open(QIODevice::WriteOnly)
+ 		|| file.write(data) != data.size()
+-		|| !file.flush()) {
+-		file.close();
+-		QFile::remove(newPath);
++		|| !file.setPermissions(permissions)
++		|| !file.commit()) {
+ 		return u"can't write %1"_q.arg(newPath);
+ 	}
+-#ifndef Q_OS_WIN
+-	file.setPermissions(permissions);
+-	base::Platform::FlushFileData(file);
+-#endif
+ 	return QString();
+ }
+ 
+ [[nodiscard]] QString Unpack(const Release &release, const QByteArray &zip) {
+ 	auto archive = zlib::FileToRead(zip);
+-	if (!release.helperSha256.isEmpty()) {
++	{
+ 		const auto helper = archive.readFileContent(
+ 			kHelperInZip,
+-			0,
++			1,
+ 			kMaxExeSize);
+ 		if (helper.isEmpty() || archive.error() != UNZ_OK) {
+ 			return u"can't unpack %1 from the archive"_q.arg(kHelperInZip);
+@@ -409,7 +380,7 @@ void RemoveQuarantine(const QString &root) {
+ 			return error;
+ 		}
+ 	}
+-	const auto exe = archive.readFileContent(kExeInZip, 0, kMaxExeSize);
++	const auto exe = archive.readFileContent(kExeInZip, 1, kMaxExeSize);
+ 	if (exe.isEmpty() || archive.error() != UNZ_OK) {
+ 		return u"can't unpack %1 from the archive"_q.arg(kExeInZip);
+ 	} else if (Sha256Hex(exe) != release.exeSha256) {
+@@ -424,40 +395,56 @@ void RemoveQuarantine(const QString &root) {
+ 			| QFileDevice::ExeOwner);
+ }
+ 
+-// Puts a staged <path>.new in place, keeping the replaced file as <path>.old.
+ [[nodiscard]] bool SwapStaged(const QString &path) {
+-	const auto newPath = path + u".new"_q;
+ 	const auto oldPath = path + u".old"_q;
+-	QFile::remove(oldPath);
+-#ifdef Q_OS_WIN
+-	const auto rename = RenameWithRetries;
+-#else
+-	const auto rename = [](const QString &from, const QString &to) {
+-		return QFile::rename(from, to);
+-	};
+-#endif
+-	const auto existed = QFile::exists(path);
+-	if (existed && !rename(path, oldPath)) {
+-		QFile::remove(newPath);
+-		return false;
+-	} else if (!rename(newPath, path)) {
+-		if (existed) {
+-			rename(oldPath, path);
+-		}
+-		QFile::remove(newPath);
+-		return false;
+-	}
+-	return true;
++	if (QFile::exists(oldPath) && !QFile::remove(oldPath)) return false;
++	if (QFile::exists(path) && !QFile::copy(path, oldPath)) return false;
++	return base::Platform::RenameWithOverwrite(path + u".new"_q, path);
+ }
+ 
+-void RestoreSwapped(const QString &path) {
+-	const auto oldPath = path + u".old"_q;
+-	if (QFile::exists(oldPath)) {
+-		QFile::remove(path);
+-		QFile::rename(oldPath, path);
++#endif
++
++[[nodiscard]] QString Install(const Release &release) {
++	const auto path = InstallPath();
++#ifdef Q_OS_MAC
++	const auto staged = StagedBundlePath();
++	const auto exe = staged + '/' + QString::fromLatin1(kExeInBundle);
++	const auto helper = staged + '/' + QString::fromLatin1(kHelperInBundle);
++	if (!QFileInfo(exe).isExecutable() || !QFileInfo(helper).isExecutable() || !ValidBundle(staged)
++		|| FileSha256Hex(exe) != release.exeSha256
++		|| FileSha256Hex(helper) != release.helperSha256) {
++		return u"staged update doesn't match the feed"_q;
++	}
++	if (renamex_np(QFile::encodeName(staged).constData(), QFile::encodeName(path).constData(), RENAME_SWAP)) {
++		return u"can't put the new app in place: %1"_q.arg(ErrnoText());
++	}
++	RegisterBundle(path);
++	base::Platform::DeleteDirectory(staged);
++#else
++	const auto newPath = path + u".new"_q;
++	const auto helper = HelperPath();
++	if (FileSha256Hex(helper + u".new"_q) != release.helperSha256
++		|| (!release.helperOnly && FileSha256Hex(newPath) != release.exeSha256)) {
++		return u"staged update doesn't match the feed"_q;
++	}
++	const auto hadHelper = QFile::exists(helper);
++	if (!SwapStaged(helper)) {
++		return u"can't put the new widget helper in place"_q;
++	} else if (release.helperOnly) {
++		return {};
++	} else if (!base::Platform::RenameWithOverwrite(newPath, path)) {
++		if (hadHelper) {
++			if (!base::Platform::RenameWithOverwrite(helper + u".old"_q, helper)) {
++				return u"could not restore the previous widget helper"_q;
++			}
++		} else {
++			QFile::remove(helper);
++		}
++		return u"can't put the new binary in place"_q;
+ 	}
+-}
+ #endif
++	return {};
++}
+ 
+ class Updater final : public QObject, public base::has_weak_ptr {
+ public:
+@@ -476,12 +463,13 @@ private:
+ 	void verifyFeed(const QByteArray &envelope);
+ 	void download(const Release &release);
+ 	void unpack(const Release &release, const QString &path);
+-	void install(const Release &release);
+ 	void checkHelper(Release release);
+ 	void fail(const QString &error, bool network = false);
+ 	void finish(UpdateStatus status, crl::time delay = kCheckInterval);
+ 
+ 	QNetworkAccessManager _manager;
++	QLockFile _installLock;
++	std::future<void> _unpackJob;
+ 	base::Timer _timer;
+ 	bool _busy = false;
+ 	int _networkFailures = 0;
+@@ -494,6 +482,7 @@ QPointer<Updater> Instance;
+ 
+ Updater::Updater()
+ : QObject(QCoreApplication::instance())
++, _installLock(QDir(cExeDir()).filePath(u"qt-update.lock"_q))
+ , _timer([=] { check(); }) {
+ 	if (const auto reason = DisabledReason()) {
+ 		_status = UpdateStatus{
+@@ -503,23 +492,16 @@ Updater::Updater()
+ 		return;
+ 	}
+ 	_status = UpdateStatus{ .state = UpdateState::Idle };
++	_installLock.setStaleLockTime(0);
++	if (_installLock.tryLock()) {
+ #ifdef Q_OS_MAC
+-	crl::async([path = InstallPath()] {
+-		base::Platform::DeleteDirectory(path + u".old"_q);
+-		base::Platform::DeleteDirectory(path + u".new"_q);
+-	});
++		base::Platform::DeleteDirectory(StagedBundlePath());
+ #else
+-	QFile::remove(InstallPath() + u".old"_q);
+-	QFile::remove(InstallPath() + u".new"_q);
+-	QFile::remove(HelperPath() + u".old"_q);
+-	QFile::remove(HelperPath() + u".new"_q);
++		QFile::remove(InstallPath() + u".new"_q);
++		QFile::remove(HelperPath() + u".old"_q);
++		QFile::remove(HelperPath() + u".new"_q);
+ #endif
+-	if (UpdatesOffForLaunch()) {
+-		_status = UpdateStatus{
+-			.state = UpdateState::Disabled,
+-			.error = u"Updates are off for this launch."_q,
+-		};
+-		return;
++		_installLock.unlock();
+ 	}
+ 	AutoUpdateValue() | rpl::on_next([=](bool enabled) {
+ 		if (!enabled) {
+@@ -561,13 +543,28 @@ void Updater::check() {
+ }
+ 
+ void Updater::get(const QString &url, qint64 limit, Done done) {
++	if (UpdatesOffForLaunch()) {
++		finish({ .state = UpdateState::Disabled, .error = u"Updates are off for this launch."_q });
++		return;
++	}
+ 	auto request = QNetworkRequest(QUrl(url));
+ 	request.setAttribute(
+ 		QNetworkRequest::RedirectPolicyAttribute,
+ 		QNetworkRequest::NoLessSafeRedirectPolicy);
+ 	request.setTransferTimeout(std::chrono::milliseconds(kTransferTimeout));
+ 	const auto reply = _manager.get(request);
++	reply->setReadBufferSize(limit + 1);
+ 	const auto tooLarge = std::make_shared<bool>(false);
++	const auto body = std::make_shared<QByteArray>();
++	const auto read = [=] {
++		if (*tooLarge) return;
++		body->append(reply->read(limit + 1 - body->size()));
++		if (body->size() > limit) {
++			*tooLarge = true;
++			reply->abort();
++		}
++	};
++	connect(reply, &QNetworkReply::readyRead, this, read);
+ 	connect(reply, &QNetworkReply::downloadProgress, this, [=](
+ 			qint64 ready,
+ 			qint64 total) {
+@@ -580,106 +577,59 @@ void Updater::get(const QString &url, qint64 limit, Done done) {
+ 		reply->deleteLater();
+ 		const auto code = reply->attribute(
+ 			QNetworkRequest::HttpStatusCodeAttribute).toInt();
++		if (!*tooLarge && reply->error() == QNetworkReply::NoError) read();
+ 		if (*tooLarge) {
+ 			fail(u"response is too large"_q);
++		} else if (code == 404) {
++			finish({ .state = UpdateState::Latest });
+ 		} else if (reply->error() != QNetworkReply::NoError) {
+ 			fail(u"network error: %1"_q.arg(reply->errorString()), true);
+ 		} else if (code != 200) {
+ 			fail(u"unexpected http status %1"_q.arg(code), true);
+ 		} else {
+-			done(reply->readAll());
++			done(std::move(*body));
+ 		}
+ 	});
+ }
+ 
+ void Updater::verifyFeed(const QByteArray &envelope) {
+-	const auto outer = QJsonDocument::fromJson(envelope).object();
+-	const auto feed = QByteArray::fromBase64(
+-		outer.value(u"feed"_q).toString().toLatin1());
+-	const auto signature = QByteArray::fromBase64(
+-		outer.value(u"signature"_q).toString().toLatin1());
+ 	auto error = QString();
+-	const auto key = Core::Updates::ManifestKey{
+-		.ed25519 = true,
+-		.x = QByteArray::fromHex(kPublicKeyHex),
+-	};
+-	if (!Core::Updates::VerifySignature(key, feed, signature, &error)) {
+-		fail(u"bad feed signature: %1"_q.arg(error));
+-		return;
+-	}
+-	const auto object = QJsonDocument::fromJson(feed).object();
+-	const auto base = object.value(u"base"_q).toVariant().toULongLong();
+-	const auto counter = object.value(u"counter"_q).toVariant().toULongLong();
+-	const auto release = Release{
+-		.tag = object.value(u"tag"_q).toString(),
+-		.url = object.value(u"url"_q).toString(),
+-		.zipSha256 = object.value(u"zip_sha256"_q).toString().toLatin1(),
+-		.exeSha256 = object.value(u"exe_sha256"_q).toString().toLatin1(),
+-#ifndef Q_OS_MAC
+-		.helperSha256 = object.value(
+-			u"helper_sha256"_q).toString().toLatin1(),
+-#endif
+-	};
+-	if (!base
+-		|| !counter
+-		|| base > 0xFFFFFFFFULL
+-		|| counter > 0xFFFFFFFFULL
+-		|| release.tag.isEmpty()
+-		|| !IsRepoUrl(release.url, u"releases/download/")
+-		|| !release.url.endsWith(
+-			u"-"_q + QString::fromLatin1(kPlatform) + u".zip"_q)
+-		|| release.zipSha256.size() != 64
+-		|| release.exeSha256.size() != 64
+-		|| (!release.helperSha256.isEmpty()
+-			&& release.helperSha256.size() != 64)) {
+-		fail(u"malformed feed"_q);
++	const auto feed = VerifyQuantumUpdateFeed(
++		envelope,
++		QByteArray::fromHex(QT_UPDATE_PUBLIC_KEY_HEX),
++		&error,
++		kPlatform);
++	if (!feed) {
++		fail(error);
+ 		return;
+ 	}
+-	const auto version = Core::Updates::MakeUpdateVersion(
+-		quint32(base),
+-		quint32(counter));
+-	if (version == RunningVersion() && !release.helperSha256.isEmpty()) {
++	const auto release = Release{ *feed };
++	const auto action = QuantumUpdateFor(release, AppVersion, QuantumReleaseCounter());
++	if (action == QuantumUpdateAction::CheckHelper) {
+ 		checkHelper(release);
+-		return;
+-	} else if (version <= RunningVersion()) {
+-		RemoveParts(QString());
++	} else if (action == QuantumUpdateAction::Latest) {
+ 		finish({ .state = UpdateState::Latest });
+-		return;
+ 	} else if (!CanWriteNextToInstall()) {
+-		fail(Lower(u"can't write to the tele folder, "
+-			"download %1 from GitHub by hand"_q).arg(release.tag));
+-		return;
++		fail(Lower(u"Download %1 from GitHub because the QT folder is read-only."_q).arg(release.tag));
++	} else {
++		_status = UpdateStatus{ .state = UpdateState::Downloading, .tag = release.tag };
++		download(release);
+ 	}
+-	_status = UpdateStatus{
+-		.state = UpdateState::Downloading,
+-		.tag = release.tag,
+-	};
+-	crl::async([=, weak = base::make_weak(this), path = MainExePath()] {
+-		const auto installed = (FileSha256Hex(path) == release.exeSha256);
+-		crl::on_main(weak, [=] {
+-			if (installed) {
+-				finish({ .state = UpdateState::Ready, .tag = release.tag });
+-			} else {
+-				download(release);
+-			}
+-		});
+-	});
+ }
+ 
+-// Updaters older than tele 29 install only the exe, so a release build can
+-// run without the widget helper its exe was built with: fetch it once.
+ void Updater::checkHelper(Release release) {
++#ifndef Q_OS_MAC
+ 	release.helperOnly = true;
++#endif
+ 	crl::async([=, weak = base::make_weak(this), path = HelperPath()] {
+ 		const auto matches = (FileSha256Hex(path) == release.helperSha256);
+ 		crl::on_main(weak, [=] {
+ 			if (matches) {
+-				RemoveParts(QString());
+ 				finish({ .state = UpdateState::Latest });
+ 			} else if (!CanWriteNextToInstall()) {
+-				fail(u"can't write the widget helper next to tele"_q);
++				fail(Lower(u"Can't write the widget helper to the QT folder."_q));
+ 			} else {
+-				LOG(("Tele Updater: widget helper missing or outdated, "
++				LOG(("QT Updater: widget helper missing or outdated, "
+ 					"getting it from %1.").arg(release.tag));
+ 				_status = UpdateStatus{
+ 					.state = UpdateState::Downloading,
+@@ -692,6 +642,13 @@ void Updater::checkHelper(Release release) {
+ }
+ 
+ void Updater::download(const Release &release) {
++	if (UpdatesOffForLaunch()) {
++		finish({ .state = UpdateState::Disabled, .error = u"Updates are off for this launch."_q });
++		return;
++	} else if (!_installLock.tryLock()) {
++		fail(Lower(u"Another QT instance is updating this installation."_q));
++		return;
++	}
+ 	const auto name = PartName(release);
+ 	const auto path = cExeDir() + name;
+ 	RemoveParts(name);
+@@ -704,12 +661,16 @@ void Updater::download(const Release &release) {
+ 	};
+ 	const auto state = std::make_shared<Transfer>();
+ 	state->file.setFileName(path);
+-	if (!state->file.open(QIODevice::ReadWrite)) {
++	if (QFileInfo(path).isSymLink() || !state->file.open(QIODevice::ReadWrite)) {
+ 		fail(u"can't write %1"_q.arg(path));
+ 		return;
+ 	}
+ 	state->offset = state->file.size();
+-	if (state->offset >= kMaxZipSize) {
++	if (state->offset == release.zipSize) {
++		state->file.close();
++		unpack(release, path);
++		return;
++	} else if (state->offset > release.zipSize) {
+ 		state->file.resize(0);
+ 		state->offset = 0;
+ 	}
+@@ -725,6 +686,7 @@ void Updater::download(const Release &release) {
+ 			"bytes=" + QByteArray::number(state->offset) + '-');
+ 	}
+ 	const auto reply = _manager.get(request);
++	reply->setReadBufferSize(1024 * 1024);
+ 	const auto stop = [=](const QString &error, bool network) {
+ 		if (state->error.isEmpty()) {
+ 			state->error = error;
+@@ -758,7 +720,7 @@ void Updater::download(const Release &release) {
+ 			state->started = true;
+ 		}
+ 		const auto data = reply->readAll();
+-		if (state->file.pos() + data.size() > kMaxZipSize) {
++		if (state->file.pos() + data.size() > release.zipSize) {
+ 			restart();
+ 			stop(u"response is too large"_q, false);
+ 		} else if (state->file.write(data) != data.size()) {
+@@ -768,13 +730,13 @@ void Updater::download(const Release &release) {
+ 	connect(reply, &QNetworkReply::readyRead, this, write);
+ 	connect(reply, &QNetworkReply::downloadProgress, this, [=](
+ 			qint64 ready,
+-			qint64 total) {
++			qint64) {
+ 		if (!state->started || !state->error.isEmpty()) {
+ 			return;
+ 		}
+ 		auto status = _status.current();
+ 		status.ready = state->offset + ready;
+-		status.total = (total > 0) ? (state->offset + total) : 0;
++		status.total = release.zipSize;
+ 		_status = std::move(status);
+ 	});
+ 	connect(reply, &QNetworkReply::finished, this, [=] {
+@@ -803,20 +765,22 @@ void Updater::download(const Release &release) {
+ }
+ 
+ void Updater::unpack(const Release &release, const QString &path) {
+-	crl::async([=, weak = base::make_weak(this)] {
++	_unpackJob = std::async(std::launch::async, [=, weak = base::make_weak(this)] {
+ 		auto zip = QByteArray();
+ 		auto file = QFile(path);
+-		if (file.open(QIODevice::ReadOnly)) {
+-			zip = file.readAll();
++		if (file.open(QIODevice::ReadOnly) && file.size() == release.zipSize) {
++			zip = file.read(release.zipSize);
+ 			file.close();
+ 		}
+ 		auto error = QString();
+-		if (Sha256Hex(zip) != release.zipSha256) {
++		if (zip.size() != release.zipSize || Sha256Hex(zip) != release.zipSha256) {
+ 			QFile::remove(path);
+ 			error = u"downloaded archive doesn't match the feed"_q;
+ 		} else {
+ 			error = Unpack(release, zip);
++			zip.clear();
+ 			if (error.isEmpty()) {
++				error = Install(release);
+ 				QFile::remove(path);
+ 			}
+ 		}
+@@ -824,89 +788,14 @@ void Updater::unpack(const Release &release, const QString &path) {
+ 			if (!error.isEmpty()) {
+ 				fail(error);
+ 			} else {
+-				install(release);
++				finish({ .state = release.helperOnly ? UpdateState::Latest : UpdateState::Ready, .tag = release.tag });
+ 			}
+ 		});
+ 	});
+ }
+ 
+-void Updater::install(const Release &release) {
+-	const auto path = InstallPath();
+-	const auto newPath = path + u".new"_q;
+-	const auto oldPath = path + u".old"_q;
+-#if defined Q_OS_MAC
+-	const auto contents = u"/Contents"_q;
+-	const auto asidePath = newPath + u"/Contents.old"_q;
+-	const auto staged = QFile::encodeName(newPath + contents);
+-	const auto current = QFile::encodeName(path + contents);
+-	const auto aside = QFile::encodeName(asidePath);
+-	base::Platform::DeleteDirectory(oldPath);
+-	if (renamex_np(staged.constData(), current.constData(), RENAME_SWAP)) {
+-		if (::rename(current.constData(), aside.constData())) {
+-			const auto error = ErrnoText();
+-			base::Platform::DeleteDirectory(newPath);
+-			fail(u"can't move the running app aside: %1"_q.arg(error));
+-			return;
+-		} else if (::rename(staged.constData(), current.constData())) {
+-			const auto error = ErrnoText();
+-			if (::rename(aside.constData(), current.constData())) {
+-				fail(u"%1 is missing, rename %2 back to it"_q.arg(
+-					path + contents,
+-					asidePath));
+-				return;
+-			}
+-			base::Platform::DeleteDirectory(newPath);
+-			fail(u"can't put the new app in place: %1"_q.arg(error));
+-			return;
+-		}
+-	}
+-	::rename(
+-		QFile::encodeName(newPath).constData(),
+-		QFile::encodeName(oldPath).constData());
+-	RegisterBundle(path);
+-#else
+-	if (!release.helperSha256.isEmpty()) {
+-		if (!SwapStaged(HelperPath())) {
+-			QFile::remove(newPath);
+-			fail(u"can't put the new widget helper in place"_q);
+-			return;
+-		} else if (release.helperOnly) {
+-			LOG(("Tele Updater: widget helper installed."));
+-			finish({ .state = UpdateState::Latest });
+-			return;
+-		}
+-	}
+-#endif
+-#if defined Q_OS_WIN
+-	QFile::remove(oldPath);
+-	if (!RenameWithRetries(path, oldPath)) {
+-		QFile::remove(newPath);
+-		RestoreSwapped(HelperPath());
+-		fail(u"can't move the running exe aside"_q);
+-		return;
+-	} else if (!RenameWithRetries(newPath, path)) {
+-		if (!RenameWithRetries(oldPath, path)) {
+-			fail(u"%1 is missing, rename %2 back to it"_q.arg(path, oldPath));
+-			return;
+-		}
+-		QFile::remove(newPath);
+-		RestoreSwapped(HelperPath());
+-		fail(u"can't put the new exe in place"_q);
+-		return;
+-	}
+-#elif !defined Q_OS_MAC
+-	if (!base::Platform::RenameWithOverwrite(newPath, path)) {
+-		QFile::remove(newPath);
+-		RestoreSwapped(HelperPath());
+-		fail(u"can't put the new binary in place"_q);
+-		return;
+-	}
+-#endif
+-	finish({ .state = UpdateState::Ready, .tag = release.tag });
+-}
+-
+ void Updater::fail(const QString &error, bool network) {
+-	LOG(("Tele Updater Error: %1").arg(error));
++	LOG(("QT Updater Error: %1").arg(error));
+ 	auto delay = kCheckInterval;
+ 	if (!network) {
+ 		_networkFailures = 0;
+@@ -920,6 +809,7 @@ void Updater::finish(UpdateStatus status, crl::time delay) {
+ 	if (status.state != UpdateState::Failed) {
+ 		_networkFailures = 0;
+ 	}
++	if (_installLock.isLocked()) _installLock.unlock();
+ 	_busy = false;
+ 	_status = std::move(status);
+ 	scheduleCheck(delay);
+diff --git a/Telegram/SourceFiles/tests/test_quantum_update_feed.h b/Telegram/SourceFiles/tests/test_quantum_update_feed.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..0028da433f84a01c59f6d2ed640fe3e49dce9b70
+--- /dev/null
++++ b/Telegram/SourceFiles/tests/test_quantum_update_feed.h
+@@ -0,0 +1,57 @@
++#pragma once
++
++#include "tele/tele_quantum_update_feed.h"
++
++#include <QtCore/QJsonDocument>
++#include <QtCore/QJsonObject>
++
++namespace Tele {
++
++template <typename Sign, typename Check>
++void TestQuantumUpdateFeeds(
++		const QByteArray &key,
++		const QByteArray &otherKey,
++		Sign sign,
++		Check check) {
++	for (const auto platform : { QuantumUpdatePlatform::Linux64, QuantumUpdatePlatform::MacOS }) {
++		const auto name = QuantumUpdatePlatformName(platform);
++		const auto tag = QStringLiteral("qt-v7.5.2.1");
++		const auto url = QStringLiteral("https://github.com/xdxaxa369/tele/releases/download/%1/%1-%2.zip")
++			.arg(tag, name);
++		const auto digest = QString(64, QLatin1Char('a'));
++		const auto feed = QJsonObject{
++			{ "base", 7005002 }, { "counter", 1 }, { "tag", tag }, { "platform", name },
++			{ "url", url }, { "zip_size", 321 }, { "zip_sha256", digest },
++			{ "exe_sha256", digest }, { "helper_sha256", digest },
++		};
++		const auto bytes = QJsonDocument(feed).toJson(QJsonDocument::Compact);
++		const auto envelope = QJsonDocument(QJsonObject{
++			{ "feed", QString::fromLatin1(bytes.toBase64()) },
++			{ "signature", QString::fromLatin1(sign(bytes).toBase64()) },
++		}).toJson(QJsonDocument::Compact);
++		const auto release = VerifyQuantumUpdateFeed(envelope, key, nullptr, platform);
++		check(release && release->zipSize == 321, "signed QT platform release accepted");
++		const auto other = (platform == QuantumUpdatePlatform::Linux64)
++			? QuantumUpdatePlatform::MacOS : QuantumUpdatePlatform::Linux64;
++		check(!VerifyQuantumUpdateFeed(envelope, key, nullptr, other), "wrong QT platform rejected");
++		check(!VerifyQuantumUpdateFeed(envelope, otherKey, nullptr, platform), "wrong QT public key rejected");
++		const auto rejected = [&](const char *field, QJsonValue value) {
++			auto changed = feed;
++			changed.insert(QLatin1String(field), value);
++			return !ParseQuantumUpdateFeed(QJsonDocument(changed).toJson(), platform);
++		};
++		check(rejected("tag", "qt-v7.5.2.2"), "mismatched QT release tag rejected");
++		check(rejected("url", url + "?other"), "noncanonical QT download URL rejected");
++		check(rejected("url", QString(url).replace("xdxaxa369", "nitreojs")), "foreign QT repository rejected");
++		check(rejected("url", QString(url).replace(name + ".zip", "win64.zip")), "Windows archive rejected on Unix");
++		check(rejected("zip_size", QJsonValue::Undefined), "missing QT archive size rejected");
++		check(rejected("zip_size", 321.5), "fractional QT archive size rejected");
++		check(rejected("zip_size", 536870913), "oversized QT archive rejected");
++		for (const auto *field : { "zip_sha256", "exe_sha256", "helper_sha256" }) {
++			check(rejected(field, digest.toUpper()), "malformed QT digest rejected");
++			check(rejected(field, QJsonValue::Undefined), "missing QT digest rejected");
++		}
++	}
++}
++
++}
+diff --git a/Telegram/SourceFiles/tests/test_update_verify.cpp b/Telegram/SourceFiles/tests/test_update_verify.cpp
+index c6a09aed0fb66a3928fe9ecbed4943dae17b7876..22fa5b9ed331f1e99e383eea6a4b54bb447c20bb 100644
+--- a/Telegram/SourceFiles/tests/test_update_verify.cpp
++++ b/Telegram/SourceFiles/tests/test_update_verify.cpp
+@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ 
+ #include "core/update_keys.h"
+ #include "core/update_verify.h"
++#include "tests/test_quantum_update_feed.h"
+ 
+ #include <QtCore/QJsonArray>
+ #include <QtCore/QJsonDocument>
+@@ -366,6 +367,9 @@ int main(int argc, char *argv[]) {
+ 	Check(!root.x.isEmpty() && !rc.x.isEmpty() && !rc.y.isEmpty(),
+ 		"test key generation");
+ 
++	Tele::TestQuantumUpdateFeeds(root.x, rl.x, [&](const QByteArray &bytes) {
++		return SignWith(root, bytes);
++	}, Check);
+ 	const auto rootPem = PublicPem(root.pair.get());
+ 	Check(!rootPem.isEmpty(), "root public pem");
+ 
+diff --git a/Telegram/cmake/test_update_verify.cmake b/Telegram/cmake/test_update_verify.cmake
+index 001e69a9a5e6373582a24d3cf81662da03042b87..067290b8cb0694ecbc17e177ddbcae239ce02f5c 100644
+--- a/Telegram/cmake/test_update_verify.cmake
++++ b/Telegram/cmake/test_update_verify.cmake
+@@ -20,6 +20,8 @@ PRIVATE
+     core/update_keys.h
+     core/update_verify.cpp
+     core/update_verify.h
++    tele/tele_quantum_update_feed.cpp
++    tests/test_quantum_update_feed.h
+     tests/test_update_verify.cpp
+ )
+ 
