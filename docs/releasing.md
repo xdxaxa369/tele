@@ -12,6 +12,12 @@ To retry a release created with the current workflow, select its tag in **Action
 
 The Windows signing key is protected by the publisher's Windows account. Run `python ci/qt_update_sign.py backup --output E:/qt-update-backup.pem` on that PC to save a password-encrypted backup to your chosen offline drive. Enter the password at the local prompt. On a replacement PC, `python ci/qt_update_sign.py restore --backup E:/qt-update-backup.pem` restores the same key. `python ci/qt_update_sign.py public` prints the public key for comparison with the repository.
 
+## QT Linux and macOS test builds
+
+Run **QT Linux x64 test build** or **QT macOS desktop test build** from the fork’s `qt` branch. The run records the commit used for the 7.5.2.1 tests. After it passes, download the archive from **Artifacts** on the run page. Extract the Linux ZIP and open `QT/QT`. On macOS, open the universal DMG, drag **QT** to Applications, then launch it there. The DMG uses an ad-hoc signature for testing.
+
+Both apps check the fork’s latest stable release for their own signed feed, `qt-update-linux64.json` or `qt-update-macos.json`. Test artifacts stay in Actions. For a future stable release, sign the platform ZIP with `ci/qt_update_sign.py sign --platform linux64` or `--platform macos` using the same release key as Windows. Publish the matching ZIP and feed together.
+
 ## versions
 
 - a release is tagged `<UPSTREAM>-tele.<N>`, for example `v7.2.9-tele.10`, and titled `tele N · <upstream tag>`.
