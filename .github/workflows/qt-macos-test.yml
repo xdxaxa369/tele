@@ -8,13 +8,14 @@ on:
         required: true
         default: qt-v7.5.2.1
       runner:
-        description: Apple Silicon runner image for compilation and tests
+        description: macOS build host (Intel cross-compiles the ARM tests)
         type: choice
         required: true
         default: macos-15
         options:
           - macos-15
           - macos-26
+          - macos-15-intel
 
 permissions:
   contents: read
@@ -27,12 +28,12 @@ env:
   TAG: ${{ inputs.tag }}
   TELE_BUILD: 0
   DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-  MACOS_LIBS_CHANNEL: ${{ inputs.runner == 'macos-26' && 'qt-macos-26-latest' || 'qt-macos-15-latest' }}
+  MACOS_LIBS_CHANNEL: ${{ inputs.runner == 'macos-15-intel' && 'qt-macos-15-intel-latest' || inputs.runner == 'macos-26' && 'qt-macos-26-latest' || 'qt-macos-15-latest' }}
 
 jobs:
   libraries:
     if: github.repository == 'xdxaxa369/tele' && github.ref == 'refs/heads/qt'
-    runs-on: ${{ inputs.runner == 'macos-26' && 'macos-26' || 'macos-15' }}
+    runs-on: ${{ inputs.runner == 'macos-15-intel' && 'macos-15-intel' || inputs.runner == 'macos-26' && 'macos-26' || 'macos-15' }}
     timeout-minutes: 360
     permissions:
       contents: read
@@ -71,7 +72,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          key=qt-macos-$( { xcodebuild -version; sw_vers -productVersion; uname -m; sysctl -n hw.ncpu; shasum -a 256 tdesktop/Telegram/build/prepare/prepare.py tele/ci/macos-setup.sh; } | shasum -a 256 | cut -c1-20)
+          key=qt-macos-$( { xcodebuild -version; sw_vers -productVersion; uname -m; sysctl -n hw.ncpu; shasum -a 256 tdesktop/Telegram/build/prepare/prepare.py tele/ci/macos-setup.sh tele/ci/qt_macos_check_libs.sh; } | shasum -a 256 | cut -c1-20)
           echo "key=$key" >> "$GITHUB_OUTPUT"
           bash tele/ci/macos-libs.sh pull "$key" "$MACOS_LIBS_CHANNEL" || true
           if [[ "$(cat Libraries/cache_keys/tele-prepared 2>/dev/null)" == "$key" ]]; then
@@ -93,16 +94,20 @@ jobs:
         timeout-minutes: 295
         run: ./tdesktop/Telegram/build/prepare/mac.sh silent
 
+      - name: Verify host tools and universal libraries
+        id: verify
+        run: bash tele/ci/qt_macos_check_libs.sh
+
       - name: Save completed dependency stages
         if: always() && (steps.prepare.outcome == 'success' || steps.prepare.outcome == 'failure')
         env:
           GH_TOKEN: ${{ github.token }}
           KEY: ${{ steps.cache.outputs.key }}
-          PREPARED: ${{ steps.prepare.outcome }}
+          VERIFIED: ${{ steps.verify.outcome }}
         run: |
           [[ -d Libraries/cache_keys && -d ThirdParty ]] || exit 0
           find Libraries '(' '(' ! '(' -name '*.a' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/src/wallet_engine/*' -o -perm +111 ')' -type f ')' -o -empty ')' -delete
-          if [[ "$PREPARED" == success ]]; then
+          if [[ "$VERIFIED" == success ]]; then
             echo "$KEY" > Libraries/cache_keys/tele-prepared
           else
             rm -f Libraries/cache_keys/tele-prepared
@@ -111,7 +116,7 @@ jobs:
 
   build:
     needs: libraries
-    runs-on: ${{ inputs.runner == 'macos-26' && 'macos-26' || 'macos-15' }}
+    runs-on: ${{ inputs.runner == 'macos-15-intel' && 'macos-15-intel' || inputs.runner == 'macos-26' && 'macos-26' || 'macos-15' }}
     timeout-minutes: 360
     strategy:
       fail-fast: false
@@ -134,6 +139,7 @@ jobs:
         run: |
           bash tele/ci/macos-libs.sh pull "$KEY"
           [[ "$(cat Libraries/cache_keys/tele-prepared)" == "$KEY" ]]
+          bash tele/ci/qt_macos_check_libs.sh
 
       - name: Configure QT
         env:
@@ -141,21 +147,33 @@ jobs:
           API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
         run: |
           [[ -n "$API_ID" && -n "$API_HASH" ]]
-          if [[ "$ARCH" != "$(uname -m)" ]] && ! arch "-$ARCH" /usr/bin/true; then
-            sudo softwareupdate --install-rosetta --agree-to-license
+          arch_args=(-D "CMAKE_OSX_ARCHITECTURES=$ARCH")
+          if [[ "$(uname -m)" == x86_64 ]]; then
+            arch_args=(-D 'CMAKE_OSX_ARCHITECTURES=x86_64;arm64' -D "DESKTOP_APP_MAC_ARCH=$ARCH" -D CMAKE_XCODE_ATTRIBUTE_ONLY_ACTIVE_ARCH=NO)
+          else
+            if [[ "$ARCH" == x86_64 ]] && ! arch -x86_64 /usr/bin/true; then
+              sudo softwareupdate --install-rosetta --agree-to-license
+            fi
+            arch "-$ARCH" /usr/bin/true
           fi
-          arch "-$ARCH" /usr/bin/true
           cd tdesktop/Telegram
-          ./configure.sh -D CMAKE_CONFIGURATION_TYPES=Release -D CMAKE_OSX_ARCHITECTURES="$ARCH" \
+          ./configure.sh -D CMAKE_CONFIGURATION_TYPES=Release "${arch_args[@]}" \
             -D CMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO -D TDESKTOP_BUILD_UPDATE_TESTS=ON -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON \
             -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON -D TELE_BUILD="$TELE_BUILD" -C "$GITHUB_WORKSPACE/tele/ci/qt_application.cmake"
 
-      - name: Build and test this architecture
+      - name: Build the app and verify test executables
         run: |
           cmake --build tdesktop/out --config Release --parallel --target Telegram -- -quiet
-          python3 tele/ci/qt_native_tests.py "$GITHUB_WORKSPACE/tdesktop" Release
+          if [[ "$(uname -m)" == x86_64 && "$ARCH" == arm64 ]]; then
+            python3 tele/ci/qt_native_tests.py "$GITHUB_WORKSPACE/tdesktop" Release --build-only
+            echo 'The ARM app and native tests were cross-compiled on Intel. ARM runtime tests remain pending.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            python3 tele/ci/qt_native_tests.py "$GITHUB_WORKSPACE/tdesktop" Release
+            echo "The $ARCH native tests ran on this build host." >> "$GITHUB_STEP_SUMMARY"
+          fi
           app=tdesktop/out/Release/QT.app
           [[ "$(lipo -archs "$app/Contents/MacOS/QT")" == "$ARCH" ]]
+          [[ "$(lipo -archs "$app/Contents/Helpers/TelegramWidgetHelper")" == "$ARCH" ]]
           COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --no-acls -cf "QT-$ARCH.tar" \
             -C tdesktop/out/Release QT.app -C "$GITHUB_WORKSPACE/tdesktop/Telegram/Telegram" Telegram.entitlements
 
@@ -181,6 +199,11 @@ jobs:
           path: ${{ runner.temp }}/parts
       - name: Build and verify the universal DMG
         run: bash tele/ci/qt_macos_package.sh
+      - name: Report ARM runtime coverage
+        if: inputs.runner == 'macos-15-intel'
+        run: |
+          echo 'The universal DMG contains both architectures. The packaged app started on Intel. Apple Silicon startup and the ARM test executables still need a run on Apple Silicon.' >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload test downloads
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
