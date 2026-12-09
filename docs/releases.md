@@ -37,7 +37,7 @@ all 427 patches, newest release first.
 | [400](../patches/tdesktop/0400-fix-keep-manually-deleted-messages-until-their-auto-.patch) | first version of timed-chat retention; patch 402 removes the chat deadline from kept copies | QT → messages → keep deleted messages |
 | [401](../patches/tdesktop/0401-feat-use-the-black-telegram-plane-for-qt-on-windows.patch) | use the Telegram paper plane on a black circle as the QT icon on Windows | default icon |
 
-### [tele 32](https://github.com/nitreojs/tele/releases/tag/v7.5.1-tele.32)
+### [tele 32](https://github.com/gettele/desktop/releases/tag/v7.5.1-tele.32)
 
 | # | what it does | where to toggle |
 |---|---|---|
@@ -74,7 +74,7 @@ all 427 patches, newest release first.
 | [1017](../patches/Telegram/lib_ui/0015-feat-let-windows-round-their-corners-on-windows-10.patch) | the part of rounded window corners that lives in the ui library | with 382 |
 | [1018](../patches/Telegram/lib_base/0001-feat-let-the-app-write-pending-options-right-away.patch) | the part of applying restart settings on the first restart that lives in the base library | with 381 |
 
-### [tele 31](https://github.com/nitreojs/tele/releases/tag/v7.5.1-tele.31)
+### [tele 31](https://github.com/gettele/desktop/releases/tag/v7.5.1-tele.31)
 
 | # | what it does | where to toggle |
 |---|---|---|
@@ -86,7 +86,7 @@ all 427 patches, newest release first.
 | [367](../patches/tdesktop/0367-feat-pick-the-app-icon-from-tele-s-icon-set.patch) | pick the app icon from tele's own set: 22 designs, round or squircle, with or without liquid glass, and a different one for the dark theme | with 82 |
 | [368](../patches/tdesktop/0368-feat-the-local-password-guards-sending-grams.patch) | the local password can guard sending grams from the wallet | with 185 |
 
-### [tele 30](https://github.com/nitreojs/tele/releases/tag/v7.4.6-tele.30)
+### [tele 30](https://github.com/gettele/desktop/releases/tag/v7.4.6-tele.30)
 
 | # | what it does | where to toggle |
 |---|---|---|
@@ -102,7 +102,7 @@ all 427 patches, newest release first.
 | [361](../patches/tdesktop/0361-fix-deleting-the-message-you-edit-closes-the-edit-ba.patch) | deleting the message you are editing closes the editing bar, also when the deleted message stays in the chat | with 19 |
 | [362](../patches/tdesktop/0362-fix-reply-headers-say-via-before-the-bot.patch) | reply headers of messages sent through an inline bot say via before the bot's username | always on |
 
-### [tele 29](https://github.com/nitreojs/tele/releases/tag/v7.4.6-tele.29)
+### [tele 29](https://github.com/gettele/desktop/releases/tag/v7.4.6-tele.29)
 
 | # | what it does | where to toggle |
 |---|---|---|
@@ -117,7 +117,7 @@ all 427 patches, newest release first.
 | [353](../patches/tdesktop/0353-feat-turn-off-money-also-covers-on-chain-gift-offers.patch) | turn off money also hides incoming gift offers, the review and withdraw buttons on offer cards and the grams filter of the gift market | with 286 |
 | [354](../patches/tdesktop/0354-feat-notify-about-incoming-money-transfers.patch) | incoming money transfers can show up on tele's notifications page and as a +N pill next to Money in the main menu until you open it. tele checks when telegram reports a new balance and every 10 minutes while Money is closed | tele → chats, off |
 
-### [tele 28](https://github.com/nitreojs/tele/releases/tag/v7.4.4-tele.28)
+### [tele 28](https://github.com/gettele/desktop/releases/tag/v7.4.4-tele.28)
 
 | # | what it does | where to toggle |
 |---|---|---|
@@ -130,7 +130,7 @@ all 427 patches, newest release first.
 | [343](../patches/tdesktop/0343-fix-keep-emoji-in-message-ranks.patch) | custom ranks beside sender names in message bubbles keep their emoji, including emoji-only ranks. ranks in the Members list render emoji using the same emoji set as message bubbles instead of relying on the system font. show member ranks as soon as the Members list opens, without waiting for a scroll | always on |
 | [344](../patches/tdesktop/0344-fix-show-sender-avatars-beside-forum-topic-tabs.patch) | incoming messages in forum groups keep their sender avatars when the topic tabs are on the left | always on |
 
-### [tele 27](https://github.com/nitreojs/tele/releases/tag/v7.4.4-tele.27)
+### [tele 27](https://github.com/gettele/desktop/releases/tag/v7.4.4-tele.27)
 
 Telegram Desktop 7.4.4 brings widget and wallet hardening; no new tele features.
 
@@ -138,13 +138,13 @@ Telegram Desktop 7.4.4 brings widget and wallet hardening; no new tele features.
 |---|---|---|
 | [337](../patches/tdesktop/0337-chore-refresh-bundled-release-history.patch) | the bundled release history includes tele 27 | always on |
 
-### [tele 26](https://github.com/nitreojs/tele/releases/tag/v7.4.3-tele.26)
+### [tele 26](https://github.com/gettele/desktop/releases/tag/v7.4.3-tele.26)
 
 | # | what it does | where to toggle |
 |---|---|---|
 | [1009](../patches/Telegram/ThirdParty/widget-sandbox/packages/ios/Sources/CQuickJS/quickjs/0001-fix-bound-eval-closure-scope-indexes.patch) | an extra bounds check rejects invalid scope indexes during direct eval instead of reading beyond the engine's variable table | always on |
 
-### [tele 25](https://github.com/nitreojs/tele/releases/tag/v7.4.0-tele.25)
+### [tele 25](https://github.com/gettele/desktop/releases/tag/v7.4.0-tele.25)
 
 | # | what it does | where to toggle |
 |---|---|---|
@@ -157,7 +157,7 @@ Telegram Desktop 7.4.4 brings widget and wallet hardening; no new tele features.
 | [335](../patches/tdesktop/0335-fix-keep-pending-sends-stable-on-confirmation.patch) | pending messages keep their place as more messages are sent and confirmed, including in topics, replies, Saved Messages and channel DMs. genuinely late sends still follow Telegram's server order, with text sending animations on or off | always on |
 | [336](../patches/tdesktop/0336-feat-indent-selected-composer-lines.patch) | Tab indents selected lines and Shift+Tab removes one level, using 2 spaces, 4 spaces or tabs. formatting, custom emoji and selection direction stay intact, and each operation undoes in one step. ordinary Tab completion and focus navigation stay unchanged; works in chats, topics, replies and captions | tele → messages, off |
 
-### [tele 24](https://github.com/nitreojs/tele/releases/tag/v7.4.0-tele.24)
+### [tele 24](https://github.com/gettele/desktop/releases/tag/v7.4.0-tele.24)
 
 | # | what it does | where to toggle |
 |---|---|---|
@@ -165,7 +165,7 @@ Telegram Desktop 7.4.4 brings widget and wallet hardening; no new tele features.
 | [328](../patches/tdesktop/0328-feat-turn-off-bot-widgets.patch) | turn off bot widgets: after restarting, they show a static notice and keep their captions, without running scripts or making widget requests. turn off widgets also hides widget results in inline bot lists | tele → chats, off, needs a restart |
 | [1008](../patches/Telegram/lib_rpl/0001-fix-topic-tabs-no-longer-crash-after-you-move-them.patch) | topic and direct message tabs no longer crash after you move them to the top, bottom or side and then scroll them. the cause was in the library that passes events around, so anything else that lost updates the same way is fixed too | always on |
 
-### [tele 23](https://github.com/nitreojs/tele/releases/tag/v7.3.3-tele.23)
+### [tele 23](https://github.com/gettele/desktop/releases/tag/v7.3.3-tele.23)
 
 | # | what it does | where to toggle |
 |---|---|---|
@@ -180,7 +180,7 @@ Telegram Desktop 7.4.4 brings widget and wallet hardening; no new tele features.
 | [325](../patches/tdesktop/0325-fix-file-pickers-on-macos-no-longer-crash-when-their.patch) | on macos, tele no longer crashes when the window a file picker was opened from closes while the picker is open | always on |
 | [326](../patches/tdesktop/0326-fix-picking-files-on-macos-no-longer-freezes-tele.patch) | on macos, picking files to send or open and choosing folders opens a sheet on the window, so tele keeps running until you close it instead of freezing | always on |
 
-### [tele 22](https://github.com/nitreojs/tele/releases/tag/v7.3.1-tele.22)
+### [tele 22](https://github.com/gettele/desktop/releases/tag/v7.3.1-tele.22)
 
 | # | what it does | where to toggle |
 |---|---|---|
@@ -190,7 +190,7 @@ Telegram Desktop 7.4.4 brings widget and wallet hardening; no new tele features.
 | [315](../patches/tdesktop/0315-feat-restrict-members-from-message-menus-and-find-th.patch) | group admins can restrict someone from their message or userpic menu without deleting the message, and the add exception, add admin and remove user pickers find people tele already knows by their numeric id, members or not | tele → menus, on |
 | [316](../patches/tdesktop/0316-feat-open-json-code-text-and-csv-files-in-tele.patch) | json, code, text, log and csv files up to 1 mb open in tele's markdown viewer instead of another app: json is pretty-printed, code is highlighted, csv and tsv show as tables. long files come in parts of about 2,000 lines with continuing line numbers. html files keep opening in the browser | tele → chats, on |
 
-### [tele 21](https://github.com/nitreojs/tele/releases/tag/v7.3.1-tele.21)
+### [tele 21](https://github.com/gettele/desktop/releases/tag/v7.3.1-tele.21)
 
 | # | what it does | where to toggle |
 |---|---|---|
@@ -207,7 +207,7 @@ Telegram Desktop 7.4.4 brings widget and wallet hardening; no new tele features.
 | [311](../patches/tdesktop/0311-feat-filter-stickers-and-emoji-by-format.patch) | filter your sticker and emoji sets by format (static, animated, video or mixed), sort them, and archive or remove every shown set at once. the panel's search filters by format too, and custom emoji sets get their own list under stickers you have | tele → chats, off |
 | [1007](../patches/Telegram/lib_ui/0007-feat-glide-at-the-screen-refresh-rate.patch) | the part of smoother glides that lives in the ui library: a glide ticks at the monitor's refresh rate while other animations keep their pace | with 273 |
 
-### [tele 20](https://github.com/nitreojs/tele/releases/tag/v7.3.1-tele.20)
+### [tele 20](https://github.com/gettele/desktop/releases/tag/v7.3.1-tele.20)
 
 | # | what it does | where to toggle |
 |---|---|---|
@@ -232,7 +232,7 @@ Telegram Desktop 7.4.4 brings widget and wallet hardening; no new tele features.
 | [300](../patches/tdesktop/0300-feat-scripting-prototype.patch) | tele runs scripts: typescript or javascript files in a scripts folder that can call any telegram method, watch every update and change requests on their way. each script is off until you turn it on, and tele asks you, in plain words, before it gets any grant. everything a script can do is in the [scripting reference](scripting.md). tele writes typings for every telegram method and type next to your scripts, so editors complete and check them, and a script only gets the grants it declares. scripts can keep their own data on this device and look up the chats and users tele already knows. the mtproto console gets a scripts tab with your scripts and their logs, and an editor that runs code against your account right away. results in the console's script editor unfold like in a browser's devtools, and the editor and its output sit side by side. scripts declare grants like inugram plugins and can hold a request or an update while they decide what to do with it. no script can log in or out, touch your sessions or password, or read login codes. scripts get simple ways to read chats and history, send, edit, delete, forward and react to messages, and to hear about new, edited and deleted ones. scripts can download and upload files, check or rewrite your messages before they go out, and ask you things in tele's own boxes. scripts can add items to the message, chat and profile menus and get a settings page of their own. scripts can add /commands, which show up among the suggestions when you type a slash. scripts can show messages that exist only on this device and never reach telegram. scripts can change how users and chats look on this device: name, color, emoji status, premium star and verification marks. scripts have no limit on menu items, commands, boxes and toasts, and can watch every request with one grant. scripts can put badges and highlights on messages, read messages tele has already loaded, and see the messages you send yourself. scripts can open chats and profiles, read and change the text you're typing, add keyboard shortcuts, and check links and notifications before tele opens or shows them. scripts can add buttons to the chat header and next to the message field, rows to profiles, text fields to their settings pages and buttons to their toasts, and open or save files when you pick them. scripts can post to the notification centre, which gets a scripts tab and a switch for them in its settings. scripts can put badges next to names, add a line under messages, and change a chat's label, preview and badge in the chat list or hide it there. tele → scripts β opens a scripts manager: search, filters, and a page per script with its switch, settings, grants, storage and log. scripts can also read tele's local data and settings, talk to each other, react to the connection and to sleep, and send big files. scripts can recolor the theme, set the window title and badge, control the music player and calls, switch accounts, add items to the main and tray menus, settings sections and quick buttons next to messages, and, if you allow it, run programs. scripts can read and change anything in tele's windows, like adding rows to the gift box, and check inline bot results before they're sent. scripts need a display grant, which tele asks you about, before they change how messages, people and chats look or show messages that were never sent, so a script can't quietly make a message say something it doesn't. scripts get the web platform (urls, abort signals, structured clone, intl, websockets, workers, full webcrypto, compression and images), a file area of their own, sounds, webview panels, npm packages, stories, gifts and stars, tele's own data, video chats, the media viewer, banners, selection, compose state, search providers, sticker and gif panels, mini apps, inline answers and buttons under messages. scripts installed from a link check for updates, gettele.app has a catalog of scripts, and new scripts show up in the scripts manager without a restart. scripts can give their menu items, drawer items and settings entries an icon: one of tele's own, an emoji, a custom emoji, an svg or an image, see [scripting](scripting.md) | tele → scripts β, off |
 | [1006](../patches/Telegram/lib_ui/0006-feat-let-scripts-swap-label-texts-and-find-full-widt.patch) | text a script changed in tele's windows comes back exactly as it was, formatting and custom emoji included, when the script stops, and rows a script adds to info tables stay above their last full-width line | with 300 |
 
-### [tele 19](https://github.com/nitreojs/tele/releases/tag/v7.3.0-tele.19)
+### [tele 19](https://github.com/gettele/desktop/releases/tag/v7.3.0-tele.19)
 
 | # | what it does | where to toggle |
 |---|---|---|
@@ -246,7 +246,7 @@ Telegram Desktop 7.4.4 brings widget and wallet hardening; no new tele features.
 | [281](../patches/tdesktop/0281-feat-keep-deleted-chats-and-topics.patch) | chats and topics that get deleted, or that you leave or get removed from, stay in the list with their loaded messages until you delete them again | with 19 |
 | [282](../patches/tdesktop/0282-feat-secret-chats-prototype.patch) | a secret chats prototype, ported from [freshGram](https://github.com/Snowy-Fluffy/freshGram): start and accept secret chats with text, replies, typing and read marks, and compare encryption keys. needs a local passcode. secret chats send and receive photos, videos, files, music, voice and round messages, gifs and stickers up to 100 mb, and show locations and contacts they receive. set a self-destruct timer in a secret chat from the button in the message field or the chat menu: messages disappear for both of you after they're read. timed photos and videos open while you hold them, and screenshots are announced. a partner's new name shows in the chat when it changes | tele → debug, off, needs a restart |
 
-### [tele 18](https://github.com/nitreojs/tele/releases/tag/v7.2.9-tele.18)
+### [tele 18](https://github.com/gettele/desktop/releases/tag/v7.2.9-tele.18)
 
 | # | what it does | where to toggle |
 |---|---|---|
@@ -281,12 +281,12 @@ Telegram Desktop 7.4.4 brings widget and wallet hardening; no new tele features.
 | [1003](../patches/Telegram/lib_ui/0003-fix-icon-emoji-stay-sharp-in-renders-at-a-higher-rat.patch) | icons drawn inside text, like the boost mark next to names, stay sharp in shots scaled up | with 103 |
 | [1004](../patches/Telegram/lib_ui/0004-feat-ease-mouse-wheel-steps-in-scroll-areas.patch) | the part of smooth wheel scrolling that lives in the ui library's scroll areas | with 273 |
 
-### [tele 17](https://github.com/nitreojs/tele/releases/tag/v7.2.9-tele.17)
+### [tele 17](https://github.com/gettele/desktop/releases/tag/v7.2.9-tele.17)
 
 | # | what it does | where to toggle |
 |---|---|---|
 
-### [tele 16](https://github.com/nitreojs/tele/releases/tag/v7.2.9-tele.16)
+### [tele 16](https://github.com/gettele/desktop/releases/tag/v7.2.9-tele.16)
 
 | # | what it does | where to toggle |
 |---|---|---|
@@ -333,7 +333,7 @@ Telegram Desktop 7.4.4 brings widget and wallet hardening; no new tele features.
 | [246](../patches/tdesktop/0246-feat-rarity-tiers-and-pills-in-the-gift-studio.patch) | crafted models show their rarity tier, and rarities in the gift studio sit in coloured pills | with 195 |
 | [247](../patches/tdesktop/0247-feat-never-open-web-apps-in-fullscreen.patch) | mini apps always open in a window and can't go fullscreen | tele → bots, off |
 
-### [tele 14](https://github.com/nitreojs/tele/releases/tag/v7.2.9-tele.14)
+### [tele 14](https://github.com/gettele/desktop/releases/tag/v7.2.9-tele.14)
 
 | # | what it does | where to toggle |
 |---|---|---|
@@ -352,7 +352,7 @@ Telegram Desktop 7.4.4 brings widget and wallet hardening; no new tele features.
 | [204](../patches/tdesktop/0204-feat-server-notices.patch) | notices from the tele server in the notification centre, optionally as a one-time coloured toast | tele → server, on |
 | [205](../patches/tdesktop/0205-feat-copy-a-gift-collection-s-link.patch) | right-click a gift collection in a profile to copy its link or share it | always on |
 
-### [tele 13](https://github.com/nitreojs/tele/releases/tag/v7.2.9-tele.13)
+### [tele 13](https://github.com/gettele/desktop/releases/tag/v7.2.9-tele.13)
 
 | # | what it does | where to toggle |
 |---|---|---|
@@ -376,7 +376,7 @@ Telegram Desktop 7.4.4 brings widget and wallet hardening; no new tele features.
 | [190](../patches/tdesktop/0190-feat-search-filter-and-export-star-transactions.patch) | search, filter, total and export star and ton transactions to csv | tele → interface, off |
 | [191](../patches/tdesktop/0191-feat-filter-long-lists-by-date.patch) | filter star and ton transactions, shared media and profile gifts by a day or a date range | tele → interface, off |
 
-### [tele 12](https://github.com/nitreojs/tele/releases/tag/v7.2.9-tele.12)
+### [tele 12](https://github.com/gettele/desktop/releases/tag/v7.2.9-tele.12)
 
 | # | what it does | where to toggle |
 |---|---|---|
@@ -431,7 +431,7 @@ Telegram Desktop 7.4.4 brings widget and wallet hardening; no new tele features.
 | [171](../patches/tdesktop/0171-feat-choose-how-quoted-names-of-deleted-messages-lin.patch) | the name in a quote of a deleted message can link to the author's profile or mention them | with 19 |
 | [172](../patches/tdesktop/0172-fix-land-the-send-animation-where-the-message-really.patch) | the sending animation lands on the message even when another message arrives during it | always on |
 
-### [tele 11](https://github.com/nitreojs/tele/releases/tag/v7.2.9-tele.11)
+### [tele 11](https://github.com/gettele/desktop/releases/tag/v7.2.9-tele.11)
 
 | # | what it does | where to toggle |
 |---|---|---|
@@ -454,7 +454,7 @@ Telegram Desktop 7.4.4 brings widget and wallet hardening; no new tele features.
 | [121](../patches/tdesktop/0121-feat-pin-chats-past-the-limit.patch) | pin more chats than telegram allows: the extra pins stay on this device, have a hollow pin icon and can be dragged anywhere among the server pins | tele → interface, off |
 | [122](../patches/tdesktop/0122-feat-folders-past-the-limit.patch) | more folders and more chats per folder than telegram allows: what doesn't fit stays on this device | tele → interface, off |
 
-### [tele 10](https://github.com/nitreojs/tele/releases/tag/v7.2.9-tele.10)
+### [tele 10](https://github.com/gettele/desktop/releases/tag/v7.2.9-tele.10)
 
 | # | what it does | where to toggle |
 |---|---|---|
@@ -484,7 +484,7 @@ Telegram Desktop 7.4.4 brings widget and wallet hardening; no new tele features.
 | [103](../patches/tdesktop/0103-feat-scale-shots-up-to-4x-and-show-your-messages-as-.patch) | shots render at 1x to 4x with sharp text, bubbles, userpics, icons, media and animated emoji, can show your own messages as incoming, and the selection clears when a shot opens | with 85 |
 | [104](../patches/tdesktop/0104-feat-export-and-import-tele-settings.patch) | export tele settings to a file or as text and import them on any account, system or tele version, with a preview first. people and device settings are optional | tele → backup |
 
-### [tele 9](https://github.com/nitreojs/tele/releases/tag/v7.2.9-tele.9)
+### [tele 9](https://github.com/gettele/desktop/releases/tag/v7.2.9-tele.9)
 
 | # | what it does | where to toggle |
 |---|---|---|
@@ -513,7 +513,7 @@ Telegram Desktop 7.4.4 brings widget and wallet hardening; no new tele features.
 | [78](../patches/tdesktop/0078-feat-preview-calcmula-results-while-typing.patch) | the calcmula result shows above the input field while you type, like an inline bot. a failed calcmula message goes back into the field once instead of doubling | tele → sending, off |
 | [79](../patches/tdesktop/0079-feat-clear-server-data-and-explain-custom-verificati.patch) | clear the tele server's saved data, badges included. click a custom verification icon to see what it means: its description, with the icon next to it | tele → server → clear cached data |
 
-### [tele 8](https://github.com/nitreojs/tele/releases/tag/v7.2.9-tele.8)
+### [tele 8](https://github.com/gettele/desktop/releases/tag/v7.2.9-tele.8)
 
 | # | what it does | where to toggle |
 |---|---|---|
@@ -538,7 +538,7 @@ Telegram Desktop 7.4.4 brings widget and wallet hardening; no new tele features.
 | [54](../patches/tdesktop/0054-fix-change-the-speed-instead-of-moving-the-media-vie.patch) | dragging while holding a video to speed it up changes the speed instead of moving the media viewer window, and the speedup no longer stops by itself | always on |
 | [55](../patches/tdesktop/0055-feat-reorder-and-hide-message-menu-items.patch) | reorder and hide items of the message menu, items it doesn't know keep their place | tele → menus |
 
-### [tele 7](https://github.com/nitreojs/tele/releases/tag/v7.2.9-tele.7)
+### [tele 7](https://github.com/gettele/desktop/releases/tag/v7.2.9-tele.7)
 
 | # | what it does | where to toggle |
 |---|---|---|
@@ -562,7 +562,7 @@ Telegram Desktop 7.4.4 brings widget and wallet hardening; no new tele features.
 | [34](../patches/tdesktop/0034-feat-lowercase-tele-s-own-texts-too.patch) | lowercase covers tele's own texts and the crash window too | with 21 |
 | [35](../patches/tdesktop/0035-feat-send-crash-reports-to-the-tele-server.patch) | when tele crashed, the next start offers to send the crash report to the tele server instead of telegram. nothing leaves without your click | tele → server, on with the server |
 
-### [tele 5](https://github.com/nitreojs/tele/releases/tag/v7.2.9-tele.5)
+### [tele 5](https://github.com/gettele/desktop/releases/tag/v7.2.9-tele.5)
 
 | # | what it does | where to toggle |
 |---|---|---|
@@ -571,7 +571,7 @@ Telegram Desktop 7.4.4 brings widget and wallet hardening; no new tele features.
 | [15](../patches/tdesktop/0015-feat-copy-links-to-tele-settings.patch) | right-click any tele setting to copy a link that opens it | always on |
 | [16](../patches/tdesktop/0016-feat-ignore-users-by-hiding-or-fading-their-messages.patch) | ignore users from their userpic menu: their messages fade or disappear, the list lives in settings | tele → privacy |
 
-### [tele 4](https://github.com/nitreojs/tele/releases/tag/v7.2.9-tele.4)
+### [tele 4](https://github.com/gettele/desktop/releases/tag/v7.2.9-tele.4)
 
 | # | what it does | where to toggle |
 |---|---|---|
@@ -581,7 +581,7 @@ Telegram Desktop 7.4.4 brings widget and wallet hardening; no new tele features.
 | [11](../patches/tdesktop/0011-feat-remove-the-account-limit.patch) | no account limit (well, 1536) | always on |
 | [12](../patches/tdesktop/0012-feat-show-checkmarks-and-custom-verification-everywh.patch) | checkmarks and custom verification in the account list, the main menu, the settings header and, optionally, next to sender names in messages. badges go in telegram's order everywhere: custom verification, name, emoji status, checkmark, and the premium star stays visible next to checkmarks | always on, in messages: tele → chats, off |
 
-### [tele 3](https://github.com/nitreojs/tele/releases/tag/v7.2.9-tele.3)
+### [tele 3](https://github.com/gettele/desktop/releases/tag/v7.2.9-tele.3)
 
 | # | what it does | where to toggle |
 |---|---|---|

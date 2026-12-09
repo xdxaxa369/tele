@@ -79,7 +79,7 @@ the same json can carry an optional `notices` array next to `peers`:
   "text": "update from settings",
   "entities": [{ "type": "bold", "offset": 0, "length": 6 }],
   "photo": { "url": "/v1/notices/tele-14/photo?rev=0", "width": 1280, "height": 720 },
-  "buttons": [{ "text": "release notes", "url": "https://github.com/nitreojs/tele/releases" }],
+  "buttons": [{ "text": "release notes", "url": "https://github.com/gettele/desktop/releases" }],
   "toast": true,
   "builds": { "min": 13, "max": null },
   "platforms": ["windows", "linux"],

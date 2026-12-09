@@ -2,8 +2,8 @@ import { readdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { crc32, deflateRawSync } from 'node:zlib'
 
 const root = new URL('./', import.meta.url)
-const raw = 'https://raw.githubusercontent.com/nitreojs/tele/main/docs/scripts'
-const tree = 'https://github.com/nitreojs/tele/tree/main/docs/scripts'
+const raw = 'https://raw.githubusercontent.com/gettele/desktop/main/docs/scripts'
+const tree = 'https://github.com/gettele/desktop/tree/main/docs/scripts'
 const entryFiles = ['index.ts', 'index.js']
 const textFile = /\.(ts|mts|js|mjs|json|md|txt|svg|css|html)$/i
 const fields = ['name', 'description', 'author', 'icon', 'version', 'homepage']

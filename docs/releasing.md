@@ -6,6 +6,10 @@ for maintainers. releases are built and published by github actions and need the
 
 Push a tag in the form `qt-v7.5.1.4` to the QT fork. GitHub builds the Windows ZIP, tests startup and signs `qt-update-win64.json` with the `QT_UPDATE_SIGNING_KEY` secret in the `qt-update-signing` environment. The updater checks the signature with the public key in `ci/qt-update-public-key.hex`. It downloads updates from the fork's latest stable release. Promote a tested prerelease to **Latest release** to make it available in the app.
 
+QT records the Telegram Desktop tag in `UPSTREAM`. `TELE_UPSTREAM` records the integrated Tele release and the Git tree ID of its `patches` directory. Sync checks both projects and flags new Tele releases, changes to Tele’s main patch queue, and missing patch subjects. Review the original patch changes when updating the pin. Reapply the complete queue to the target Telegram Desktop release, then build and test before tagging QT.
+
+To retry a release created with the current workflow, select its tag in **Actions → QT (Quantum-Tele) Windows release → Run workflow**. Signing is restricted to release tags.
+
 The Windows signing key is protected by the publisher's Windows account. Run `python ci/qt_update_sign.py backup --output E:/qt-update-backup.pem` on that PC to save a password-encrypted backup to your chosen offline drive. Enter the password at the local prompt. On a replacement PC, `python ci/qt_update_sign.py restore --backup E:/qt-update-backup.pem` restores the same key. `python ci/qt_update_sign.py public` prints the public key for comparison with the repository.
 
 ## versions
@@ -77,8 +81,10 @@ a release that moves to a newer tdesktop opens the notes, the post and the in-ap
 - **build provenance.** every zip and the dmg are attested in the job that built them, with github's `actions/attest`. for macos that's the job that joins the arm64 and x86_64 builds into one universal app and signs it. the attestation stays valid when the files are published later from that run. anyone can check a download:
 
   ```
-  gh attestation verify tele-<version>-win64.zip --repo nitreojs/tele
+  gh attestation verify tele-<version>-win64.zip --repo gettele/desktop
   ```
+
+  releases up to tele 32 were attested as nitreojs/tele and github didn't move their attestations with the repository: check them with `--owner nitreojs --signer-repo nitreojs/tele`.
 
 ## new upstream releases
 
