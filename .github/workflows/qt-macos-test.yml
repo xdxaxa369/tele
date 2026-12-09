@@ -1,0 +1,179 @@
+name: QT macOS desktop test build
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: QT version to build from the qt branch
+        required: true
+        default: qt-v7.5.2.1
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qt-macos-test
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag }}
+  TELE_BUILD: 1
+
+jobs:
+  libraries:
+    if: github.repository == 'xdxaxa369/tele' && github.ref == 'refs/heads/qt'
+    runs-on: macos-26
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      key: ${{ steps.cache.outputs.key }}
+    steps:
+      - &checkout
+        name: Check out QT
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          path: tele
+          persist-credentials: false
+
+      - &setup
+        name: Set up the macOS toolchain
+        run: bash tele/ci/macos-setup.sh
+
+      - &source
+        name: Prepare the pinned Telegram and Tele sources
+        shell: bash
+        run: |
+          base=$(tr -d '\r\n' < tele/UPSTREAM)
+          [[ "$TAG" =~ ^qt-(v[0-9]+\.[0-9]+\.[0-9]+)\.([1-9][0-9]{0,9})$ && "${BASH_REMATCH[1]}" == "$base" ]]
+          git -c advice.detachedHead=false clone --quiet --depth 1 --recurse-submodules --shallow-submodules \
+            --branch "$base" https://github.com/telegramdesktop/tdesktop.git tdesktop
+          git config --global user.name 'github-actions[bot]'
+          git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          python3 tele/tele.py --tdesktop "$GITHUB_WORKSPACE/tdesktop" apply
+
+      - name: Restore the macOS dependency cache
+        id: cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          key=qt-macos-$( { xcodebuild -version; uname -m; sysctl -n hw.ncpu; shasum -a 256 tdesktop/Telegram/build/prepare/prepare.py tele/ci/macos-setup.sh; } | shasum -a 256 | cut -c1-20)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          bash tele/ci/macos-libs.sh pull "$key" latest || true
+          if [[ "$(cat Libraries/cache_keys/tele-prepared 2>/dev/null)" == "$key" ]]; then
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          else
+            for stage in tlottie wallet-engine; do
+              if [[ -f "Libraries/cache_keys/$stage" && ! -f "Libraries/$stage/Cargo.toml" ]]; then
+                rm -f "Libraries/cache_keys/$stage"
+              fi
+            done
+            if [[ ! -f Libraries/local/src/wallet_engine/wallet_engine.cpp ]]; then
+              rm -f Libraries/cache_keys/tdesktop_rust
+            fi
+          fi
+
+      - name: Build the universal dependencies
+        id: prepare
+        if: steps.cache.outputs.ready != 'true'
+        timeout-minutes: 295
+        run: ./tdesktop/Telegram/build/prepare/mac.sh silent
+
+      - name: Save completed dependency stages
+        if: always() && (steps.prepare.outcome == 'success' || steps.prepare.outcome == 'failure')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ steps.cache.outputs.key }}
+          PREPARED: ${{ steps.prepare.outcome }}
+        run: |
+          [[ -d Libraries/cache_keys && -d ThirdParty ]] || exit 0
+          find Libraries '(' '(' ! '(' -name '*.a' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/src/wallet_engine/*' -o -perm +111 ')' -type f ')' -o -empty ')' -delete
+          if [[ "$PREPARED" == success ]]; then
+            echo "$KEY" > Libraries/cache_keys/tele-prepared
+          else
+            rm -f Libraries/cache_keys/tele-prepared
+          fi
+          bash tele/ci/macos-libs.sh push "$KEY"
+
+  build:
+    needs: libraries
+    runs-on: macos-26
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x86_64]
+    permissions:
+      contents: read
+      packages: read
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - *checkout
+      - *setup
+      - *source
+
+      - name: Restore dependencies
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ needs.libraries.outputs.key }}
+        run: |
+          bash tele/ci/macos-libs.sh pull "$KEY"
+          [[ "$(cat Libraries/cache_keys/tele-prepared)" == "$KEY" ]]
+
+      - name: Configure QT
+        env:
+          API_ID: ${{ secrets.TDESKTOP_API_ID }}
+          API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
+        run: |
+          [[ -n "$API_ID" && -n "$API_HASH" ]]
+          if [[ "$ARCH" != "$(uname -m)" ]] && ! arch "-$ARCH" /usr/bin/true; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+          arch "-$ARCH" /usr/bin/true
+          cd tdesktop/Telegram
+          ./configure.sh -D CMAKE_CONFIGURATION_TYPES=Release -D CMAKE_OSX_ARCHITECTURES="$ARCH" \
+            -D CMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON \
+            -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON -D TELE_BUILD="$TELE_BUILD" -C "$GITHUB_WORKSPACE/tele/ci/qt_application.cmake"
+
+      - name: Build and test this architecture
+        run: |
+          cmake --build tdesktop/out --config Release --parallel --target Telegram -- -quiet
+          python3 tele/ci/qt_native_tests.py "$GITHUB_WORKSPACE/tdesktop" Release
+          app=tdesktop/out/Release/QT.app
+          [[ "$(lipo -archs "$app/Contents/MacOS/QT")" == "$ARCH" ]]
+          COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --no-acls -cf "QT-$ARCH.tar" \
+            -C tdesktop/out/Release QT.app -C "$GITHUB_WORKSPACE/tdesktop/Telegram/Telegram" Telegram.entitlements
+
+      - name: Keep this architecture for packaging
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: qt-macos-slice-${{ matrix.arch }}
+          path: QT-${{ matrix.arch }}.tar
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+  package:
+    needs: build
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - *checkout
+      - name: Download both architectures
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: qt-macos-slice-*
+          path: ${{ runner.temp }}/parts
+      - name: Build and verify the universal DMG
+        run: bash tele/ci/qt_macos_package.sh
+      - name: Upload test downloads
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ env.TAG }}-macos-universal-test
+          path: dist/
+          retention-days: 14
+          if-no-files-found: error
+          overwrite: true
