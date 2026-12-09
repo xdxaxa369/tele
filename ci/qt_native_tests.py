@@ -34,7 +34,7 @@ def available_targets(source, build, pin):
     return targets
 
 
-def check(source, config, pin, build=None):
+def check(source, config, pin, build=None, build_only=False):
     build = build or source / "out"
     targets = available_targets(source, build, pin)
     if not targets:
@@ -54,11 +54,16 @@ def check(source, config, pin, build=None):
             paths = [parent / name for parent in parents if (parent / name).is_file()]
             if len(paths) != 1:
                 raise ValueError(f"Expected one {config} executable for {target}, found {len(paths)}")
+            if build_only:
+                continue
             print(f"Running {target}.", flush=True)
             subprocess.run([paths[0]], check=True, cwd=directory, timeout=300,
                            env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
                            stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
-    print(f"Passed {len(targets)} native tests ({config}).")
+    if build_only:
+        print(f"Built {len(targets)} test executables ({config}). Execution skipped for cross-compilation.")
+    else:
+        print(f"Passed {len(targets)} native tests ({config}).")
 
 
 if __name__ == "__main__":
@@ -67,8 +72,9 @@ if __name__ == "__main__":
     parser.add_argument("source", type=Path)
     parser.add_argument("config")
     parser.add_argument("--build-dir", type=Path)
+    parser.add_argument("--build-only", action="store_true", help="verify cross-compiled test executables without launching them")
     args = parser.parse_args()
     try:
-        check(args.source.resolve(), args.config, (root / "UPSTREAM").read_text().strip(), args.build_dir)
+        check(args.source.resolve(), args.config, (root / "UPSTREAM").read_text().strip(), args.build_dir, args.build_only)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(str(error))
