@@ -1,3 +1,4 @@
+import argparse
 import os
 import re
 import subprocess
@@ -14,17 +15,30 @@ TARGETS = (
 )
 
 
-def check(source, config, pin):
+def available_targets(source, build, pin):
+    platform_targets = set(TARGETS)
+    if os.name != "nt":
+        platform_targets.difference_update(("test_core_settings", "test_text_contracts", "test_iv_editor_state"))
+        if sys.platform == "darwin":
+            indices = [build / "CMakeFiles" / "TargetDirectories.txt", *build.glob("*.xcodeproj/project.pbxproj")]
+            if any(p.is_file() and re.search(r"(?:/test_iv_editor_state\.dir|name = test_iv_editor_state;)",
+                                             p.read_text(encoding="utf-8")) for p in indices):
+                platform_targets.add("test_iv_editor_state")
     cmake = (source / "Telegram" / "CMakeLists.txt").read_text(encoding="utf-8")
     declared = set(re.findall(r"^include\(cmake/(test_\w+)\.cmake\)$", cmake, re.MULTILINE))
-    targets = [target for target in TARGETS if target in declared]
-    if pin == "v7.5.2" and len(targets) != len(TARGETS):
-        raise ValueError("Missing 7.5.2 native test targets: " + ", ".join(sorted(set(TARGETS) - declared)))
+    targets = [target for target in TARGETS if target in declared and target in platform_targets]
+    if pin == "v7.5.2" and set(targets) != platform_targets:
+        raise ValueError("Missing 7.5.2 native test targets: " + ", ".join(sorted(platform_targets - declared)))
+    return targets
+
+
+def check(source, config, pin, build=None):
+    build = build or source / "out"
+    targets = available_targets(source, build, pin)
     if not targets:
         print(f"No supported native test targets declared by {pin}.")
         return
 
-    build = source / "out"
     print(f"Building {len(targets)} native tests ({config}).", flush=True)
     log_path = Path(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()) / "qt-compile.log"
     with log_path.open("ab") as log:
@@ -33,8 +47,9 @@ def check(source, config, pin):
 
     with tempfile.TemporaryDirectory() as directory:
         for target in targets:
-            name = target + ".exe"
-            paths = [path for path in (build / target / config / name, build / config / name) if path.is_file()]
+            name = target + (".exe" if os.name == "nt" else "")
+            parents = (build / target / config, build / config, build / target, build)
+            paths = [parent / name for parent in parents if (parent / name).is_file()]
             if len(paths) != 1:
                 raise ValueError(f"Expected one {config} executable for {target}, found {len(paths)}")
             print(f"Running {target}.", flush=True)
@@ -46,7 +61,12 @@ def check(source, config, pin):
 
 if __name__ == "__main__":
     root = Path(__file__).resolve().parents[1]
+    parser = argparse.ArgumentParser()
+    parser.add_argument("source", type=Path)
+    parser.add_argument("config")
+    parser.add_argument("--build-dir", type=Path)
+    args = parser.parse_args()
     try:
-        check(Path(sys.argv[1]).resolve(), sys.argv[2], (root / "UPSTREAM").read_text().strip())
+        check(args.source.resolve(), args.config, (root / "UPSTREAM").read_text().strip(), args.build_dir)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(str(error))
