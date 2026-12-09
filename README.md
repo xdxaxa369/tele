@@ -20,4 +20,4 @@ An independent Telegram client for Windows with optional chat encryption and per
 
 Download the `-win64.zip` file under **Assets**, choose **Extract All**, then open **QT.exe**. Find the optional features in **Settings → QT**.
 
-[Set up encryption](docs/encrypted-messages.md#using-it) · [Scripting guide](docs/scripting.md) · [Built on Tele](https://github.com/gettele/desktop/tree/v7.5.1-tele.32#credits) · [Telegram artwork](https://telegram.org/press#telegram-logos)
+[Set up encryption](docs/encrypted-messages.md#using-it) · [Scripting guide](docs/scripting.md) · [Telegram Desktop 7.5.2](https://github.com/telegramdesktop/tdesktop/releases/tag/v7.5.2) · [Tele 32](https://github.com/gettele/desktop/tree/v7.5.1-tele.32#credits) · [Telegram artwork](https://telegram.org/press#telegram-logos)

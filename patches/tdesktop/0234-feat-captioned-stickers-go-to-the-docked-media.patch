@@ -18,11 +18,11 @@ Subject: [PATCH] feat: captioned stickers go to the docked media
  11 files changed, 480 insertions(+), 75 deletions(-)
 
 diff --git a/Telegram/SourceFiles/chat_helpers/gifs_list_widget.cpp b/Telegram/SourceFiles/chat_helpers/gifs_list_widget.cpp
-index dde97573cf4aa23f798aa2f230aece107e80acd6..0e85f63f0a609ae5d7876ba521f7e591d9d77bb2 100644
+index 7d9d07c2bf73081b3723a0b500bf6de3aaef40fc..785ac858397cbc9f993e612a4423e0039c9ddde9 100644
 --- a/Telegram/SourceFiles/chat_helpers/gifs_list_widget.cpp
 +++ b/Telegram/SourceFiles/chat_helpers/gifs_list_widget.cpp
-@@ -42,6 +42,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
- #include "ui/painter.h"
+@@ -41,6 +41,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/widgets/popup_menu.h"
  #include "window/window_session_controller.h"
  #include "tele/tele_confirm_send.h"
 +#include "tele/tele_docked_media.h"
@@ -49,7 +49,7 @@ index dde97573cf4aa23f798aa2f230aece107e80acd6..0e85f63f0a609ae5d7876ba521f7e591
  	// In case we're adding items after FillSendMenu we have
  	// to pass nullptr for showForEffect and attach selector later.
 diff --git a/Telegram/SourceFiles/chat_helpers/stickers_list_widget.cpp b/Telegram/SourceFiles/chat_helpers/stickers_list_widget.cpp
-index a9fad123367a796e9673811987fdde50647a6157..1b96305aebb7affdf670ac64cb746340565dac6c 100644
+index 926e242a0047620efe5ecd7b0e491bba642bfeac..eeecad136490e4e143ca6248f052eee409d7b9a4 100644
 --- a/Telegram/SourceFiles/chat_helpers/stickers_list_widget.cpp
 +++ b/Telegram/SourceFiles/chat_helpers/stickers_list_widget.cpp
 @@ -60,6 +60,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
@@ -60,7 +60,7 @@ index a9fad123367a796e9673811987fdde50647a6157..1b96305aebb7affdf670ac64cb746340
  #include "tele/tele_view_tl.h"
  #include "tele/tele_past_limit.h"
  #include "tele/tele_sticker_captions.h"
-@@ -3107,7 +3108,13 @@ base::unique_qptr<Ui::PopupMenu> StickersListWidget::fillContextMenu(
+@@ -3129,7 +3130,13 @@ base::unique_qptr<Ui::PopupMenu> StickersListWidget::fillContextMenu(
  	SendMenu::FillSendMenu(
  		menu,
  		nullptr, // showForEffect
@@ -76,10 +76,10 @@ index a9fad123367a796e9673811987fdde50647a6157..1b96305aebb7affdf670ac64cb746340
  		icons);
  	Tele::AddStickerCaptionAction(
 diff --git a/Telegram/SourceFiles/chat_helpers/tabbed_selector.h b/Telegram/SourceFiles/chat_helpers/tabbed_selector.h
-index 3b280aa6e8262a5a8339eef6d1fccf9033e55201..43d7c73509637f1fcaa8eb9ca5cc7dee6db21333 100644
+index f22028aa9332ffc0460fd6dc89ce48ab17b6bc3a..67643514751a6f49fb4ac9cbc183af322bf7cc5d 100644
 --- a/Telegram/SourceFiles/chat_helpers/tabbed_selector.h
 +++ b/Telegram/SourceFiles/chat_helpers/tabbed_selector.h
-@@ -68,6 +68,7 @@ struct FileChosen {
+@@ -70,6 +70,7 @@ struct FileChosen {
  	std::shared_ptr<Data::EmojiStatusCollectible> collectible;
  	TextWithTags caption;
  	bool needsCaption = false;
@@ -88,10 +88,10 @@ index 3b280aa6e8262a5a8339eef6d1fccf9033e55201..43d7c73509637f1fcaa8eb9ca5cc7dee
  
  struct PhotoChosen {
 diff --git a/Telegram/SourceFiles/history/history_widget.cpp b/Telegram/SourceFiles/history/history_widget.cpp
-index 6bcb78f5c99f4b1da552d8b8f5cb8791bc5a65de..c0b707d1c909090f00d995d7690318d10dc3be50 100644
+index 2fd1b9a3c45cba24a55d0d42434a0a5148a54e79..00ff201d14b7fcd6b3af0966fa0cb03c525ddf1c 100644
 --- a/Telegram/SourceFiles/history/history_widget.cpp
 +++ b/Telegram/SourceFiles/history/history_widget.cpp
-@@ -646,6 +646,15 @@ HistoryWidget::HistoryWidget(
+@@ -654,6 +654,15 @@ HistoryWidget::HistoryWidget(
  					Api::SendOptions options) {
  				sendingFilesConfirmed(std::move(bundle), options);
  			},
@@ -107,8 +107,8 @@ index 6bcb78f5c99f4b1da552d8b8f5cb8791bc5a65de..c0b707d1c909090f00d995d7690318d1
  			.sendMenuDetails = [=] { return sendMenuDetails(); },
  		});
  	_teleFieldResize = std::make_unique<Tele::FieldResize>(
-@@ -2797,7 +2806,13 @@ void HistoryWidget::fileChosen(ChatHelpers::FileChosen &&data) {
- 			Data::InsertCustomEmoji(_field.data(), data.document);
+@@ -2804,7 +2813,13 @@ void HistoryWidget::fileChosen(ChatHelpers::FileChosen &&data) {
+ 			ChatHelpers::InsertEmojiFromPicker(_field.data(), data);
  		}
  	} else if (_history) {
 -		if (data.needsCaption) {
@@ -123,10 +123,10 @@ index 6bcb78f5c99f4b1da552d8b8f5cb8791bc5a65de..c0b707d1c909090f00d995d7690318d1
  			const auto from = data.messageSendingFrom;
  			Ui::SendGifWithCaption(
 diff --git a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
-index 29affdc02eeba72960abb864b3355bbdeeb318c1..7cb2b0a7d6a76de69a30b2e6e59a94d44a8e4972 100644
+index 35c6f84b0cd9a62d9061f8e8533e7887cc922501..253f876bf0be453a6123a0a3a57944d8c72202db 100644
 --- a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
 +++ b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
-@@ -1652,6 +1652,16 @@ void ComposeControls::setupTeleDocked() {
+@@ -1698,6 +1698,16 @@ void ComposeControls::setupTeleDocked() {
  					_sendAsFileConfirmed(std::move(bundle), options);
  				}
  			},
@@ -143,8 +143,8 @@ index 29affdc02eeba72960abb864b3355bbdeeb318c1..7cb2b0a7d6a76de69a30b2e6e59a94d4
  			.sendMenuDetails = [=] { return sendMenuDetails(); },
  			.scheduled = (_mode == Mode::Scheduled),
  		});
-@@ -4297,6 +4307,12 @@ void ComposeControls::initTabbedSelector() {
- 				Data::InsertCustomEmoji(_field, data.document);
+@@ -4446,6 +4456,12 @@ void ComposeControls::initTabbedSelector() {
+ 				ChatHelpers::InsertEmojiFromPicker(_field, data);
  			}
  		} else if (data.needsCaption && _history) {
 +			if ((data.document->sticker() || data.teleAttach)
@@ -157,10 +157,10 @@ index 29affdc02eeba72960abb864b3355bbdeeb318c1..7cb2b0a7d6a76de69a30b2e6e59a94d4
  			const auto from = data.messageSendingFrom;
  			Ui::SendGifWithCaption(
 diff --git a/Telegram/SourceFiles/history/view/history_view_scheduled_section.cpp b/Telegram/SourceFiles/history/view/history_view_scheduled_section.cpp
-index 182c9a88df1afd4f1b1b31c4c1bca30490070ef5..d30282f4cbf328b5f40e1281764267894334d3d2 100644
+index bec1d259f8bf9bed89ccffed6a6a029f8ab68f59..81492151b6c9b696c3288f7c8d790ed5e3a41e59 100644
 --- a/Telegram/SourceFiles/history/view/history_view_scheduled_section.cpp
 +++ b/Telegram/SourceFiles/history/view/history_view_scheduled_section.cpp
-@@ -477,6 +477,10 @@ void ScheduledWidget::setupComposeControls() {
+@@ -482,6 +482,10 @@ void ScheduledWidget::setupComposeControls() {
  			messageToSend.textWithTags = data.caption;
  			sendExistingDocument(document, std::move(messageToSend));
  		});

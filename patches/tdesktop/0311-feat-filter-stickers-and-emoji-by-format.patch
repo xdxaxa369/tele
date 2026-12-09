@@ -11,22 +11,22 @@ Subject: [PATCH] feat: filter stickers and emoji by format
  .../chat_helpers/emoji_list_widget.h          |   6 +
  .../chat_helpers/stickers_list_widget.cpp     |  50 ++
  .../chat_helpers/stickers_list_widget.h       |   6 +
- .../settings/sections/settings_chat.cpp       |   2 +
+ .../settings/sections/settings_stickers.cpp   |   5 +
  .../SourceFiles/settings/settings_tele.cpp    |   4 +
  Telegram/SourceFiles/tele/tele_options.cpp    |  21 +
  Telegram/SourceFiles/tele/tele_options.h      |   3 +
  .../SourceFiles/tele/tele_settings_io.cpp     |   1 +
  .../SourceFiles/tele/tele_sticker_formats.cpp | 641 ++++++++++++++++++
  .../SourceFiles/tele/tele_sticker_formats.h   | 111 +++
- 14 files changed, 1167 insertions(+), 19 deletions(-)
+ 14 files changed, 1170 insertions(+), 19 deletions(-)
  create mode 100644 Telegram/SourceFiles/tele/tele_sticker_formats.cpp
  create mode 100644 Telegram/SourceFiles/tele/tele_sticker_formats.h
 
 diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
-index c8667a10df765d2b2e6bd0baf56c6a3c60bbf128..08f377a3e41570090c16e040bfdd1aa5c1aec99b 100644
+index b8c130f1ce6d80822da9ee200ec8700f33c7a60b..65d42af1c43409fed37e78a28531406b97ff458e 100644
 --- a/Telegram/CMakeLists.txt
 +++ b/Telegram/CMakeLists.txt
-@@ -3383,6 +3383,8 @@ PRIVATE
+@@ -3461,6 +3461,8 @@ PRIVATE
      tele/tele_start_param.h
      tele/tele_sticker_captions.cpp
      tele/tele_sticker_captions.h
@@ -36,7 +36,7 @@ index c8667a10df765d2b2e6bd0baf56c6a3c60bbf128..08f377a3e41570090c16e040bfdd1aa5
      tele/tele_sticker_truth.h
      tele/tele_table_selection.cpp
 diff --git a/Telegram/SourceFiles/boxes/stickers_box.cpp b/Telegram/SourceFiles/boxes/stickers_box.cpp
-index bde70145603cb741d8becc1e4f8d5caf3e47cdd1..44c6be4163ee1ec18268fea7065d430d712f8a11 100644
+index 8f652363d06986a0bf3c1e0735f8dc2a36e3b08a..7a6a2b950a46849cd7033cb0ab48c897911059cd 100644
 --- a/Telegram/SourceFiles/boxes/stickers_box.cpp
 +++ b/Telegram/SourceFiles/boxes/stickers_box.cpp
 @@ -25,6 +25,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
@@ -222,7 +222,7 @@ index bde70145603cb741d8becc1e4f8d5caf3e47cdd1..44c6be4163ee1ec18268fea7065d430d
  			icon.paint(
  				p,
  				_st.photoPosition.x(),
-@@ -2022,7 +2085,10 @@ void StickersBox::Inner::updateSelected() {
+@@ -2031,7 +2094,10 @@ void StickersBox::Inner::updateSelected() {
  			} else {
  				actionSel = -1;
  			}
@@ -234,7 +234,7 @@ index bde70145603cb741d8becc1e4f8d5caf3e47cdd1..44c6be4163ee1ec18268fea7065d430d
  				const auto dragAreaWidth = _st.photoPosition.x()
  					+ st::stickersReorderIcon.width()
  					+ st::stickersReorderSkip;
-@@ -2179,9 +2245,12 @@ void StickersBox::Inner::checkGroupLevel(Fn<void()> done) {
+@@ -2188,9 +2254,12 @@ void StickersBox::Inner::checkGroupLevel(Fn<void()> done) {
  }
  
  void StickersBox::Inner::setRowRemovedBySetId(uint64 setId, bool removed) {
@@ -247,7 +247,7 @@ index bde70145603cb741d8becc1e4f8d5caf3e47cdd1..44c6be4163ee1ec18268fea7065d430d
  	}
  }
  
-@@ -2427,7 +2496,8 @@ void StickersBox::Inner::rebuildMegagroupSet() {
+@@ -2436,7 +2505,8 @@ void StickersBox::Inner::rebuildMegagroupSet() {
  }
  
  void StickersBox::Inner::rebuild(bool masks) {
@@ -257,7 +257,7 @@ index bde70145603cb741d8becc1e4f8d5caf3e47cdd1..44c6be4163ee1ec18268fea7065d430d
  
  	if (_megagroupSet) {
  		_itemsTop += st::groupStickersFieldPadding.top()
-@@ -2477,7 +2547,7 @@ void StickersBox::Inner::rebuild(bool masks) {
+@@ -2486,7 +2556,7 @@ void StickersBox::Inner::rebuild(bool masks) {
  			? tr::lng_emoji_group_from_your(tr::now)
  			: tr::lng_stickers_group_from_your(tr::now));
  		updateControlsGeometry();
@@ -266,7 +266,7 @@ index bde70145603cb741d8becc1e4f8d5caf3e47cdd1..44c6be4163ee1ec18268fea7065d430d
  		const auto cloudIt = sets.find((_section == Section::Masks)
  			? Data::Stickers::CloudRecentAttachedSetId
  			: Data::Stickers::CloudRecentSetId); // Section::Installed.
-@@ -2762,9 +2832,9 @@ Data::StickersSetFlags StickersBox::Inner::fillSetFlags(
+@@ -2771,9 +2841,9 @@ Data::StickersSetFlags StickersBox::Inner::fillSetFlags(
  template <typename Check>
  StickersSetsOrder StickersBox::Inner::collectSets(Check check) const {
  	auto result = StickersSetsOrder();
@@ -279,7 +279,7 @@ index bde70145603cb741d8becc1e4f8d5caf3e47cdd1..44c6be4163ee1ec18268fea7065d430d
  			result.push_back(row->set->id);
  		}
  	}
-@@ -2809,6 +2879,7 @@ void StickersBox::Inner::repaintRow(int index) {
+@@ -2818,6 +2888,7 @@ void StickersBox::Inner::repaintRow(int index) {
  }
  
  void StickersBox::Inner::setFullOrder(const StickersSetsOrder &order) {
@@ -287,7 +287,7 @@ index bde70145603cb741d8becc1e4f8d5caf3e47cdd1..44c6be4163ee1ec18268fea7065d430d
  	for (const auto setId : order) {
  		const auto index = getRowIndex(setId);
  		if (index >= 0) {
-@@ -2823,9 +2894,11 @@ void StickersBox::Inner::setFullOrder(const StickersSetsOrder &order) {
+@@ -2832,9 +2903,11 @@ void StickersBox::Inner::setFullOrder(const StickersSetsOrder &order) {
  }
  
  void StickersBox::Inner::setRemovedSets(const StickersSetsOrder &removed) {
@@ -299,7 +299,7 @@ index bde70145603cb741d8becc1e4f8d5caf3e47cdd1..44c6be4163ee1ec18268fea7065d430d
  }
  
  void StickersBox::Inner::visibleTopBottomUpdated(
-@@ -2896,6 +2969,172 @@ void StickersBox::Inner::updateScrollbarWidth() {
+@@ -2905,6 +2978,172 @@ void StickersBox::Inner::updateScrollbarWidth() {
  	}
  }
  
@@ -488,10 +488,10 @@ index 3b011d7cb98191560cb0c8b3e040c19ce4ce47c6..ca856660fa2bb7ba144e8354f5b45b32
  
  	[[nodiscard]] Main::Session &session() const;
 diff --git a/Telegram/SourceFiles/chat_helpers/emoji_list_widget.cpp b/Telegram/SourceFiles/chat_helpers/emoji_list_widget.cpp
-index 8f7c140713afc8913e02b32c02ab927f5a1f3a4b..3f242279dab06400a55ba5d2eba0e7d1e8d1a5bd 100644
+index a6828988b474d040624d3b8f8ae65b960ffbc1db..1e007c146554b146df1ca04443ec84aaf7b444bb 100644
 --- a/Telegram/SourceFiles/chat_helpers/emoji_list_widget.cpp
 +++ b/Telegram/SourceFiles/chat_helpers/emoji_list_widget.cpp
-@@ -59,6 +59,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+@@ -61,6 +61,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
  #include "window/window_session_controller.h"
  #include "tele/tele_message_menu.h"
  #include "tele/tele_pin_sets.h"
@@ -499,7 +499,7 @@ index 8f7c140713afc8913e02b32c02ab927f5a1f3a4b..3f242279dab06400a55ba5d2eba0e7d1
  #include "tele/tele_view_tl.h"
  #include "tele/scripting/tele_script_panels.h"
  
-@@ -674,12 +675,66 @@ void EmojiListWidget::setupSearch() {
+@@ -678,12 +679,66 @@ void EmojiListWidget::setupSearch() {
  		});
  		_searchQueries.fire_copy(_nextSearchQuery);
  	}, session, type);
@@ -566,7 +566,7 @@ index 8f7c140713afc8913e02b32c02ab927f5a1f3a4b..3f242279dab06400a55ba5d2eba0e7d1
  }
  
  void EmojiListWidget::refreshSearchColors() {
-@@ -728,6 +783,8 @@ void EmojiListWidget::applyNextSearchQuery() {
+@@ -732,6 +787,8 @@ void EmojiListWidget::applyNextSearchQuery() {
  			_searchShortcutsScroll = 0;
  			_searchShortcutsScrollMax = 0;
  			_searchShortcutsDragging = false;
@@ -575,7 +575,7 @@ index 8f7c140713afc8913e02b32c02ab927f5a1f3a4b..3f242279dab06400a55ba5d2eba0e7d1
  		}
  		resizeToWidth(width());
  		_recentShownCount = searching
-@@ -1173,6 +1230,7 @@ void EmojiListWidget::showSearchResults() {
+@@ -1177,6 +1234,7 @@ void EmojiListWidget::showSearchResults() {
  		}
  		fillCloudSearchResults();
  	}
@@ -584,10 +584,10 @@ index 8f7c140713afc8913e02b32c02ab927f5a1f3a4b..3f242279dab06400a55ba5d2eba0e7d1
  	resizeToWidth(width());
  	_recentShownCount = _searchResults.size();
 diff --git a/Telegram/SourceFiles/chat_helpers/emoji_list_widget.h b/Telegram/SourceFiles/chat_helpers/emoji_list_widget.h
-index c9257e17d0b242b2e5a71d5348397e1bb9c8b499..7dce673bf71fdaa9f679bfa04dfabe1b2163ad06 100644
+index cbb0d6cb4bd1d3b52afa16f05e4bb1d213279479..b055e0418d554f3e3509b6ab92fe13d80af3151e 100644
 --- a/Telegram/SourceFiles/chat_helpers/emoji_list_widget.h
 +++ b/Telegram/SourceFiles/chat_helpers/emoji_list_widget.h
-@@ -26,6 +26,10 @@ namespace Core {
+@@ -27,6 +27,10 @@ namespace Core {
  struct RecentEmojiId;
  } // namespace Core
  
@@ -598,7 +598,7 @@ index c9257e17d0b242b2e5a71d5348397e1bb9c8b499..7dce673bf71fdaa9f679bfa04dfabe1b
  namespace Data {
  class StickersSet;
  } // namespace Data
-@@ -333,6 +337,7 @@ private:
+@@ -341,6 +345,7 @@ private:
  	void unloadCustomIn(const SectionInfo &info);
  
  	void setupSearch();
@@ -606,7 +606,7 @@ index c9257e17d0b242b2e5a71d5348397e1bb9c8b499..7dce673bf71fdaa9f679bfa04dfabe1b
  	[[nodiscard]] std::vector<EmojiPtr> collectPlainSearchResults();
  	void appendPremiumSearchResults();
  	void sendSearchRequest();
-@@ -508,6 +513,7 @@ private:
+@@ -521,6 +526,7 @@ private:
  	QMargins _mediaPreviewMargins;
  	bool _mediaPreviewPanelStyle = true;
  	std::unique_ptr<Ui::TabbedSearch> _search;
@@ -615,7 +615,7 @@ index c9257e17d0b242b2e5a71d5348397e1bb9c8b499..7dce673bf71fdaa9f679bfa04dfabe1b
  	const int _staticCount = 0;
  	StickersListFooter *_footer = nullptr;
 diff --git a/Telegram/SourceFiles/chat_helpers/stickers_list_widget.cpp b/Telegram/SourceFiles/chat_helpers/stickers_list_widget.cpp
-index 43fe3849aafa3e745ab4d5b5325657225418aa75..52e149165fc7ce09a54bec85985347442c3e9879 100644
+index b45b25956bb1a56b109c3dd7218b1ea760edb819..746e0ca10390d95cdbd2152f791bfe4464a8969e 100644
 --- a/Telegram/SourceFiles/chat_helpers/stickers_list_widget.cpp
 +++ b/Telegram/SourceFiles/chat_helpers/stickers_list_widget.cpp
 @@ -64,6 +64,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
@@ -626,7 +626,7 @@ index 43fe3849aafa3e745ab4d5b5325657225418aa75..52e149165fc7ce09a54bec8598534744
  #include "tele/scripting/tele_script_panels.h"
  
  #include "styles/style_chat_helpers.h"
-@@ -906,6 +907,7 @@ void StickersListWidget::refreshSearchRows(
+@@ -915,6 +916,7 @@ void StickersListWidget::refreshSearchRows(
  			fillFoundStickersRow(foundStickersIt->second);
  		}
  	}
@@ -634,7 +634,7 @@ index 43fe3849aafa3e745ab4d5b5325657225418aa75..52e149165fc7ce09a54bec8598534744
  	if (!cloudSets && _searchNextQuery.isEmpty()) {
  		showStickerSet(!_mySets.empty()
  			? _mySets[0].id
-@@ -3266,6 +3268,9 @@ base::unique_qptr<Ui::PopupMenu> FillStickerSetContextMenu(
+@@ -3288,6 +3290,9 @@ base::unique_qptr<Ui::PopupMenu> FillStickerSetContextMenu(
  		},
  		&icons.menuSetCopyLink);
  	Tele::AddViewTlAction(menu.get(), show, set->identifier());
@@ -644,7 +644,7 @@ index 43fe3849aafa3e745ab4d5b5325657225418aa75..52e149165fc7ce09a54bec8598534744
  	if (installed) {
  		menu->addSeparator();
  		menu->addAction(
-@@ -4432,6 +4437,51 @@ void StickersListWidget::setupSearch() {
+@@ -4466,6 +4471,51 @@ void StickersListWidget::setupSearch() {
  	_search = MakeSearch(this, st(), [=](std::vector<QString> &&query) {
  		applySearchQuery(std::move(query));
  	}, session, type);
@@ -697,10 +697,10 @@ index 43fe3849aafa3e745ab4d5b5325657225418aa75..52e149165fc7ce09a54bec8598534744
  
  void StickersListWidget::applySearchQuery(std::vector<QString> &&query) {
 diff --git a/Telegram/SourceFiles/chat_helpers/stickers_list_widget.h b/Telegram/SourceFiles/chat_helpers/stickers_list_widget.h
-index 2ce2400182da8977a69471f36ee5d0e9de13e980..3f724284bea4350b771c1317b652c4845bdc6139 100644
+index b926f38d22d010b6d902e42cb0edd8ef9664f51f..44ba5075802c663b44310418793fcbf5298520e5 100644
 --- a/Telegram/SourceFiles/chat_helpers/stickers_list_widget.h
 +++ b/Telegram/SourceFiles/chat_helpers/stickers_list_widget.h
-@@ -46,6 +46,10 @@ class DocumentMedia;
+@@ -47,6 +47,10 @@ class DocumentMedia;
  class StickersSet;
  } // namespace Data
  
@@ -711,7 +711,7 @@ index 2ce2400182da8977a69471f36ee5d0e9de13e980..3f724284bea4350b771c1317b652c484
  namespace Media::Clip {
  class ReaderPointer;
  enum class Notification;
-@@ -280,6 +284,7 @@ private:
+@@ -281,6 +285,7 @@ private:
  		bool skipPremium);
  
  	void setupSearch();
@@ -719,7 +719,7 @@ index 2ce2400182da8977a69471f36ee5d0e9de13e980..3f724284bea4350b771c1317b652c484
  	void preloadMoreOfficial();
  	QSize boundingBoxSize() const;
  
-@@ -500,6 +505,7 @@ private:
+@@ -502,6 +507,7 @@ private:
  	const ComposeFeatures _features;
  	Ui::RoundRect _overBg;
  	std::unique_ptr<Ui::TabbedSearch> _search;
@@ -727,26 +727,29 @@ index 2ce2400182da8977a69471f36ee5d0e9de13e980..3f724284bea4350b771c1317b652c484
  	MTP::Sender _api;
  	std::unique_ptr<LocalStickersManager> _localSetsManager;
  	ChannelData *_megagroupSet = nullptr;
-diff --git a/Telegram/SourceFiles/settings/sections/settings_chat.cpp b/Telegram/SourceFiles/settings/sections/settings_chat.cpp
-index d089c20ba0eaab6b5c79489432d6e409e4fe0201..7d606df004e5c77d1a85ea7c8e2564045555def7 100644
---- a/Telegram/SourceFiles/settings/sections/settings_chat.cpp
-+++ b/Telegram/SourceFiles/settings/sections/settings_chat.cpp
-@@ -75,6 +75,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
- #include "window/window_adaptive.h"
- #include "window/window_controller.h"
- #include "window/window_session_controller.h"
+diff --git a/Telegram/SourceFiles/settings/sections/settings_stickers.cpp b/Telegram/SourceFiles/settings/sections/settings_stickers.cpp
+index 9369f24264ffda96b654e074f89421d590bdba2e..e6c110d4c18ceb8b4887694e6c74a4163a60f182 100644
+--- a/Telegram/SourceFiles/settings/sections/settings_stickers.cpp
++++ b/Telegram/SourceFiles/settings/sections/settings_stickers.cpp
+@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "settings/sections/settings_stickers.h"
+ 
 +#include "tele/tele_sticker_formats.h"
- 
- #include "styles/style_chat_helpers.h" // stickersRemove
- #include "styles/style_dialogs.h"
-@@ -1485,6 +1486,7 @@ void SetupStickersEmoji(
- 			{ .rippleShape = true },
- 		} });
- 	}
-+	Tele::AddEmojiSetsButton(container, controller);
- 
- 	const auto emojiSetsButton = AddButtonWithIcon(
- 		container,
++
+ #include "apiwrap.h"
+ #include "boxes/sticker_pack_creator_box.h"
+ #include "chat_helpers/emoji_sets_manager.h"
+@@ -607,6 +609,9 @@ void FillEmoji(
+ 			.icon = { &st::settingsStickersArchived },
+ 		},
+ 		type);
++	if (const auto container = builder.container()) {
++		Tele::AddEmojiSetsButton(container, controller);
++	}
+ 	builder.addButton({
+ 		.id = u"chat/emoji-sets"_q,
+ 		.title = tr::lng_emoji_manage_sets(),
 diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
 index 7f3cd82669c347ffd89e8faa45366013a10ef121..c778c7abccd6be9dd56ffcc2621ad1c20ee79645 100644
 --- a/Telegram/SourceFiles/settings/settings_tele.cpp

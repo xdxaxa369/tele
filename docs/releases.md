@@ -2,40 +2,52 @@
 
 every tele patch, grouped by the release that brought it, newest first. [features](features.md) has the same rows grouped by settings page. release notes and the in-app what's new are made from these rows, so their format is strict: see [the patch row](development.md#the-patch-row).
 
-all 427 patches, newest release first.
+all 436 patches, newest release first.
 
-### QT (Quantum-Tele) v7.5.1.5
+### QT (Quantum-Tele) v7.5.2.1
+
+Telegram Desktop 7.5.2 now includes Tele’s fix for wrapped text in tables.
 
 | # | what it does | where to toggle |
 |---|---|---|
-| [409](../patches/tdesktop/0409-fix-support-mentions-replies-and-forwarding-in-encry.patch) | open mentions, read decrypted reply previews, send stickers and choose how to forward into an encrypted chat | with 397 |
+| [408](../patches/tdesktop/0408-fix-support-mentions-replies-and-forwarding-in-encry.patch) | open mentions, read decrypted reply previews, send stickers and choose how to forward into an encrypted chat | with 396 |
+| [409](../patches/tdesktop/0409-fix-retry-file-parts-on-active-upload-sessions.patch) | retry interrupted file parts using an active upload connection | always on |
+| [410](../patches/tdesktop/0410-fix-render-tele-features-on-telegram-desktop-7.5.2.patch) | draw Tele chat controls and encrypted previews with the updated desktop renderer | always on |
+| [411](../patches/tdesktop/0411-fix-keep-disappearing-round-videos-protected-from-sc.patch) | preserve screen protection for disappearing round videos | always on |
+| [412](../patches/tdesktop/0412-fix-adapt-export-test-fixtures-to-telegram-desktop-7.patch) | check message export against the current Telegram message types | always on |
+| [413](../patches/tdesktop/0413-fix-link-native-export-settings-and-editor-tests.patch) | check export and editor behavior with the QT settings used in the desktop client | always on |
+| [414](../patches/tdesktop/0414-fix-preserve-custom-reaction-selection-on-telegram-d.patch) | keep the custom reaction strip available in the updated message menu | with 233 |
+| [415](../patches/tdesktop/0415-fix-preserve-reply-quotes-alongside-native-message-s.patch) | keep reply quotes consistent when showing a message summary | with 345 |
+| [416](../patches/tdesktop/0416-fix-draw-scripted-messages-with-the-chat-paint-conte.patch) | draw messages styled by scripts with the current chat colors | scripting |
+| [417](../patches/tdesktop/0417-fix-refresh-highlights-when-searching-tele-settings.patch) | refresh highlighted controls when switching versions or searching in What’s new | settings > tele > what’s new |
+| [418](../patches/tdesktop/0418-fix-test-bot-invitations-and-branded-export-notices.patch) | check message export against the current Telegram message types | always on |
 
 ### QT (Quantum-Tele) v7.5.1.4
 
 | # | what it does | where to toggle |
 |---|---|---|
-| [404](../patches/tdesktop/0404-feat-collapse-encrypted-messages-in-expandable-quote.patch) | show encrypted text in a collapsed quote that readers can expand | with 397 |
-| [405](../patches/tdesktop/0405-fix-keep-decrypted-chat-bubbles-stable-on-send-and-r.patch) | keep earlier decrypted messages in place when sending or receiving a new message | with 397 |
-| [406](../patches/tdesktop/0406-feat-install-signed-windows-updates-in-qt.patch) | check for signed Windows updates in QT and restart to install them | QT → updates → update automatically, off |
-| [407](../patches/tdesktop/0407-fix-show-the-remaining-group-slow-mode-wait.patch) | show the time left in a group's slow mode countdown | always on |
-| [408](../patches/tdesktop/0408-fix-wait-for-delivery-between-encrypted-message-part.patch) | wait for confirmation before sending the next part of an encrypted message and pause for any wait Telegram reports | with 397 |
+| [403](../patches/tdesktop/0403-feat-collapse-encrypted-messages-in-expandable-quote.patch) | show encrypted text in a collapsed quote that readers can expand | with 396 |
+| [404](../patches/tdesktop/0404-fix-keep-decrypted-chat-bubbles-stable-on-send-and-r.patch) | keep earlier decrypted messages in place when sending or receiving a new message | with 396 |
+| [405](../patches/tdesktop/0405-feat-install-signed-windows-updates-in-qt.patch) | check for signed Windows updates in QT and restart to install them | QT → updates → update automatically, off |
+| [406](../patches/tdesktop/0406-fix-show-the-remaining-group-slow-mode-wait.patch) | show the time left in a group's slow mode countdown | always on |
+| [407](../patches/tdesktop/0407-fix-wait-for-delivery-between-encrypted-message-part.patch) | wait for confirmation before sending the next part of an encrypted message and pause for any wait Telegram reports | with 396 |
 
 ### QT (Quantum-Tele) v7.5.1.3
 
 | # | what it does | where to toggle |
 |---|---|---|
-| [402](../patches/tdesktop/0402-fix-keep-deleted-messages-across-accounts-and-chat-t.patch) | retain deleted messages per account, including when a deletion arrives before the message; kept copies survive chat auto-delete and default to staying after restart | QT → messages → keep deleted messages, off |
-| [403](../patches/tdesktop/0403-feat-calculate-math-units-and-telegram-stars-on-devi.patch) | calculate arithmetic and unit conversions locally, including a fixed 1,000 Telegram Stars to 15 USD rate; type `90 mins=` for an inline result | QT → sending → calculate with calcmula.app → calculate on this device first, off |
+| [401](../patches/tdesktop/0401-fix-keep-deleted-messages-across-accounts-and-chat-t.patch) | retain deleted messages per account, including when a deletion arrives before the message; kept copies survive chat auto-delete and default to staying after restart | QT → messages → keep deleted messages, off |
+| [402](../patches/tdesktop/0402-feat-calculate-math-units-and-telegram-stars-on-devi.patch) | calculate arithmetic and unit conversions locally, including a fixed 1,000 Telegram Stars to 15 USD rate; type `90 mins=` for an inline result | QT → sending → calculate with calcmula.app → calculate on this device first, off |
 
 ### QT (Quantum-Tele) preview
 
 | # | what it does | where to toggle |
 |---|---|---|
-| [397](../patches/tdesktop/0397-feat-encrypt-private-messages-and-files.patch) | encrypt messages and files in private chats and saved messages, with verified keys, local search and password-protected backups | QT → debug → encrypted messages (experimental), off |
-| [398](../patches/tdesktop/0398-feat-run-quantum-tele-alongside-existing-windows-cli.patch) | run QT alongside other Windows clients with its own shortcuts, notifications, link handler and manual updates | always on |
-| [399](../patches/tdesktop/0399-feat-simplify-encryption-setup-and-key-backups.patch) | shorter encryption dialogs, fingerprint verification and direct password-protected key backup and restore | chat → ⋯ → encryption |
-| [400](../patches/tdesktop/0400-fix-keep-manually-deleted-messages-until-their-auto-.patch) | first version of timed-chat retention; patch 402 removes the chat deadline from kept copies | QT → messages → keep deleted messages |
-| [401](../patches/tdesktop/0401-feat-use-the-black-telegram-plane-for-qt-on-windows.patch) | use the Telegram paper plane on a black circle as the QT icon on Windows | default icon |
+| [396](../patches/tdesktop/0396-feat-encrypt-private-messages-and-files.patch) | encrypt messages and files in private chats and saved messages, with verified keys, local search and password-protected backups | QT → debug → encrypted messages (experimental), off |
+| [397](../patches/tdesktop/0397-feat-run-quantum-tele-alongside-existing-windows-cli.patch) | run QT alongside other Windows clients with its own shortcuts, notifications, link handler and manual updates | always on |
+| [398](../patches/tdesktop/0398-feat-simplify-encryption-setup-and-key-backups.patch) | shorter encryption dialogs, fingerprint verification and direct password-protected key backup and restore | chat → ⋯ → encryption |
+| [399](../patches/tdesktop/0399-fix-keep-manually-deleted-messages-until-their-auto-.patch) | first version of timed-chat retention; patch 401 removes the chat deadline from kept copies | QT → messages → keep deleted messages |
+| [400](../patches/tdesktop/0400-feat-use-the-black-telegram-plane-for-qt-on-windows.patch) | use the Telegram paper plane on a black circle as the QT icon on Windows | default icon |
 
 ### [tele 32](https://github.com/gettele/desktop/releases/tag/v7.5.1-tele.32)
 
@@ -49,30 +61,29 @@ all 427 patches, newest release first.
 | [374](../patches/tdesktop/0374-fix-people-and-channels-seen-in-comments-and-news-lo.patch) | people and channels you only meet in comments or news open their real profile, instead of "last seen a long time ago" or "1 subscriber" | always on |
 | [375](../patches/tdesktop/0375-feat-customize-the-side-menu.patch) | the side menu joins the menu editor: reorder, hide, rename and re-icon its items, add any tele option as a switch, settings pages, telegram switches and your own buttons to a person, chat, message or link, and put badges with your own text and color on any item, telegram's "new" included | tele → menus |
 | [376](../patches/tdesktop/0376-fix-deleting-one-photo-of-an-album-marks-only-that-p.patch) | deleting one photo of an album fades only that photo, or gives it a trash badge with the trash icon option. the whole album is marked only when every part of it is deleted | with 19 |
-| [377](../patches/tdesktop/0377-fix-table-cells-grow-to-fit-their-wrapped-text.patch) | table cells in articles and markdown files grow to fit their wrapped text instead of spilling into the next row | always on |
-| [378](../patches/tdesktop/0378-feat-customize-the-tray-menu.patch) | the tray menu joins the menu editor: reorder, hide and rename its items, both states of show/hide and notifications included, add tele options and telegram switches with a checkmark, settings pages and your own buttons, with icons on windows | tele → menus |
-| [379](../patches/tdesktop/0379-fix-the-media-viewer-catches-its-shortcuts-only-whil.patch) | the media viewer no longer catches ctrl+f, ctrl+0 and ctrl+s pressed in the main window | always on |
-| [380](../patches/tdesktop/0380-fix-docked-media-shows-the-size-of-trimmed-videos.patch) | docked media shows the estimated size of a trimmed video, marked with ~ | with 105 |
-| [381](../patches/tdesktop/0381-fix-settings-that-need-a-restart-apply-on-the-first-.patch) | settings that need a restart, like tele's language or turning off widgets, take effect on the first restart instead of the second | always on |
-| [382](../patches/tdesktop/0382-feat-round-window-corners-on-windows-10.patch) | rounded corners for the main window and its shadow on windows 10, in beta | tele → interface, off |
-| [383](../patches/tdesktop/0383-fix-picking-a-custom-tray-icon-turns-off-the-monochr.patch) | picking your own tray icon turns off telegram's monochrome tray icon, which used to win over it | with 82 |
-| [384](../patches/tdesktop/0384-fix-tele-settings-search-results-no-longer-overlap-l.patch) | long titles in tele's settings search, like in russian, no longer overlap their descriptions | with 40 |
-| [385](../patches/tdesktop/0385-chore-say-that-selecting-several-chats-takes-alt-cli.patch) | select several chats says it takes over alt+click from chat previews | with 163 |
-| [386](../patches/tdesktop/0386-feat-edit-the-caption-of-an-uploading-message-in-the.patch) | with media attached above the field, editing the caption of a message that is still uploading happens in the field instead of a box | with 105 |
-| [387](../patches/tdesktop/0387-feat-ask-a-question-opens-the-tele-support-bot-tele-.patch) | ask a question opens the tele support bot @teleAppSupportBot, and telegram features becomes tele updates and opens @teleAppUpdates | always on |
-| [388](../patches/tdesktop/0388-feat-accept-updates-from-gettele-desktop-too.patch) | updates also come from github.com/gettele/desktop, ready for this repository's move | with 6 |
-| [389](../patches/tdesktop/0389-feat-scripting-follows-telegram-7.5.patch) | scripting catches up with telegram 7.5: rich messages go through the send hook, new draft fields stay behind the drafts grant, silent sending per chat survives scripts, checklists, video streams and widgets get their own media types, 230 menu icons with a fallback for unknown names, and script menu items show only in their own account's window | with 300 |
-| [390](../patches/tdesktop/0390-fix-tighten-script-permissions-and-file-access.patch) | scripts ask for stronger grants: tiers follow what a grant can do and the consent box sorts by them, it warns when a script can read your data and send it out, file access can't reach tele's folders, other clients' data, shortcuts or network shares, money, passwords and login stay hidden from scripts, and install links must use https | with 300 |
-| [391](../patches/tdesktop/0391-feat-scripts-can-provide-ai-read-money-and-use-topic.patch) | scripts can answer telegram's translate, summarize, rewrite and transcribe buttons without premium, read the money balance and incoming transfers, know the open topic, vote in polls, tick checklists, post video stories and open more settings pages | with 300 |
-| [392](../patches/tdesktop/0392-feat-app-wide-scripts-version-checks-and-localized-s.patch) | app-wide scripts run once for the whole app and reach every account, tg.version and a minimum tele version, and script names and descriptions in several languages | with 300 |
-| [393](../patches/tdesktop/0393-feat-zip-script-packages-and-hook-timing.patch) | scripts install and update from zip packages with their assets, and the scripts manager shows how much time each script spends in its hooks | with 300 |
-| [394](../patches/tdesktop/0394-feat-streaming-fetch-and-abort-signals-for-scripts.patch) | scripts get streaming fetch with the web's Response, Headers, Blob and FormData, abort signals for calls, downloads, uploads, files and websockets, and fetch in workers | with 300 |
-| [395](../patches/tdesktop/0395-feat-choose-the-avatar-shape.patch) | avatars can be circles, rounded squares or squares everywhere, story rings and the online dot included | tele → interface, circle, needs a restart |
-| [396](../patches/tdesktop/0396-fix-ghost-reading-counts-read-messages-locally-and-t.patch) | with read receipts hidden, the unread counter drops as you scroll and the jump down button goes to the newest message | with 31 |
+| [377](../patches/tdesktop/0377-feat-customize-the-tray-menu.patch) | the tray menu joins the menu editor: reorder, hide and rename its items, both states of show/hide and notifications included, add tele options and telegram switches with a checkmark, settings pages and your own buttons, with icons on windows | tele → menus |
+| [378](../patches/tdesktop/0378-fix-the-media-viewer-catches-its-shortcuts-only-whil.patch) | the media viewer no longer catches ctrl+f, ctrl+0 and ctrl+s pressed in the main window | always on |
+| [379](../patches/tdesktop/0379-fix-docked-media-shows-the-size-of-trimmed-videos.patch) | docked media shows the estimated size of a trimmed video, marked with ~ | with 105 |
+| [380](../patches/tdesktop/0380-fix-settings-that-need-a-restart-apply-on-the-first-.patch) | settings that need a restart, like tele's language or turning off widgets, take effect on the first restart instead of the second | always on |
+| [381](../patches/tdesktop/0381-feat-round-window-corners-on-windows-10.patch) | rounded corners for the main window and its shadow on windows 10, in beta | tele → interface, off |
+| [382](../patches/tdesktop/0382-fix-picking-a-custom-tray-icon-turns-off-the-monochr.patch) | picking your own tray icon turns off telegram's monochrome tray icon, which used to win over it | with 82 |
+| [383](../patches/tdesktop/0383-fix-tele-settings-search-results-no-longer-overlap-l.patch) | long titles in tele's settings search, like in russian, no longer overlap their descriptions | with 40 |
+| [384](../patches/tdesktop/0384-chore-say-that-selecting-several-chats-takes-alt-cli.patch) | select several chats says it takes over alt+click from chat previews | with 163 |
+| [385](../patches/tdesktop/0385-feat-edit-the-caption-of-an-uploading-message-in-the.patch) | with media attached above the field, editing the caption of a message that is still uploading happens in the field instead of a box | with 105 |
+| [386](../patches/tdesktop/0386-feat-ask-a-question-opens-the-tele-support-bot-tele-.patch) | ask a question opens the tele support bot @teleAppSupportBot, and telegram features becomes tele updates and opens @teleAppUpdates | always on |
+| [387](../patches/tdesktop/0387-feat-accept-updates-from-gettele-desktop-too.patch) | updates also come from github.com/gettele/desktop, ready for this repository's move | with 6 |
+| [388](../patches/tdesktop/0388-feat-scripting-follows-telegram-7.5.patch) | scripting catches up with telegram 7.5: rich messages go through the send hook, new draft fields stay behind the drafts grant, silent sending per chat survives scripts, checklists, video streams and widgets get their own media types, 230 menu icons with a fallback for unknown names, and script menu items show only in their own account's window | with 300 |
+| [389](../patches/tdesktop/0389-fix-tighten-script-permissions-and-file-access.patch) | scripts ask for stronger grants: tiers follow what a grant can do and the consent box sorts by them, it warns when a script can read your data and send it out, file access can't reach tele's folders, other clients' data, shortcuts or network shares, money, passwords and login stay hidden from scripts, and install links must use https | with 300 |
+| [390](../patches/tdesktop/0390-feat-scripts-can-provide-ai-read-money-and-use-topic.patch) | scripts can answer telegram's translate, summarize, rewrite and transcribe buttons without premium, read the money balance and incoming transfers, know the open topic, vote in polls, tick checklists, post video stories and open more settings pages | with 300 |
+| [391](../patches/tdesktop/0391-feat-app-wide-scripts-version-checks-and-localized-s.patch) | app-wide scripts run once for the whole app and reach every account, tg.version and a minimum tele version, and script names and descriptions in several languages | with 300 |
+| [392](../patches/tdesktop/0392-feat-zip-script-packages-and-hook-timing.patch) | scripts install and update from zip packages with their assets, and the scripts manager shows how much time each script spends in its hooks | with 300 |
+| [393](../patches/tdesktop/0393-feat-streaming-fetch-and-abort-signals-for-scripts.patch) | scripts get streaming fetch with the web's Response, Headers, Blob and FormData, abort signals for calls, downloads, uploads, files and websockets, and fetch in workers | with 300 |
+| [394](../patches/tdesktop/0394-feat-choose-the-avatar-shape.patch) | avatars can be circles, rounded squares or squares everywhere, story rings and the online dot included | tele → interface, circle, needs a restart |
+| [395](../patches/tdesktop/0395-fix-ghost-reading-counts-read-messages-locally-and-t.patch) | with read receipts hidden, the unread counter drops as you scroll and the jump down button goes to the newest message | with 31 |
 | [1015](../patches/Telegram/lib_ui/0013-feat-let-settings-buttons-override-their-text.patch) | the part of renaming side menu items that lives in the ui library | with 375 |
 | [1016](../patches/Telegram/lib_ui/0014-fix-window-shadows-no-longer-stack-up-when-the-windo.patch) | window shadows on windows 10 no longer pile up into several outlines when a window gets a new native handle | always on |
-| [1017](../patches/Telegram/lib_ui/0015-feat-let-windows-round-their-corners-on-windows-10.patch) | the part of rounded window corners that lives in the ui library | with 382 |
-| [1018](../patches/Telegram/lib_base/0001-feat-let-the-app-write-pending-options-right-away.patch) | the part of applying restart settings on the first restart that lives in the base library | with 381 |
+| [1017](../patches/Telegram/lib_ui/0015-feat-let-windows-round-their-corners-on-windows-10.patch) | the part of rounded window corners that lives in the ui library | with 381 |
+| [1018](../patches/Telegram/lib_base/0001-feat-let-the-app-write-pending-options-right-away.patch) | the part of applying restart settings on the first restart that lives in the base library | with 380 |
 
 ### [tele 31](https://github.com/gettele/desktop/releases/tag/v7.5.1-tele.31)
 

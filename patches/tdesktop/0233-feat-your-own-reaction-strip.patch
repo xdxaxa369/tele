@@ -6,7 +6,7 @@ Subject: [PATCH] feat: your own reaction strip
 ---
  Telegram/CMakeLists.txt                       |   6 +
  .../history_view_reactions_selector.cpp       |  75 +-
- .../history_view_reactions_selector.h         |  14 +-
+ .../history_view_reactions_selector.h         |  12 +-
  .../history_view_reactions_strip.cpp          | 111 ++-
  .../reactions/history_view_reactions_strip.h  |   9 +
  .../SourceFiles/settings/settings_tele.cpp    |  35 +
@@ -19,7 +19,7 @@ Subject: [PATCH] feat: your own reaction strip
  .../SourceFiles/tele/tele_reaction_strip.cpp  |  22 +
  .../SourceFiles/tele/tele_reaction_strip.h    |  17 +
  .../SourceFiles/tele/tele_settings_io.cpp     |  20 +
- 15 files changed, 1447 insertions(+), 25 deletions(-)
+ 15 files changed, 1447 insertions(+), 23 deletions(-)
  create mode 100644 Telegram/SourceFiles/tele/tele_reaction_editor.cpp
  create mode 100644 Telegram/SourceFiles/tele/tele_reaction_editor.h
  create mode 100644 Telegram/SourceFiles/tele/tele_reaction_order.cpp
@@ -28,10 +28,10 @@ Subject: [PATCH] feat: your own reaction strip
  create mode 100644 Telegram/SourceFiles/tele/tele_reaction_strip.h
 
 diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
-index 40dff8f7cb88a5f0dcae85e76d8d9ce40b7856e3..d6f2a523a4ba6d3b5308488fdd624b320b32f633 100644
+index 8be4cf943b014d86520b7e6c0d4b3ac9d9f41d53..04974fb4ed1d70b7679a6c8656ab92ed0bb26213 100644
 --- a/Telegram/CMakeLists.txt
 +++ b/Telegram/CMakeLists.txt
-@@ -3168,6 +3168,12 @@ PRIVATE
+@@ -3246,6 +3246,12 @@ PRIVATE
      tele/tele_punctual_scheduled.h
      tele/tele_rate_limits.cpp
      tele/tele_rate_limits.h
@@ -45,18 +45,18 @@ index 40dff8f7cb88a5f0dcae85e76d8d9ce40b7856e3..d6f2a523a4ba6d3b5308488fdd624b32
      tele/tele_read_log.h
      tele/tele_recent_emoji.cpp
 diff --git a/Telegram/SourceFiles/history/view/reactions/history_view_reactions_selector.cpp b/Telegram/SourceFiles/history/view/reactions/history_view_reactions_selector.cpp
-index 28981109d3baf2d2863eedc96ed7770864e6ae51..d2d15fcf2c4ba135796b5ff5025439c65000cab1 100644
+index cb61618d419e3b68fd3e9a8d0353a452b0661ed4..1fdf0650601a6c349d36fada0ddda3b06f4d9470 100644
 --- a/Telegram/SourceFiles/history/view/reactions/history_view_reactions_selector.cpp
 +++ b/Telegram/SourceFiles/history/view/reactions/history_view_reactions_selector.cpp
-@@ -37,6 +37,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+@@ -36,6 +36,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
  #include "ui/rect.h"
  #include "ui/ui_utility.h"
  #include "window/window_session_controller.h"
 +#include "tele/tele_reaction_order.h"
 +#include "tele/tele_reaction_strip.h"
  
+ #include <QtGui/QPainter>
  #include <QCoreApplication>
- #include "styles/style_chat.h"
 @@ -248,7 +250,7 @@ Selector::Selector(
  : RpWidget(parent)
  , _st(st)
@@ -154,10 +154,10 @@ index 28981109d3baf2d2863eedc96ed7770864e6ae51..d2d15fcf2c4ba135796b5ff5025439c6
  
  int Selector::effectPreviewHeight() const {
 diff --git a/Telegram/SourceFiles/history/view/reactions/history_view_reactions_selector.h b/Telegram/SourceFiles/history/view/reactions/history_view_reactions_selector.h
-index f8f008ba3e77f57735ae6934aea71f8805dfc977..137ddc6dedbea91a17556c854f1e70bfbe0ddde5 100644
+index e11e1414d13a025575ac4a0fa32ca6743c4e7765..13693d1b562435c25fd71264a9980d1233dc7f62 100644
 --- a/Telegram/SourceFiles/history/view/reactions/history_view_reactions_selector.h
 +++ b/Telegram/SourceFiles/history/view/reactions/history_view_reactions_selector.h
-@@ -123,6 +123,14 @@ public:
+@@ -127,6 +127,14 @@ public:
  		bool appearing,
  		bool toggling);
  
@@ -172,19 +172,17 @@ index f8f008ba3e77f57735ae6934aea71f8805dfc977..137ddc6dedbea91a17556c854f1e70bf
  private:
  	static constexpr int kFramesCount = 32;
  
-@@ -173,10 +181,8 @@ private:
- 	[[nodiscard]] int recentCount() const;
- 	[[nodiscard]] int countSkipLeft() const;
- 	[[nodiscard]] bool inVisibleArea(QPoint position) const;
--	[[nodiscard]] int lookupSelectedIndex(QPoint position) const;
--	void setSelected(int index);
+@@ -190,8 +198,8 @@ private:
+ 	void paintKeyboardSelection(QPainter &p);
+ 	[[nodiscard]] bool handleMenuKey(QWidget *target, QKeyEvent *e);
+ 	void moveGridSelection(int key);
 +	void applyStripList(bool keepState);
  
 -	void expand();
  	void cacheExpandIcon();
  	void createList();
  	void finishExpand();
-@@ -187,7 +193,7 @@ private:
+@@ -202,7 +210,7 @@ private:
  
  	const style::EmojiPan &_st;
  	const std::shared_ptr<ChatHelpers::Show> _show;

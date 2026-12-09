@@ -24,10 +24,10 @@ Subject: [PATCH] fix: keep deleted messages across accounts and chat timers
  create mode 100644 Telegram/SourceFiles/tele/tele_kept_pending.h
 
 diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
-index e6560fe3a9ce2eb89e2ffbed70d27761b7e35887..2f364706314a22a72793b5557cdc0e9dd644a873 100644
+index aa6978fba691d5bdd28ffdbf37239be7633eacb8..faf2c92c2c43201b10706e2c1d9d70e1931e7fe0 100644
 --- a/Telegram/CMakeLists.txt
 +++ b/Telegram/CMakeLists.txt
-@@ -3244,6 +3244,7 @@ PRIVATE
+@@ -3322,6 +3322,7 @@ PRIVATE
      tele/tele_kept_chats.h
      tele/tele_kept_expiry.cpp
      tele/tele_kept_expiry.h
@@ -94,7 +94,7 @@ index 0046b9af733176c2f1aeefdcd5a33760391751be..9a8983c5b7f075f0e9f9715fb96f6f49
  		"Downloading %1: %2%": "Завантаження %1: %2%",
  		"Downloading %1…": "Завантаження %1…",
 diff --git a/Telegram/SourceFiles/data/data_session.cpp b/Telegram/SourceFiles/data/data_session.cpp
-index 1e980bc26362922fecce956ebb47f3db5b29e171..a4fc7e1b3755b71ef523c0440f806bbfbf9a9d00 100644
+index 5a57f95f671925b0d495db53b14ef9392bc63167..14c4a4e813ef0fedc6e7d787a5d63f4aad454dee 100644
 --- a/Telegram/SourceFiles/data/data_session.cpp
 +++ b/Telegram/SourceFiles/data/data_session.cpp
 @@ -100,6 +100,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
@@ -105,7 +105,7 @@ index 1e980bc26362922fecce956ebb47f3db5b29e171..a4fc7e1b3755b71ef523c0440f806bbf
  #include "tele/tele_kept_chats.h"
  #include "tele/tele_local_folders.h"
  #include "tele/tele_local_pins.h"
-@@ -3269,6 +3270,7 @@ void Session::registerMessage(not_null<HistoryItem*> item) {
+@@ -3305,6 +3306,7 @@ void Session::registerMessage(not_null<HistoryItem*> item) {
  	if (!peerIsChannel(peerId) && IsServerMsgId(itemId)) {
  		_nonChannelMessages.emplace(itemId, item);
  	}
@@ -113,7 +113,7 @@ index 1e980bc26362922fecce956ebb47f3db5b29e171..a4fc7e1b3755b71ef523c0440f806bbf
  }
  
  void Session::registerMessageTTL(TimeId when, not_null<HistoryItem*> item) {
-@@ -3328,6 +3330,7 @@ void Session::checkTTLs() {
+@@ -3364,6 +3366,7 @@ void Session::checkTTLs() {
  		}
  		expired.insert(expired.end(), items.begin(), items.end());
  	}
@@ -121,7 +121,7 @@ index 1e980bc26362922fecce956ebb47f3db5b29e171..a4fc7e1b3755b71ef523c0440f806bbf
  	if (!expired.empty()) {
  		notifyItemsAboutToBeDestroyed(expired);
  		for (const auto &item : expired) {
-@@ -3456,6 +3459,7 @@ void Session::processMessagesDeleted(
+@@ -3492,6 +3495,7 @@ void Session::processMessagesDeleted(
  		PeerId peerId,
  		const QVector<MTPint> &data) {
  	Tgw::ClearMessagesStorage(_session, peerId, data);
@@ -129,7 +129,7 @@ index 1e980bc26362922fecce956ebb47f3db5b29e171..a4fc7e1b3755b71ef523c0440f806bbf
  	const auto list = messagesList(peerId);
  	const auto affected = historyLoaded(peerId);
  	if (!list && !affected) {
-@@ -3491,6 +3495,7 @@ void Session::processMessagesDeleted(
+@@ -3527,6 +3531,7 @@ void Session::processMessagesDeleted(
  
  void Session::processNonChannelMessagesDeleted(const QVector<MTPint> &data) {
  	Tgw::ClearNonChannelStorage(_session, data);
@@ -138,7 +138,7 @@ index 1e980bc26362922fecce956ebb47f3db5b29e171..a4fc7e1b3755b71ef523c0440f806bbf
  	auto historiesToCheck = base::flat_set<not_null<History*>>();
  	for (const auto &messageId : data) {
 diff --git a/Telegram/SourceFiles/history/history_item.cpp b/Telegram/SourceFiles/history/history_item.cpp
-index 7eeeec94a71f814e77cb3056adb25393e175caa9..bdf7cabb9a2cfc7dfc7ff1e67c92966812679ee4 100644
+index 1c26040394d085f493ec0083ec189c3711e1190c..91358baa1736e8d6f07417d276422d14eaa3ccc6 100644
 --- a/Telegram/SourceFiles/history/history_item.cpp
 +++ b/Telegram/SourceFiles/history/history_item.cpp
 @@ -4554,6 +4554,9 @@ bool HistoryItem::canUpdateDate() const {

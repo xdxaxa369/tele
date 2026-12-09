@@ -1,4 +1,4 @@
-QT (Quantum-Tele) for Windows x64.
+QT 7.5.2.1 for Windows x64 brings the Tele 32 patch set to Telegram Desktop 7.5.2.
 
 - Open @usernames and mentions selected from Telegram’s suggestions in automatically encrypted messages.
 - Read the original message in the reply bar and in quoted replies after QT decrypts it on your device.

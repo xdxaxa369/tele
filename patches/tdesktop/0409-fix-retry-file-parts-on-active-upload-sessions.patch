@@ -1,0 +1,171 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 11:01:12 +0100
+Subject: [PATCH] fix: retry file parts on active upload sessions
+
+---
+ Telegram/SourceFiles/storage/file_upload.cpp  | 42 ++++++++++++-------
+ Telegram/SourceFiles/tele/tele_upload_retry.h | 41 +++++++++++++++++-
+ 2 files changed, 68 insertions(+), 15 deletions(-)
+
+diff --git a/Telegram/SourceFiles/storage/file_upload.cpp b/Telegram/SourceFiles/storage/file_upload.cpp
+index 21a1dad14a293be6f75db3ad2031c678a0e05d50..e9cdb1790db1caa5780f16ac04d9a930489e8958 100644
+--- a/Telegram/SourceFiles/storage/file_upload.cpp
++++ b/Telegram/SourceFiles/storage/file_upload.cpp
+@@ -111,6 +111,7 @@ struct Uploader::Entry {
+ 	ushort docPartsCount = 0;
+ 	ushort docPartsWaiting = 0;
+ 	bool preparing = false;
++	std::vector<Request> retryParts;
+ 	std::shared_ptr<std::atomic<bool>> cancelPreparing;
+ 
+ };
+@@ -120,6 +121,8 @@ struct Uploader::Request {
+ 	crl::time sent = 0;
+ 	QByteArray bytes;
+ 	int queued = 0;
++	ushort part = 0;
++	crl::time retryAt = 0;
+ 	uchar dcIndex = 0;
+ 	bool docPart = false;
+ 	bool nonPremiumDelayed = false;
+@@ -758,6 +761,9 @@ std::optional<uchar> Uploader::chooseDcIndexForNextRequest(
+ }
+ 
+ Uploader::Entry *Uploader::chooseEntryForNextRequest() {
++	if (const auto retry = ::Tele::UploadRetryEntry(_queue)) {
++		return retry;
++	}
+ 	if (::Tele::ParallelUploads()) {
+ 		return ::Tele::ChooseParallelUpload(_queue, _requests);
+ 	}
+@@ -776,6 +782,20 @@ Uploader::Entry *Uploader::chooseEntryForNextRequest() {
+ 
+ auto Uploader::sendPart(not_null<Entry*> entry, uchar dcIndex)
+ -> SendResult {
++	auto &retries = entry->retryParts;
++	const auto retry = ::Tele::ReadyUploadRetry(retries, crl::now());
++	if (retry != end(retries)) {
++		if (retry->bytes.size() > kMaxUploadPerSession - _sentPerDcIndex[dcIndex]) {
++			return SendResult::DcIndexFull;
++		}
++		auto request = std::move(*retry);
++		retries.erase(retry);
++		::Tele::ResendUploadPart(*entry, std::move(request), dcIndex,
++			entry->docSize > kUseBigFilesFrom, [&](auto prepared, Request request) {
++				sendPreparedRequest(std::move(prepared), std::move(request));
++			});
++		return SendResult::Success;
++	}
+ 	return (entry->partsSent < entry->parts->size())
+ 		? sendSlicedPart(entry, dcIndex)
+ 		: sendDocPart(entry, dcIndex);
+@@ -823,6 +843,7 @@ auto Uploader::sendDocPart(not_null<Entry*> entry, uchar dcIndex)
+ 		sendPreparedRequest(std::move(request), {
+ 			.itemId = itemId,
+ 			.bytes = partBytes,
++			.part = part,
+ 			.dcIndex = dcIndex,
+ 			.docPart = true,
+ 		});
+@@ -863,6 +884,7 @@ auto Uploader::sendSlicedPart(not_null<Entry*> entry, uchar dcIndex)
+ 	), {
+ 		.itemId = itemId,
+ 		.bytes = partBytes,
++		.part = index,
+ 		.dcIndex = dcIndex,
+ 	});
+ 	return SendResult::Success;
+@@ -1242,27 +1264,19 @@ void Uploader::partFailed(const MTP::Error &error, mtpRequestId requestId) {
+ 	const auto itemId = request.itemId;
+ 	const auto i = ranges::find(_queue, itemId, &Entry::itemId);
+ 	if (i != end(_queue)) {
+-		const auto file = std::weak_ptr(i->file);
+-		const auto requeue = [&](Request &&request, crl::time delay) {
+-			if (!delay) {
+-				_pendingFromRemovedDcIndices.push_back(std::move(request));
+-				return;
++		const auto requeue = [&](Request &&part, crl::time delay) {
++			part.retryAt = crl::now() + delay;
++			i->retryParts.push_back(std::move(part));
++			if (delay) {
++				base::call_delayed(delay, this, [=] { maybeSend(); });
+ 			}
+-			base::call_delayed(delay, this, [=, request = std::move(request)](
+-					) mutable {
+-				const auto i = ranges::find(_queue, itemId, &Entry::itemId);
+-				if (i != end(_queue) && i->file == file.lock()) {
+-					_pendingFromRemovedDcIndices.push_back(std::move(request));
+-					maybeSend();
+-				}
+-			});
+ 		};
+ 		if (::Tele::RetryUploadPart(
+ 				*i,
+ 				std::move(request),
+ 				error,
+ 				_requests,
+-				_pendingFromRemovedDcIndices,
++				i->retryParts,
+ 				requeue)) {
+ 			maybeSend();
+ 			return;
+diff --git a/Telegram/SourceFiles/tele/tele_upload_retry.h b/Telegram/SourceFiles/tele/tele_upload_retry.h
+index b35e89fa2d9ac4eab3ab315945a16de84c050726..9a8ea2c6434f8ebfa903d02d97140e5574a6884e 100644
+--- a/Telegram/SourceFiles/tele/tele_upload_retry.h
++++ b/Telegram/SourceFiles/tele/tele_upload_retry.h
+@@ -17,6 +17,46 @@ inline constexpr auto kUploadPartRetries = 3;
+ 	int size);
+ void UploadPartFailed(const QString &name, const MTP::Error &error);
+ 
++
++template <typename Requests>
++[[nodiscard]] auto ReadyUploadRetry(Requests &requests, crl::time now) {
++	return ranges::find_if(requests, [&](const auto &part) {
++		return part.retryAt <= now;
++	});
++}
++
++template <typename Queue>
++[[nodiscard]] auto UploadRetryEntry(Queue &queue) -> decltype(&queue.front()) {
++	const auto now = crl::now();
++	for (auto &entry : queue) {
++		if (ReadyUploadRetry(entry.retryParts, now) != end(entry.retryParts)) {
++			return &entry;
++		}
++	}
++	return nullptr;
++}
++
++template <typename Entry, typename Request, typename Send>
++void ResendUploadPart(const Entry &entry, Request request, uchar dcIndex, bool bigFile, Send send) {
++	request.dcIndex = dcIndex;
++	request.nonPremiumDelayed = false;
++	request.floodDelayed = false;
++	if (bigFile && request.docPart) {
++		auto prepared = MTPupload_SaveBigFilePart(
++			MTP_long(entry.file->id),
++			MTP_int(request.part),
++			MTP_int(entry.docPartsCount),
++			MTP_bytes(request.bytes));
++		send(std::move(prepared), std::move(request));
++	} else {
++		auto prepared = MTPupload_SaveFilePart(
++			MTP_long(request.docPart ? entry.file->id : entry.partsOfId),
++			MTP_int(request.part),
++			MTP_bytes(request.bytes));
++		send(std::move(prepared), std::move(request));
++	}
++}
++
+ template <
+ 	typename Entry,
+ 	typename Request,
+@@ -74,7 +114,6 @@ template <
+ 		resent.bytes = std::move(bytes);
+ 		resent.part = ushort(part);
+ 		resent.docPart = request.docPart;
+-		resent.bigPart = request.bigPart;
+ 		requeue(std::move(resent), crl::time(0));
+ 	}
+ 	requeue(std::move(request), crl::time(0));

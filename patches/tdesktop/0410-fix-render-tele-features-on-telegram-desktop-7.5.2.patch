@@ -1,0 +1,1222 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 11:01:30 +0100
+Subject: [PATCH] fix: render tele features on telegram desktop 7.5.2
+
+---
+ .../SourceFiles/dialogs/ui/dialogs_layout.cpp |  6 ++-
+ .../history/view/history_view_message.cpp     |  2 +-
+ .../history/view/history_view_message.h       |  2 +-
+ .../history/view/history_view_reply.cpp       |  2 +-
+ .../history/view/history_view_reply.h         |  2 +-
+ .../iv/markdown/iv_markdown_article_paint.cpp |  6 +--
+ .../tele/scripting/tele_script_buttons.cpp    |  2 +-
+ .../tele/scripting/tele_script_dialogs.cpp    | 10 +++--
+ .../tele/scripting/tele_script_local.cpp      |  2 +-
+ .../tele/scripting/tele_script_local.h        |  4 +-
+ .../tele/scripting/tele_script_manager.cpp    | 13 ++++---
+ .../tele/scripting/tele_script_ui.cpp         |  8 ++--
+ .../tele/secret/secret_section.cpp            |  4 +-
+ .../tele/tele_calcmula_preview.cpp            |  6 +--
+ .../tele/tele_changelog_section.cpp           |  4 +-
+ .../SourceFiles/tele/tele_chats_selection.cpp |  5 ++-
+ .../SourceFiles/tele/tele_compact_folders.cpp |  2 +-
+ .../SourceFiles/tele/tele_deleted_section.cpp |  4 +-
+ .../SourceFiles/tele/tele_docked_media.cpp    | 37 ++++++++++---------
+ .../SourceFiles/tele/tele_drafts_compose.cpp  | 10 +++--
+ .../SourceFiles/tele/tele_drafts_section.cpp  | 12 +++---
+ .../tele/tele_edit_history_section.cpp        | 12 +++---
+ .../SourceFiles/tele/tele_full_preview.cpp    |  4 +-
+ .../SourceFiles/tele/tele_ghost_preview.cpp   | 12 +++---
+ Telegram/SourceFiles/tele/tele_gift_list.cpp  |  5 ++-
+ Telegram/SourceFiles/tele/tele_invisible.cpp  |  5 ++-
+ .../SourceFiles/tele/tele_notices_section.cpp |  5 ++-
+ .../SourceFiles/tele/tele_reaction_editor.cpp |  2 +-
+ .../SourceFiles/tele/tele_scroll_layer.cpp    |  4 +-
+ Telegram/SourceFiles/tele/tele_scroll_layer.h |  6 +--
+ .../SourceFiles/tele/tele_sealed_media.cpp    |  2 +-
+ .../SourceFiles/tele/tele_sealed_view.cpp     |  2 +-
+ Telegram/SourceFiles/tele/tele_sealed_view.h  |  4 +-
+ Telegram/SourceFiles/tele/tele_shot.cpp       | 30 +++++++--------
+ .../tele/tele_sticker_captions.cpp            |  4 +-
+ .../SourceFiles/tele/tele_sticker_captions.h  |  4 +-
+ .../SourceFiles/tele/tele_table_selection.cpp |  7 ++--
+ .../SourceFiles/tele/tele_table_selection.h   |  7 ++--
+ 38 files changed, 141 insertions(+), 117 deletions(-)
+
+diff --git a/Telegram/SourceFiles/dialogs/ui/dialogs_layout.cpp b/Telegram/SourceFiles/dialogs/ui/dialogs_layout.cpp
+index 91d88c89cbe1c544ade7f9ec96f26b71929f4662..a5230e38d4ecbffcd6d445888898a76474861bbb 100644
+--- a/Telegram/SourceFiles/dialogs/ui/dialogs_layout.cpp
++++ b/Telegram/SourceFiles/dialogs/ui/dialogs_layout.cpp
+@@ -1105,7 +1105,8 @@ void PaintRow(
+ 				: context.selected
+ 				? st::dialogsTextFgServiceOver
+ 				: st::dialogsTextFgService);
+-			p.drawTextLeft(
++			Ui::DrawTextLeft(
++				p,
+ 				rectForName.left()
+ 					+ nameW
+ 					+ badgeWidth
+@@ -1379,7 +1380,8 @@ void RowPainter::Paint(
+ 				: context.selected
+ 				? st::dialogsTextFgOver
+ 				: st::dialogsTextFg);
+-			p.drawTextLeft(
++			Ui::DrawTextLeft(
++				p,
+ 				rect.x(),
+ 				rect.y(),
+ 				context.width,
+diff --git a/Telegram/SourceFiles/history/view/history_view_message.cpp b/Telegram/SourceFiles/history/view/history_view_message.cpp
+index f90bec00a39bf4d59334ee993ea19ae2064b0b78..2286cc54d385c04950a55aa65fdaf56edd975eac 100644
+--- a/Telegram/SourceFiles/history/view/history_view_message.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_message.cpp
+@@ -7812,7 +7812,7 @@ ClickHandlerPtr Message::scriptQuickLink(QPoint point, QRect g) const {
+ }
+ 
+ void Message::paintScriptQuick(
+-		Painter &p,
++		QPainter &p,
+ 		const PaintContext &context,
+ 		QRect g) const {
+ 	if (!isUnderCursor()) {
+diff --git a/Telegram/SourceFiles/history/view/history_view_message.h b/Telegram/SourceFiles/history/view/history_view_message.h
+index 8b1b74d7a1c51516c88a789e19b83b7a1a1766e0..967964a0b747c135c905b6b2117da49de9638f0c 100644
+--- a/Telegram/SourceFiles/history/view/history_view_message.h
++++ b/Telegram/SourceFiles/history/view/history_view_message.h
+@@ -518,7 +518,7 @@ private:
+ 		QPoint point,
+ 		QRect g) const;
+ 	void paintScriptQuick(
+-		Painter &p,
++		QPainter &p,
+ 		const PaintContext &context,
+ 		QRect g) const;
+ 
+diff --git a/Telegram/SourceFiles/history/view/history_view_reply.cpp b/Telegram/SourceFiles/history/view/history_view_reply.cpp
+index f9b1b0b35150d59fc24a9fc4ca681a81067053e9..be85deb59ff01fc2cbfda6c2cffd6fb973714571 100644
+--- a/Telegram/SourceFiles/history/view/history_view_reply.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_reply.cpp
+@@ -1330,7 +1330,7 @@ void Reply::paint(
+ }
+ 
+ void Reply::paintRichBlock(
+-		Painter &p,
++		QPainter &p,
+ 		const Ui::ChatPaintContext &context,
+ 		QRect rect) const {
+ 	auto &preview = *_richBlockPreview;
+diff --git a/Telegram/SourceFiles/history/view/history_view_reply.h b/Telegram/SourceFiles/history/view/history_view_reply.h
+index 9e6bcaaf1da2071c3f321ee752291f3378465d59..7cf5be872ece232cdcc09460a89afa68edaad9b1 100644
+--- a/Telegram/SourceFiles/history/view/history_view_reply.h
++++ b/Telegram/SourceFiles/history/view/history_view_reply.h
+@@ -152,7 +152,7 @@ private:
+ 		not_null<Element*> view,
+ 		not_null<HistoryMessageReply*> data);
+ 	void paintRichBlock(
+-		Painter &p,
++		QPainter &p,
+ 		const Ui::ChatPaintContext &context,
+ 		QRect rect) const;
+ 
+diff --git a/Telegram/SourceFiles/iv/markdown/iv_markdown_article_paint.cpp b/Telegram/SourceFiles/iv/markdown/iv_markdown_article_paint.cpp
+index ef62741e39284e0edcb28d4b296d3df22ea4d81c..a1bb0532215da6e96f34f0ad016243afc6c37ac4 100644
+--- a/Telegram/SourceFiles/iv/markdown/iv_markdown_article_paint.cpp
++++ b/Telegram/SourceFiles/iv/markdown/iv_markdown_article_paint.cpp
+@@ -1711,7 +1711,7 @@ void PaintWholeTable(
+ 		block,
+ 		shapePath,
+ 		tableClip,
+-		context.selectionState);
++		context);
+ 
+ 	PaintHorizontalOverflowIndicators(
+ 		p,
+@@ -1832,7 +1832,7 @@ void PaintTableRowBand(
+ 		block,
+ 		shapePath,
+ 		rowClip,
+-		context.selectionState);
++		context);
+ 
+ 	PaintHorizontalOverflowIndicators(
+ 		p,
+@@ -2149,7 +2149,7 @@ void PaintCodeBlock(
+ 		block,
+ 		st,
+ 		clip,
+-		p.textPalette().monoFg->c);
++		context.textPalette->monoFg->c);
+ 	PaintHorizontalOverflowIndicators(
+ 		p,
+ 		block,
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_buttons.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_buttons.cpp
+index e9a964b31ab7ecebd4fe40ff012ac3e6c2412dbc..8201e0fde0764bfcd77bd52e049a536a7081fbed 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_buttons.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_buttons.cpp
+@@ -156,7 +156,7 @@ bool ScriptButton::tooltipWindowActive() const {
+ }
+ 
+ void ScriptButton::paintEvent(QPaintEvent *e) {
+-	auto p = Painter(this);
++	auto p = QPainter(this);
+ 	paintRipple(p, _st.rippleAreaPosition);
+ 	p.setPen(isOver() ? st::menuIconFgOver : st::menuIconFg);
+ 	const auto available = width() - 2 * st::normalFont->spacew;
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_dialogs.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_dialogs.cpp
+index 2f6ba17e3ef76c012d8456c1c7aca0aecc6e6203..87474d170fe37ebce80adc09d0f9f68193f0a4dd 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_dialogs.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_dialogs.cpp
+@@ -304,7 +304,7 @@ int ResultRow::resizeGetHeight(int newWidth) {
+ }
+ 
+ void ResultRow::paintEvent(QPaintEvent *e) {
+-	auto p = Painter(this);
++	auto p = QPainter(this);
+ 	const auto &st = st::defaultDialogRow;
+ 	const auto over = isOver() || isDown();
+ 	p.fillRect(e->rect(), over ? st::dialogsBgOver : st::dialogsBg);
+@@ -327,7 +327,8 @@ void ResultRow::paintEvent(QPaintEvent *e) {
+ 		: (height() - st::semiboldFont->height) / 2;
+ 	p.setFont(st::semiboldFont);
+ 	p.setPen(over ? st::dialogsNameFgOver : st::dialogsNameFg);
+-	p.drawTextLeft(
++	Ui::DrawTextLeft(
++		p,
+ 		left,
+ 		nameTop,
+ 		width(),
+@@ -335,7 +336,8 @@ void ResultRow::paintEvent(QPaintEvent *e) {
+ 	if (subtitle) {
+ 		p.setFont(st::dialogsTextFont);
+ 		p.setPen(over ? st::dialogsTextFgOver : st::dialogsTextFg);
+-		p.drawTextLeft(
++		Ui::DrawTextLeft(
++			p,
+ 			left,
+ 			st.textTop,
+ 			width(),
+@@ -425,7 +427,7 @@ int BannerBar::resizeGetHeight(int newWidth) {
+ }
+ 
+ void BannerBar::paintEvent(QPaintEvent *e) {
+-	auto p = Painter(this);
++	auto p = QPainter(this);
+ 	const auto skip = style::ConvertScale(12);
+ 	const auto right = _close ? _close->width() : skip;
+ 	p.fillRect(e->rect(), st::dialogsBg);
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_local.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_local.cpp
+index 493eb04a17f8db191f5e99f40ba44ebdaa957e92..7bff7b250cf4e978c262638c400c9e6d6894d584 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_local.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_local.cpp
+@@ -236,7 +236,7 @@ double LocalOpacity(not_null<const HistoryItem*> item) {
+ }
+ 
+ void DrawElement(
+-		Painter &p,
++		QPainter &p,
+ 		not_null<const HistoryView::Element*> view,
+ 		const Ui::ChatPaintContext &context) {
+ 	const auto opacity = LocalOpacity(view->data())
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_local.h b/Telegram/SourceFiles/tele/scripting/tele_script_local.h
+index a2d5ab19807a77093d1560135fc02e47641feb01..acbf8b94dff8d472d5f447c0ca6e46a65a640b8e 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_local.h
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_local.h
+@@ -1,7 +1,7 @@
+ #pragma once
+ 
+ class HistoryItem;
+-class Painter;
++class QPainter;
+ 
+ namespace Main {
+ class Session;
+@@ -74,7 +74,7 @@ private:
+ [[nodiscard]] bool IsScriptLocal(not_null<const HistoryItem*> item);
+ [[nodiscard]] double LocalOpacity(not_null<const HistoryItem*> item);
+ void DrawElement(
+-	Painter &p,
++	QPainter &p,
+ 	not_null<const HistoryView::Element*> view,
+ 	const Ui::ChatPaintContext &context);
+ 
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_manager.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_manager.cpp
+index 36cd8cb06540fba398bfe66d0ef9081c813c093d..f403163a0b47d918acfeae4906cd0859be01a190 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_manager.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_manager.cpp
+@@ -348,7 +348,7 @@ QImage ScriptRow::prepareRippleMask() const {
+ }
+ 
+ void ScriptRow::paintEvent(QPaintEvent *e) {
+-	auto p = Painter(this);
++	auto p = QPainter(this);
+ 	p.fillRect(e->rect(), isOver() ? st::windowBgOver : st::windowBg);
+ 	paintRipple(p, 0, 0);
+ 	const auto padding = st::boxRowPadding.left();
+@@ -363,14 +363,16 @@ void ScriptRow::paintEvent(QPaintEvent *e) {
+ 	const auto top = (height() - lines) / 2;
+ 	p.setFont(st::semiboldFont);
+ 	p.setPen(st::windowFg);
+-	p.drawTextLeft(
++	Ui::DrawTextLeft(
++		p,
+ 		left,
+ 		top,
+ 		width(),
+ 		st::semiboldFont->elided(_state.name, available));
+ 	p.setFont(st::normalFont);
+ 	p.setPen(StatusColor(_state));
+-	p.drawTextLeft(
++	Ui::DrawTextLeft(
++		p,
+ 		left,
+ 		top + st::semiboldFont->height,
+ 		width(),
+@@ -1223,7 +1225,7 @@ void AddHeader(
+ 	const auto line = details.join(u" \u00B7 "_q);
+ 	header->paintRequest(
+ 	) | rpl::on_next([=] {
+-		auto p = Painter(header);
++		auto p = QPainter(header);
+ 		icon->paint(p, state, QRect(padding, padding, size, size));
+ 		const auto left = padding * 2 + size;
+ 		const auto available = std::max(header->width() - left - padding, 0);
+@@ -1240,7 +1242,8 @@ void AddHeader(
+ 			metrics.elidedText(state.name, Qt::ElideRight, available));
+ 		p.setFont(st::normalFont);
+ 		p.setPen(st::windowSubTextFg);
+-		p.drawTextLeft(
++		Ui::DrawTextLeft(
++			p,
+ 			left,
+ 			top + metrics.height(),
+ 			header->width(),
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_ui.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_ui.cpp
+index 28cdc14d3ed97535aa3e3ebc384f01c10dea08af..f9b7490cf38b5ac7b5a1427e2f33de8340703989 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_ui.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_ui.cpp
+@@ -459,7 +459,7 @@ void AddPageRow(
+ 			}, button->lifetime());
+ 		}
+ 		button->paintRequest() | rpl::on_next([=] {
+-			auto p = Painter(button);
++			auto p = QPainter(button);
+ 			if (*over) {
+ 				p.fillRect(button->rect(), st::windowBgOver);
+ 			}
+@@ -477,7 +477,8 @@ void AddPageRow(
+ 				: QString::number(current.peer);
+ 			p.setPen(st::windowBoldFg);
+ 			p.setFont(st::semiboldFont);
+-			p.drawTextLeft(
++			Ui::DrawTextLeft(
++				p,
+ 				textLeft,
+ 				skip + st::defaultPeerListItem.namePosition.y() - st::defaultPeerListItem.photoPosition.y(),
+ 				button->width(),
+@@ -485,7 +486,8 @@ void AddPageRow(
+ 			if (!current.subtitle.isEmpty()) {
+ 				p.setPen(st::windowSubTextFg);
+ 				p.setFont(st::normalFont);
+-				p.drawTextLeft(
++				Ui::DrawTextLeft(
++					p,
+ 					textLeft,
+ 					skip + st::defaultPeerListItem.statusPosition.y() - st::defaultPeerListItem.photoPosition.y(),
+ 					button->width(),
+diff --git a/Telegram/SourceFiles/tele/secret/secret_section.cpp b/Telegram/SourceFiles/tele/secret/secret_section.cpp
+index 4c9d8543b2588d75b2f80f3c666e1a271dc4140c..ea5c449242c0ca078f82bdc42c46228cfb0c0080 100644
+--- a/Telegram/SourceFiles/tele/secret/secret_section.cpp
++++ b/Telegram/SourceFiles/tele/secret/secret_section.cpp
+@@ -256,7 +256,7 @@ public:
+ 		FullMsgId context,
+ 		bool showInMediaView) override;
+ 	void listPaintEmpty(
+-		Painter &p,
++		QPainter &p,
+ 		const Ui::ChatPaintContext &context) override;
+ 	QString listElementAuthorRank(not_null<const Element*> view) override;
+ 	bool listElementHideTopicButton(not_null<const Element*> view) override;
+@@ -1588,7 +1588,7 @@ void SecretWidget::listOpenDocument(
+ }
+ 
+ void SecretWidget::listPaintEmpty(
+-	Painter &p,
++	QPainter &p,
+ 	const Ui::ChatPaintContext &context) {
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_calcmula_preview.cpp b/Telegram/SourceFiles/tele/tele_calcmula_preview.cpp
+index eb8801b97bbe38241d7ef8bb7a8dfe4af0722636..ad3ea4e57fdd7256b254092157962b7dc146aacc 100644
+--- a/Telegram/SourceFiles/tele/tele_calcmula_preview.cpp
++++ b/Telegram/SourceFiles/tele/tele_calcmula_preview.cpp
+@@ -137,7 +137,7 @@ private:
+ 	void cancel();
+ 	void updatePosition();
+ 	void paintRow(
+-		Painter &p,
++		QPainter &p,
+ 		int row,
+ 		const Ui::Text::String &title,
+ 		const style::color &titleFg,
+@@ -474,7 +474,7 @@ Preview::Layout Preview::layout() const {
+ }
+ 
+ void Preview::paintRow(
+-		Painter &p,
++		QPainter &p,
+ 		int row,
+ 		const Ui::Text::String &title,
+ 		const style::color &titleFg,
+@@ -518,7 +518,7 @@ void Preview::paintRow(
+ }
+ 
+ void Preview::paintEvent(QPaintEvent *e) {
+-	auto p = Painter(this);
++	auto p = QPainter(this);
+ 	const auto inner = this->inner();
+ 	_shadow.paint(p, inner, st::roundRadiusSmall);
+ 	auto path = QPainterPath();
+diff --git a/Telegram/SourceFiles/tele/tele_changelog_section.cpp b/Telegram/SourceFiles/tele/tele_changelog_section.cpp
+index 547cc1465b6a6bb4d3d4628793cfcff5ef151b83..ceb38ab272c2f4bad810b9bed2b8c0786a8916a3 100644
+--- a/Telegram/SourceFiles/tele/tele_changelog_section.cpp
++++ b/Telegram/SourceFiles/tele/tele_changelog_section.cpp
+@@ -104,7 +104,7 @@ public:
+ 		FullMsgId context,
+ 		bool showInMediaView) override;
+ 	void listPaintEmpty(
+-		Painter &p,
++		QPainter &p,
+ 		const Ui::ChatPaintContext &context) override;
+ 	QString listElementAuthorRank(not_null<const Element*> view) override;
+ 	bool listElementHideTopicButton(not_null<const Element*> view) override;
+@@ -672,7 +672,7 @@ void ChangelogWidget::listOpenDocument(
+ }
+ 
+ void ChangelogWidget::listPaintEmpty(
+-	Painter &p,
++	QPainter &p,
+ 	const Ui::ChatPaintContext &context) {
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_chats_selection.cpp b/Telegram/SourceFiles/tele/tele_chats_selection.cpp
+index 5d545c478ad42182ea9fa0868ca10e1685a39f57..6c130f6b424bf812e5bd5baaef0afa61b97d4896 100644
+--- a/Telegram/SourceFiles/tele/tele_chats_selection.cpp
++++ b/Telegram/SourceFiles/tele/tele_chats_selection.cpp
+@@ -362,7 +362,7 @@ void Bar::updateControlsGeometry() {
+ }
+ 
+ void Bar::paintEvent(QPaintEvent *e) {
+-	auto p = Painter(this);
++	auto p = QPainter(this);
+ 	p.fillRect(e->rect(), st::dialogsBg);
+ 	const auto available = _textRight - _textLeft;
+ 	if (available <= 0) {
+@@ -375,7 +375,8 @@ void Bar::paintEvent(QPaintEvent *e) {
+ 	}
+ 	p.setFont(font);
+ 	p.setPen(st::windowBoldFg);
+-	p.drawTextLeft(
++	Ui::DrawTextLeft(
++		p,
+ 		_textLeft,
+ 		(height() - font->height) / 2,
+ 		width(),
+diff --git a/Telegram/SourceFiles/tele/tele_compact_folders.cpp b/Telegram/SourceFiles/tele/tele_compact_folders.cpp
+index 28dca88825061e98cbfce2ae559d7739b65b8a34..dd74992bcae46dfc7447686eb44c92ee05ae89de 100644
+--- a/Telegram/SourceFiles/tele/tele_compact_folders.cpp
++++ b/Telegram/SourceFiles/tele/tele_compact_folders.cpp
+@@ -225,7 +225,7 @@ void PaintBarButton(
+ 		not_null<Ui::SideBarButton*> button,
+ 		BarButton &state,
+ 		QRect clip) {
+-	auto p = Painter(button.get());
++	auto p = QPainter(button.get());
+ 	const auto &st = *state.st;
+ 	const auto active = state.active && state.active();
+ 	const auto &bg = active ? st.textBgActive : st.textBg;
+diff --git a/Telegram/SourceFiles/tele/tele_deleted_section.cpp b/Telegram/SourceFiles/tele/tele_deleted_section.cpp
+index da7b573b5b23600dd04617100546bde4387c43b1..589db57da048b67b6f8bac64b2159ef3f970c6c4 100644
+--- a/Telegram/SourceFiles/tele/tele_deleted_section.cpp
++++ b/Telegram/SourceFiles/tele/tele_deleted_section.cpp
+@@ -146,7 +146,7 @@ public:
+ 		FullMsgId context,
+ 		bool showInMediaView) override;
+ 	void listPaintEmpty(
+-		Painter &p,
++		QPainter &p,
+ 		const Ui::ChatPaintContext &context) override;
+ 	QString listElementAuthorRank(not_null<const Element*> view) override;
+ 	bool listElementHideTopicButton(not_null<const Element*> view) override;
+@@ -705,7 +705,7 @@ void DeletedWidget::listOpenDocument(
+ }
+ 
+ void DeletedWidget::listPaintEmpty(
+-	Painter &p,
++	QPainter &p,
+ 	const Ui::ChatPaintContext &context) {
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_docked_media.cpp b/Telegram/SourceFiles/tele/tele_docked_media.cpp
+index 01fa81482412eb72f21042845c9a25edf1084bae..23101d17d034ff712076d7e933d301b5e889d290 100644
+--- a/Telegram/SourceFiles/tele/tele_docked_media.cpp
++++ b/Telegram/SourceFiles/tele/tele_docked_media.cpp
+@@ -2654,29 +2654,29 @@ private:
+ 	[[nodiscard]] QRect dragRect(int index) const;
+ 	void setScroll(int value);
+ 	void updateHover(QPoint point);
+-	void paintHeader(Painter &p);
+-	void paintGridToggle(Painter &p);
++	void paintHeader(QPainter &p);
++	void paintGridToggle(QPainter &p);
+ 	void paintPill(
+-		Painter &p,
++		QPainter &p,
+ 		QRect rect,
+ 		const style::IconEmoji &icon,
+ 		const QString &text,
+ 		bool active,
+ 		bool hovered);
+ 	void paintTile(
+-		Painter &p,
++		QPainter &p,
+ 		const DockedTile &tile,
+ 		int index,
+ 		QRect rect,
+ 		RectParts corners);
+-	void paintAdd(Painter &p, QRect rect);
++	void paintAdd(QPainter &p, QRect rect);
+ 	[[nodiscard]] const QImage &prepared(
+ 		const DockedTile &tile,
+ 		QSize size);
+ 	[[nodiscard]] const QPixmap &blurred(
+ 		const DockedTile &tile,
+ 		QSize size);
+-	void paintSpoiler(Painter &p, QRect rect);
++	void paintSpoiler(QPainter &p, QRect rect);
+ 
+ 	const DockedCallbacks _callbacks;
+ 	DockedContent _content;
+@@ -3367,7 +3367,7 @@ const QPixmap &DockedTray::blurred(const DockedTile &tile, QSize size) {
+ 	return cached.blurred;
+ }
+ 
+-void DockedTray::paintSpoiler(Painter &p, QRect rect) {
++void DockedTray::paintSpoiler(QPainter &p, QRect rect) {
+ 	if (!_spoiler) {
+ 		return;
+ 	}
+@@ -3381,7 +3381,7 @@ void DockedTray::paintSpoiler(Painter &p, QRect rect) {
+ }
+ 
+ void DockedTray::paintEvent(QPaintEvent *e) {
+-	auto p = Painter(this);
++	auto p = QPainter(this);
+ 	p.fillRect(e->rect(), st::historyReplyBg);
+ 	p.fillRect(0, 0, width(), st::lineWidth, st::shadowFg);
+ 	{
+@@ -3446,7 +3446,7 @@ void DockedTray::paintEvent(QPaintEvent *e) {
+ 	}
+ }
+ 
+-void DockedTray::paintHeader(Painter &p) {
++void DockedTray::paintHeader(QPainter &p) {
+ 	const auto &font = st::semiboldFont;
+ 	const auto &sub = st::normalFont;
+ 	const auto top = _titleRect.y() + (_titleRect.height() - font->height) / 2;
+@@ -3454,7 +3454,7 @@ void DockedTray::paintHeader(Painter &p) {
+ 	const auto title = font->elided(_content.title, available);
+ 	p.setPen(st::windowFg);
+ 	p.setFont(font);
+-	p.drawTextLeft(_titleRect.x(), top, width(), title);
++	Ui::DrawTextLeft(p, _titleRect.x(), top, width(), title);
+ 	auto used = font->width(title);
+ 	auto parts = QStringList();
+ 	if (!_content.size.isEmpty()) {
+@@ -3472,7 +3472,8 @@ void DockedTray::paintHeader(Painter &p) {
+ 	if (!size.isEmpty() && used + sub->width(size) <= available) {
+ 		p.setPen(st::windowSubTextFg);
+ 		p.setFont(sub);
+-		p.drawTextLeft(
++		Ui::DrawTextLeft(
++			p,
+ 			_titleRect.x() + used,
+ 			top + font->ascent - sub->ascent,
+ 			width(),
+@@ -3484,7 +3485,8 @@ void DockedTray::paintHeader(Painter &p) {
+ 		if (used + sub->width(over) <= available) {
+ 			p.setPen(st::boxTextFgError);
+ 			p.setFont(sub);
+-			p.drawTextLeft(
++			Ui::DrawTextLeft(
++				p,
+ 				_titleRect.x() + used,
+ 				top + font->ascent - sub->ascent,
+ 				width(),
+@@ -3523,7 +3525,7 @@ void DockedTray::paintHeader(Painter &p) {
+ 		width());
+ }
+ 
+-void DockedTray::paintGridToggle(Painter &p) {
++void DockedTray::paintGridToggle(QPainter &p) {
+ 	const auto hovered = (_over.part == Part::Grid);
+ 	if (hovered) {
+ 		auto hq = PainterHighQualityEnabler(p);
+@@ -3542,7 +3544,7 @@ void DockedTray::paintGridToggle(Painter &p) {
+ }
+ 
+ void DockedTray::paintPill(
+-		Painter &p,
++		QPainter &p,
+ 		QRect rect,
+ 		const style::IconEmoji &icon,
+ 		const QString &text,
+@@ -3574,7 +3576,8 @@ void DockedTray::paintPill(
+ 		fg->c);
+ 	p.setPen(fg);
+ 	p.setFont(st::normalFont);
+-	p.drawTextLeft(
++	Ui::DrawTextLeft(
++		p,
+ 		iconLeft + icon.icon.width() + PillIconSkip(),
+ 		rect.y() + (rect.height() - st::normalFont->height) / 2,
+ 		width(),
+@@ -3582,7 +3585,7 @@ void DockedTray::paintPill(
+ }
+ 
+ void DockedTray::paintTile(
+-		Painter &p,
++		QPainter &p,
+ 		const DockedTile &tile,
+ 		int index,
+ 		QRect rect,
+@@ -3702,7 +3705,7 @@ void DockedTray::paintTile(
+ 	}
+ }
+ 
+-void DockedTray::paintAdd(Painter &p, QRect rect) {
++void DockedTray::paintAdd(QPainter &p, QRect rect) {
+ 	auto hq = PainterHighQualityEnabler(p);
+ 	const auto over = (_over.part == Part::Add);
+ 	auto pen = st::windowSubTextFg->p;
+diff --git a/Telegram/SourceFiles/tele/tele_drafts_compose.cpp b/Telegram/SourceFiles/tele/tele_drafts_compose.cpp
+index 8e32c116c50dcbc345eb41b3a32260a1341c2a71..6358ef3ba4053e97ddd8bca1ca43a3f549af4d5c 100644
+--- a/Telegram/SourceFiles/tele/tele_drafts_compose.cpp
++++ b/Telegram/SourceFiles/tele/tele_drafts_compose.cpp
+@@ -302,7 +302,7 @@ void DraftsBar::resizeEvent(QResizeEvent *e) {
+ }
+ 
+ void DraftsBar::paintEvent(QPaintEvent *e) {
+-	auto p = Painter(this);
++	auto p = QPainter(this);
+ 	p.fillRect(e->rect(), st::historyReplyBg);
+ 	st::historyEditIcon.paint(p, st::historyReplyIconPosition, width());
+ 	const auto left = st::historyReplySkip;
+@@ -312,7 +312,8 @@ void DraftsBar::paintEvent(QPaintEvent *e) {
+ 	const auto top = st::msgReplyPadding.top();
+ 	p.setPen(st::historyReplyNameFg);
+ 	p.setFont(st::msgServiceNameFont);
+-	p.drawTextLeft(
++	Ui::DrawTextLeft(
++		p,
+ 		left,
+ 		top,
+ 		width(),
+@@ -321,7 +322,8 @@ void DraftsBar::paintEvent(QPaintEvent *e) {
+ 			available));
+ 	p.setPen(st::historyComposeAreaFg);
+ 	p.setFont(st::msgFont);
+-	p.drawTextLeft(
++	Ui::DrawTextLeft(
++		p,
+ 		left,
+ 		top + st::msgServiceNameFont->height,
+ 		width(),
+@@ -362,7 +364,7 @@ void DraftsButton::setCount(int count) {
+ }
+ 
+ void DraftsButton::paintEvent(QPaintEvent *e) {
+-	auto p = Painter(this);
++	auto p = QPainter(this);
+ 	paintRipple(p, _st.rippleAreaPosition);
+ 
+ 	const auto &icon = st::menuIconEdit;
+diff --git a/Telegram/SourceFiles/tele/tele_drafts_section.cpp b/Telegram/SourceFiles/tele/tele_drafts_section.cpp
+index e6a3050356f00e6a73b009f820fd0870d6813cfb..0f2f9838a96dad5f068b86ff62d9a99062a62d87 100644
+--- a/Telegram/SourceFiles/tele/tele_drafts_section.cpp
++++ b/Telegram/SourceFiles/tele/tele_drafts_section.cpp
+@@ -215,7 +215,7 @@ void TopBar::updateControlsGeometry(int newWidth) {
+ }
+ 
+ void TopBar::paintEvent(QPaintEvent *e) {
+-	auto p = Painter(this);
++	auto p = QPainter(this);
+ 	p.fillRect(e->rect(), st::topBarBg);
+ 	if (_selected) {
+ 		return;
+@@ -228,14 +228,16 @@ void TopBar::paintEvent(QPaintEvent *e) {
+ 	const auto subtitle = DraftsThreadName(_session, _thread);
+ 	p.setPen(st::dialogsNameFg);
+ 	p.setFont(st::semiboldFont);
+-	p.drawTextLeft(
++	Ui::DrawTextLeft(
++		p,
+ 		left,
+ 		st::topBarArrowPadding.top(),
+ 		width(),
+ 		st::semiboldFont->elided(title, available));
+ 	p.setPen(st::historyStatusFg);
+ 	p.setFont(st::dialogsTextFont);
+-	p.drawTextLeft(
++	Ui::DrawTextLeft(
++		p,
+ 		left,
+ 		(st::topBarHeight
+ 			- st::topBarArrowPadding.bottom()
+@@ -337,7 +339,7 @@ public:
+ 		FullMsgId context,
+ 		bool showInMediaView) override;
+ 	void listPaintEmpty(
+-		Painter &p,
++		QPainter &p,
+ 		const Ui::ChatPaintContext &context) override;
+ 	QString listElementAuthorRank(not_null<const Element*> view) override;
+ 	bool listElementHideTopicButton(not_null<const Element*> view) override;
+@@ -1716,7 +1718,7 @@ void DraftsWidget::listOpenDocument(
+ }
+ 
+ void DraftsWidget::listPaintEmpty(
+-	Painter &p,
++	QPainter &p,
+ 	const Ui::ChatPaintContext &context) {
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_edit_history_section.cpp b/Telegram/SourceFiles/tele/tele_edit_history_section.cpp
+index b6c3e2100881edfc24456c96663221db230a19a2..21cf208f754be0689f739c399289ccbe28879eb9 100644
+--- a/Telegram/SourceFiles/tele/tele_edit_history_section.cpp
++++ b/Telegram/SourceFiles/tele/tele_edit_history_section.cpp
+@@ -106,7 +106,7 @@ int TopBar::resizeGetHeight(int newWidth) {
+ }
+ 
+ void TopBar::paintEvent(QPaintEvent *e) {
+-	auto p = Painter(this);
++	auto p = QPainter(this);
+ 	p.fillRect(e->rect(), st::topBarBg);
+ 	const auto left = _back->width();
+ 	const auto available = std::max(
+@@ -118,14 +118,16 @@ void TopBar::paintEvent(QPaintEvent *e) {
+ 		: _peer->name();
+ 	p.setPen(st::dialogsNameFg);
+ 	p.setFont(st::semiboldFont);
+-	p.drawTextLeft(
++	Ui::DrawTextLeft(
++		p,
+ 		left,
+ 		st::topBarArrowPadding.top(),
+ 		width(),
+ 		st::semiboldFont->elided(title, available));
+ 	p.setPen(st::historyStatusFg);
+ 	p.setFont(st::dialogsTextFont);
+-	p.drawTextLeft(
++	Ui::DrawTextLeft(
++		p,
+ 		left,
+ 		(st::topBarHeight
+ 			- st::topBarArrowPadding.bottom()
+@@ -218,7 +220,7 @@ public:
+ 		FullMsgId context,
+ 		bool showInMediaView) override;
+ 	void listPaintEmpty(
+-		Painter &p,
++		QPainter &p,
+ 		const Ui::ChatPaintContext &context) override;
+ 	QString listElementAuthorRank(not_null<const Element*> view) override;
+ 	bool listElementHideTopicButton(not_null<const Element*> view) override;
+@@ -702,7 +704,7 @@ void EditHistoryWidget::listOpenDocument(
+ }
+ 
+ void EditHistoryWidget::listPaintEmpty(
+-	Painter &p,
++	QPainter &p,
+ 	const Ui::ChatPaintContext &context) {
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_full_preview.cpp b/Telegram/SourceFiles/tele/tele_full_preview.cpp
+index bbe7f67a75f2db3ea6020aef6d71b78a0061ab3d..54c585a3fda29062844377a028a79695941c2336 100644
+--- a/Telegram/SourceFiles/tele/tele_full_preview.cpp
++++ b/Telegram/SourceFiles/tele/tele_full_preview.cpp
+@@ -172,7 +172,7 @@ public:
+ 		FullMsgId context,
+ 		bool showInMediaView) override;
+ 	void listPaintEmpty(
+-		Painter &p,
++		QPainter &p,
+ 		const Ui::ChatPaintContext &context) override;
+ 	QString listElementAuthorRank(not_null<const Element*> view) override;
+ 	bool listElementHideTopicButton(not_null<const Element*> view) override;
+@@ -878,7 +878,7 @@ void FullPreviewWidget::listOpenDocument(
+ }
+ 
+ void FullPreviewWidget::listPaintEmpty(
+-	Painter &p,
++	QPainter &p,
+ 	const Ui::ChatPaintContext &context) {
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_ghost_preview.cpp b/Telegram/SourceFiles/tele/tele_ghost_preview.cpp
+index 4c37b71dd5e557481cd015eb19d7d8c0bf4d8f2e..7cdd6a0361620301e538b88999b5589db55b9245 100644
+--- a/Telegram/SourceFiles/tele/tele_ghost_preview.cpp
++++ b/Telegram/SourceFiles/tele/tele_ghost_preview.cpp
+@@ -172,7 +172,7 @@ private:
+ 		QPoint position;
+ 	};
+ 
+-	void paintContent(Painter &p);
++	void paintContent(QPainter &p);
+ 	void paintCaption(QPainter &p, QRect column, const QString &text);
+ 	void paintCard(QPainter &p, QRect card, const style::color &bg);
+ 	void paintLines(
+@@ -194,7 +194,7 @@ private:
+ 	void paintViews(QPainter &p, QRect card, bool seen);
+ 	void paintMark(QPainter &p, QRect icon, const style::color &ring);
+ 	void paintMessage(
+-		Painter &p,
++		QPainter &p,
+ 		const Message &message,
+ 		Ui::ChatPaintContext context);
+ 	void paintStatus(QPainter &p);
+@@ -347,7 +347,7 @@ void Preview::paintEvent(QPaintEvent *e) {
+ 		QImage::Format_ARGB32_Premultiplied);
+ 	frame.setDevicePixelRatio(ratio);
+ 	{
+-		auto p = Painter(&frame);
++		auto p = QPainter(&frame);
+ 		Window::SectionWidget::PaintBackground(p, theme, size(), rect());
+ 		const auto opacity = _dim.value(Ghost() ? 1. : kDimmedOpacity);
+ 		if (opacity < 1.) {
+@@ -357,7 +357,7 @@ void Preview::paintEvent(QPaintEvent *e) {
+ 			content.setDevicePixelRatio(ratio);
+ 			content.fill(Qt::transparent);
+ 			{
+-				auto q = Painter(&content);
++				auto q = QPainter(&content);
+ 				paintContent(q);
+ 			}
+ 			p.setOpacity(opacity);
+@@ -372,7 +372,7 @@ void Preview::paintEvent(QPaintEvent *e) {
+ 		Images::Round(std::move(frame), ImageRoundRadius::Large));
+ }
+ 
+-void Preview::paintContent(Painter &p) {
++void Preview::paintContent(QPainter &p) {
+ 	if (!_left || !_right) {
+ 		return;
+ 	}
+@@ -685,7 +685,7 @@ void Preview::paintMark(QPainter &p, QRect icon, const style::color &ring) {
+ }
+ 
+ void Preview::paintMessage(
+-		Painter &p,
++		QPainter &p,
+ 		const Message &message,
+ 		Ui::ChatPaintContext context) {
+ 	context.outbg = message.view->hasOutLayout();
+diff --git a/Telegram/SourceFiles/tele/tele_gift_list.cpp b/Telegram/SourceFiles/tele/tele_gift_list.cpp
+index ea0f42a0397c7c06bbced58d97865291b2e3dd35..71e2bec105970545e95e113fdb805539bca852b0 100644
+--- a/Telegram/SourceFiles/tele/tele_gift_list.cpp
++++ b/Telegram/SourceFiles/tele/tele_gift_list.cpp
+@@ -1558,14 +1558,15 @@ void Bar::updateControlsGeometry() {
+ }
+ 
+ void Bar::paintEvent(QPaintEvent *e) {
+-	auto p = Painter(this);
++	auto p = QPainter(this);
+ 	p.fillRect(e->rect(), st::windowBg);
+ 	p.fillRect(0, 0, width(), st::lineWidth, st::shadowFg);
+ 	const auto &font = st::semiboldFont;
+ 	p.setFont(font);
+ 	p.setPen(st::windowBoldFg);
+ 	const auto skip = st::dialogsFilterPadding;
+-	p.drawTextLeft(
++	Ui::DrawTextLeft(
++		p,
+ 		skip.x() * 2,
+ 		skip.y() + (_cancel->height() - font->height) / 2,
+ 		width(),
+diff --git a/Telegram/SourceFiles/tele/tele_invisible.cpp b/Telegram/SourceFiles/tele/tele_invisible.cpp
+index e10586b15b88b7d5b40998ec0bdceff833a9897c..8ba3ec5c8b0e4e6c6c01372dc1bcc0e5a29695da 100644
+--- a/Telegram/SourceFiles/tele/tele_invisible.cpp
++++ b/Telegram/SourceFiles/tele/tele_invisible.cpp
+@@ -1079,7 +1079,7 @@ object_ptr<Ui::RpWidget> CreateInvisibleNamesPreview(
+ 	) | rpl::on_next(refresh, raw->lifetime());
+ 	raw->resize(raw->width(), int(state->rows.size()) * st.height);
+ 	raw->paintRequest() | rpl::on_next([=] {
+-		auto p = Painter(raw);
++		auto p = QPainter(raw);
+ 		const auto width = raw->width();
+ 		const auto available = std::max(
+ 			width - st.nameLeft - st.padding.right(),
+@@ -1101,7 +1101,8 @@ object_ptr<Ui::RpWidget> CreateInvisibleNamesPreview(
+ 			});
+ 			p.setFont(st::dialogsTextFont);
+ 			p.setPen(st::dialogsTextFg);
+-			p.drawTextLeft(
++			Ui::DrawTextLeft(
++				p,
+ 				st.textLeft,
+ 				top + st.textTop,
+ 				width,
+diff --git a/Telegram/SourceFiles/tele/tele_notices_section.cpp b/Telegram/SourceFiles/tele/tele_notices_section.cpp
+index 08d5f1d9583958eba15418649f7e8d6f5542366d..f38963431bbe56766dc642ba4ae483f898e7d17e 100644
+--- a/Telegram/SourceFiles/tele/tele_notices_section.cpp
++++ b/Telegram/SourceFiles/tele/tele_notices_section.cpp
+@@ -460,7 +460,7 @@ int Entry::resizeGetHeight(int newWidth) {
+ }
+ 
+ void Entry::paintEvent(QPaintEvent *e) {
+-	auto p = Painter(this);
++	auto p = QPainter(this);
+ 	if (_fresh) {
+ 		p.fillRect(rect(), st::windowBgOver);
+ 	}
+@@ -502,7 +502,8 @@ void Entry::paintEvent(QPaintEvent *e) {
+ 	});
+ 	p.setPen(st::windowSubTextFg);
+ 	p.setFont(st::normalFont);
+-	p.drawTextLeft(
++	Ui::DrawTextLeft(
++		p,
+ 		width() - right() - _timeWidth,
+ 		_timeTop,
+ 		width(),
+diff --git a/Telegram/SourceFiles/tele/tele_reaction_editor.cpp b/Telegram/SourceFiles/tele/tele_reaction_editor.cpp
+index 39c219824439718a761c513da49e7ee6e9ef5684..ba2e8513cdeb626bd8961bdf451d9676281c231b 100644
+--- a/Telegram/SourceFiles/tele/tele_reaction_editor.cpp
++++ b/Telegram/SourceFiles/tele/tele_reaction_editor.cpp
+@@ -796,7 +796,7 @@ void Editor::paintEvent(QPaintEvent *e) {
+ 	const auto theme = _controller->defaultChatTheme().get();
+ 	Window::SectionWidget::PaintBackground(_controller, theme, this, clip);
+ 
+-	auto p = Painter(this);
++	auto p = QPainter(this);
+ 	const auto view = _item.get();
+ 	auto context = theme->preparePaintContext(
+ 		_chatStyle.get(),
+diff --git a/Telegram/SourceFiles/tele/tele_scroll_layer.cpp b/Telegram/SourceFiles/tele/tele_scroll_layer.cpp
+index acbe127cc06043f23368735d12fd962877e080e5..6ac2416632a73ecc7669c82138c45102e2b8e4bf 100644
+--- a/Telegram/SourceFiles/tele/tele_scroll_layer.cpp
++++ b/Telegram/SourceFiles/tele/tele_scroll_layer.cpp
+@@ -47,7 +47,7 @@ ScrollLayer::Timing::~Timing() {
+ ScrollLayer::ScrollLayer(
+ 	not_null<QWidget*> widget,
+ 	not_null<QWidget*> scroll,
+-	Fn<void(Painter&, QRect)> paint)
++	Fn<void(QPainter&, QRect)> paint)
+ : _widget(widget)
+ , _scroll(scroll)
+ , _paint(std::move(paint)) {
+@@ -201,7 +201,7 @@ void ScrollLayer::repaint(QRect rect) {
+ 		rect.width() * _ratio,
+ 		rect.height() * _ratio));
+ 	{
+-		auto p = Painter(&_image);
++		auto p = QPainter(&_image);
+ 		p.translate(0, -_imageTop);
+ 		p.setCompositionMode(QPainter::CompositionMode_Source);
+ 		p.fillRect(rect, Qt::transparent);
+diff --git a/Telegram/SourceFiles/tele/tele_scroll_layer.h b/Telegram/SourceFiles/tele/tele_scroll_layer.h
+index 1e27db1a49dc6ba07264948f5ce2d36796572fa6..57e1e2086d20e7990529cbdf6f1c32141a3443b8 100644
+--- a/Telegram/SourceFiles/tele/tele_scroll_layer.h
++++ b/Telegram/SourceFiles/tele/tele_scroll_layer.h
+@@ -2,7 +2,7 @@
+ 
+ #include <chrono>
+ 
+-class Painter;
++class QPainter;
+ 
+ namespace Tele {
+ 
+@@ -17,7 +17,7 @@ public:
+ 	ScrollLayer(
+ 		not_null<QWidget*> widget,
+ 		not_null<QWidget*> scroll,
+-		Fn<void(Painter&, QRect)> paint);
++		Fn<void(QPainter&, QRect)> paint);
+ 	~ScrollLayer();
+ 
+ 	class Timing final {
+@@ -57,7 +57,7 @@ private:
+ 
+ 	const not_null<QWidget*> _widget;
+ 	const not_null<QWidget*> _scroll;
+-	const Fn<void(Painter&, QRect)> _paint;
++	const Fn<void(QPainter&, QRect)> _paint;
+ 	QImage _image;
+ 	int _ratio = 1;
+ 	int _imageTop = 0;
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_media.cpp b/Telegram/SourceFiles/tele/tele_sealed_media.cpp
+index 41f534a4b1b02a0137e1c2a1af23d91f98aadaa7..a0811cb14086a26153bb326f06d856547690f9a9 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_media.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_media.cpp
+@@ -203,7 +203,7 @@ public:
+ 		_parent->checkHeavyPart();
+ 	}
+ 
+-	void draw(Painter &p, const HistoryView::PaintContext &context) const override {
++	void draw(QPainter &p, const HistoryView::PaintContext &context) const override {
+ 		if (!authenticated()) return;
+ 		sync();
+ 		_delegate->draw(p, context);
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_view.cpp b/Telegram/SourceFiles/tele/tele_sealed_view.cpp
+index 354257b922c7fe4ea1c058cf2b81748aaf5ec396..836eea4bfd5a9d5a374c9339fa21bee92078c3df 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_view.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_view.cpp
+@@ -662,7 +662,7 @@ int SealedViewLockWidth(const HistoryView::Element *view) {
+ 
+ void PaintSealedViewLock(
+ 		const HistoryView::Element *view,
+-		Painter &p,
++		QPainter &p,
+ 		const Ui::ChatPaintContext &context,
+ 		int dateX,
+ 		int dateY,
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_view.h b/Telegram/SourceFiles/tele/tele_sealed_view.h
+index 607b4658db176fa9481c508a3a878e4a66248208..3e89c8ffc0e49d530819b6aca91ed986ca0b83b6 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_view.h
++++ b/Telegram/SourceFiles/tele/tele_sealed_view.h
+@@ -3,7 +3,7 @@
+ #include <functional>
+ 
+ class HistoryItem;
+-class Painter;
++class QPainter;
+ struct TextWithEntities;
+ 
+ namespace HistoryView {
+@@ -33,7 +33,7 @@ void ResetSealedViewText(const HistoryView::Element *view);
+ [[nodiscard]] int SealedViewLockWidth(const HistoryView::Element *view);
+ void PaintSealedViewLock(
+ 	const HistoryView::Element *view,
+-	Painter &p,
++	QPainter &p,
+ 	const Ui::ChatPaintContext &context,
+ 	int dateX,
+ 	int dateY,
+diff --git a/Telegram/SourceFiles/tele/tele_shot.cpp b/Telegram/SourceFiles/tele/tele_shot.cpp
+index 64f5ab5c73d753709dbf1c8d38c64aea52ec48ad..cd4482c992b4f8fa2277efa45093efbc802446a3 100644
+--- a/Telegram/SourceFiles/tele/tele_shot.cpp
++++ b/Telegram/SourceFiles/tele/tele_shot.cpp
+@@ -533,7 +533,7 @@ public:
+ 	[[nodiscard]] bool hasOutgoing() const;
+ 	[[nodiscard]] bool hasSkipped() const;
+ 
+-	void paint(Painter &p, QRect clip, int ratio);
++	void paint(QPainter &p, QRect clip, int ratio);
+ 	[[nodiscard]] QImage render();
+ 
+ private:
+@@ -563,13 +563,13 @@ private:
+ 	void computeBounds();
+ 	void scanBounds(int &left, int &right);
+ 	[[nodiscard]] int exportRatio() const;
+-	void paintContent(Painter &p, QRect clip, int ratio);
+-	void paintUserpic(Painter &p, not_null<Element*> view, int top);
+-	void paintDates(Painter &p, QRect clip);
+-	void paintSkipped(Painter &p, QRect clip);
++	void paintContent(QPainter &p, QRect clip, int ratio);
++	void paintUserpic(QPainter &p, not_null<Element*> view, int top);
++	void paintDates(QPainter &p, QRect clip);
++	void paintSkipped(QPainter &p, QRect clip);
+ 	[[nodiscard]] int skippedBefore(int index) const;
+ 	[[nodiscard]] int skippedHeight() const;
+-	void paintBackground(Painter &p, QRect clip, int ratio);
++	void paintBackground(QPainter &p, QRect clip, int ratio);
+ 	void validateBackground(
+ 		not_null<Ui::ChatTheme*> theme,
+ 		QSize size,
+@@ -1099,7 +1099,7 @@ void ShotRenderer::scanBounds(int &left, int &right) {
+ 	for (auto y = 0; y < _height; y += kScanStrip) {
+ 		image.fill(Qt::transparent);
+ 		{
+-			auto p = Painter(&image);
++			auto p = QPainter(&image);
+ 			p.translate(0, -y);
+ 			paintContent(
+ 				p,
+@@ -1126,7 +1126,7 @@ void ShotRenderer::scanBounds(int &left, int &right) {
+ 	}
+ }
+ 
+-void ShotRenderer::paint(Painter &p, QRect clip, int ratio) {
++void ShotRenderer::paint(QPainter &p, QRect clip, int ratio) {
+ 	clip = clip.intersected(QRect(QPoint(), size()));
+ 	if (clip.isEmpty() || _views.empty()) {
+ 		return;
+@@ -1152,7 +1152,7 @@ QImage ShotRenderer::render() {
+ 	result.fill(Qt::transparent);
+ 	{
+ 		const auto sharp = ShotSharpScope(ratio, style());
+-		auto p = Painter(&result);
++		auto p = QPainter(&result);
+ 		if (ratio != style::DevicePixelRatio()) {
+ 			p.setRenderHint(QPainter::SmoothPixmapTransform);
+ 		}
+@@ -1162,7 +1162,7 @@ QImage ShotRenderer::render() {
+ 	return result;
+ }
+ 
+-void ShotRenderer::paintContent(Painter &p, QRect clip, int ratio) {
++void ShotRenderer::paintContent(QPainter &p, QRect clip, int ratio) {
+ 	const auto scope = ShotEmojiScope();
+ 	const auto buttons = ButtonsScope(
+ 		_options.hidden & uint16(ShotPart::Buttons));
+@@ -1231,7 +1231,7 @@ const Ui::BubblePattern *ShotRenderer::bubblesPattern(
+ }
+ 
+ void ShotRenderer::paintUserpic(
+-		Painter &p,
++		QPainter &p,
+ 		not_null<Element*> view,
+ 		int top) {
+ 	const auto item = view->data();
+@@ -1268,7 +1268,7 @@ void ShotRenderer::paintUserpic(
+ 	}
+ }
+ 
+-void ShotRenderer::paintDates(Painter &p, QRect clip) {
++void ShotRenderer::paintDates(QPainter &p, QRect clip) {
+ 	const auto st = style();
+ 	const auto till = clip.y() + clip.height();
+ 	const auto &margin = st::msgServiceMargin;
+@@ -1310,7 +1310,7 @@ void ShotRenderer::paintDates(Painter &p, QRect clip) {
+ 	}
+ }
+ 
+-void ShotRenderer::paintSkipped(Painter &p, QRect clip) {
++void ShotRenderer::paintSkipped(QPainter &p, QRect clip) {
+ 	const auto st = style();
+ 	const auto till = clip.y() + clip.height();
+ 	const auto &margin = st::msgServiceMargin;
+@@ -1346,7 +1346,7 @@ void ShotRenderer::paintSkipped(Painter &p, QRect clip) {
+ 	}
+ }
+ 
+-void ShotRenderer::paintBackground(Painter &p, QRect clip, int ratio) {
++void ShotRenderer::paintBackground(QPainter &p, QRect clip, int ratio) {
+ 	const auto theme = _controller->currentChatTheme();
+ 	if (const auto color = theme->background().colorForFill) {
+ 		p.fillRect(clip, *color);
+@@ -1677,7 +1677,7 @@ void ShotBox(
+ 		if (inner.isEmpty()) {
+ 			return;
+ 		}
+-		auto p = Painter(preview);
++		auto p = QPainter(preview);
+ 		p.translate(left, 0.);
+ 		if (k < 1.) {
+ 			p.scale(k, k);
+diff --git a/Telegram/SourceFiles/tele/tele_sticker_captions.cpp b/Telegram/SourceFiles/tele/tele_sticker_captions.cpp
+index e4c0c4a26c31f97037a37e66605befc0e5bd414c..a7e5cf49765b13b10071f77e9a90f3c1eaf09e38 100644
+--- a/Telegram/SourceFiles/tele/tele_sticker_captions.cpp
++++ b/Telegram/SourceFiles/tele/tele_sticker_captions.cpp
+@@ -223,7 +223,7 @@ QPoint StickerCaption::textPosition() const {
+ }
+ 
+ void StickerCaption::draw(
+-		Painter &p,
++		QPainter &p,
+ 		const Ui::ChatPaintContext &context) const {
+ 	using Corner = Ui::BubbleCornerRounding;
+ 	const auto right = _view->hasRightLayout();
+@@ -249,7 +249,7 @@ void StickerCaption::draw(
+ 	});
+ 	const auto stm = context.messageStyle();
+ 	p.setPen(stm->historyTextFg);
+-	_view->prepareCustomEmojiPaint(p, context, _text);
++	_view->prepareCustomEmojiPaint(_text);
+ 	auto highlightRequest = context.computeHighlightCache();
+ 	_text.draw(p, {
+ 		.position = textPosition(),
+diff --git a/Telegram/SourceFiles/tele/tele_sticker_captions.h b/Telegram/SourceFiles/tele/tele_sticker_captions.h
+index 964fc50000653cc7f3ef6d46c32f3c9e16aa9314..d3710aa4b3396f23eef6d682e822179c0a74b79d 100644
+--- a/Telegram/SourceFiles/tele/tele_sticker_captions.h
++++ b/Telegram/SourceFiles/tele/tele_sticker_captions.h
+@@ -5,7 +5,7 @@
+ class DocumentData;
+ class HistoryItem;
+ class PeerData;
+-class Painter;
++class QPainter;
+ 
+ namespace Api {
+ struct MessageToSend;
+@@ -61,7 +61,7 @@ public:
+ 	[[nodiscard]] int bodyHeight(int full) const;
+ 	[[nodiscard]] bool covers(QPoint point) const;
+ 
+-	void draw(Painter &p, const Ui::ChatPaintContext &context) const;
++	void draw(QPainter &p, const Ui::ChatPaintContext &context) const;
+ 	[[nodiscard]] HistoryView::PointState pointState(QPoint point) const;
+ 	[[nodiscard]] HistoryView::TextState textState(
+ 		QPoint point,
+diff --git a/Telegram/SourceFiles/tele/tele_table_selection.cpp b/Telegram/SourceFiles/tele/tele_table_selection.cpp
+index 2288d6336ed9f449bfaa484bb42489e79281b3cc..dc47e377ca667cc745fcd511b8ac41df31bc23d2 100644
+--- a/Telegram/SourceFiles/tele/tele_table_selection.cpp
++++ b/Telegram/SourceFiles/tele/tele_table_selection.cpp
+@@ -250,11 +250,12 @@ std::optional<std::vector<Iv::RichPage::Block>> TableCellRangeBlocks(
+ }
+ 
+ void PaintTableCellRange(
+-		Painter &p,
++		QPainter &p,
+ 		const LaidOutBlock &block,
+ 		const QPainterPath &shape,
+ 		QRect clip,
+-		const PaintSelectionState &state) {
++		const MarkdownArticlePaintContext &context) {
++	const auto &state = context.selectionState;
+ 	if (clip.isEmpty()
+ 		|| (block.segmentIndex < 0)
+ 		|| (block.segmentIndex != TableCellRangeTable(state))) {
+@@ -278,7 +279,7 @@ void PaintTableCellRange(
+ 	p.save();
+ 	p.setClipRect(clip, Qt::IntersectClip);
+ 	p.setClipPath(shape, Qt::IntersectClip);
+-	p.fillRect(united, p.textPalette().selectOverlay);
++	p.fillRect(united, context.textPalette->selectOverlay);
+ 	p.restore();
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_table_selection.h b/Telegram/SourceFiles/tele/tele_table_selection.h
+index 4cb479a627daa0231facb05f55cf4e1dddb67df6..b0f78b5758413c354585e4fbe4a84370ad64bdae 100644
+--- a/Telegram/SourceFiles/tele/tele_table_selection.h
++++ b/Telegram/SourceFiles/tele/tele_table_selection.h
+@@ -7,11 +7,12 @@
+ #include <optional>
+ #include <vector>
+ 
+-class Painter;
++class QPainter;
+ class QPainterPath;
+ 
+ namespace Iv::Markdown {
+ struct LaidOutBlock;
++struct MarkdownArticlePaintContext;
+ struct PaintSelectionState;
+ } // namespace Iv::Markdown
+ 
+@@ -37,10 +38,10 @@ struct TableCellRange {
+ 	const Iv::RichPage &page,
+ 	const Iv::Markdown::PaintSelectionState &state);
+ void PaintTableCellRange(
+-	Painter &p,
++	QPainter &p,
+ 	const Iv::Markdown::LaidOutBlock &block,
+ 	const QPainterPath &shape,
+ 	QRect clip,
+-	const Iv::Markdown::PaintSelectionState &state);
++	const Iv::Markdown::MarkdownArticlePaintContext &context);
+ 
+ } // namespace Tele

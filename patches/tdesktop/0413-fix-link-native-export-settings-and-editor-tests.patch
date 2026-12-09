@@ -1,0 +1,270 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: QT replay <replay@localhost>
+Date: Wed, 9 Dec 2026 11:11:20 +0100
+Subject: [PATCH] fix: link native export settings and editor tests
+
+---
+ Telegram/CMakeLists.txt                       |  5 ++++
+ Telegram/SourceFiles/tele/tele_code_lines.cpp | 22 ---------------
+ .../SourceFiles/tele/tele_code_lines_info.cpp | 27 +++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_export.cpp     | 11 --------
+ .../SourceFiles/tele/tele_export_limits.cpp   | 21 +++++++++++++++
+ .../tests/test_core_settings_app_symbols.cc   | 14 ++++++++++
+ .../SourceFiles/tests/test_export_formats.cc  |  9 +++++++
+ .../test_iv_editor_state_app_symbols.cpp      |  9 +++++++
+ Telegram/cmake/test_export_formats.cmake      |  1 +
+ 9 files changed, 86 insertions(+), 33 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_code_lines_info.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_export_limits.cpp
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 6c816ca3050d8c0db027cce0e3bba7f246864adb..f05f40e40393a63d927da9d2c1f8af5d795d4340 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -2997,6 +2997,10 @@ endif()
+ if (WIN32 AND (NOT DESKTOP_APP_DISABLE_AUTOUPDATE OR NOT TELE_BUILD STREQUAL "0"))
+     message(FATAL_ERROR "QT (Quantum-Tele) requires DESKTOP_APP_DISABLE_AUTOUPDATE=ON and TELE_BUILD=0.")
+ endif()
++nice_target_sources(td_iv ${src_loc}
++PRIVATE
++    tele/tele_code_lines_info.cpp
++)
+ nice_target_sources(Telegram ${src_loc}
+ PRIVATE
+     settings/settings_tele.cpp
+@@ -3240,6 +3244,7 @@ PRIVATE
+     tele/tele_emoji_panel.h
+     tele/tele_export.cpp
+     tele/tele_export.h
++    tele/tele_export_limits.cpp
+     tele/tele_export_forum.cpp
+     tele/tele_export_forum.h
+     tele/tele_edit_history_section.cpp
+diff --git a/Telegram/SourceFiles/tele/tele_code_lines.cpp b/Telegram/SourceFiles/tele/tele_code_lines.cpp
+index c205d289749fd2226fea0cb0ba3ba2ecdac127ec..c8cff17e4320f440dcb5bd797503f7d53b2a1020 100644
+--- a/Telegram/SourceFiles/tele/tele_code_lines.cpp
++++ b/Telegram/SourceFiles/tele/tele_code_lines.cpp
+@@ -14,8 +14,6 @@
+ #include "styles/style_chat.h"
+ #include "styles/style_iv.h"
+ 
+-#include <QtCore/QRegularExpression>
+-
+ #include <map>
+ #include <unordered_map>
+ 
+@@ -352,26 +350,6 @@ void PaintCodeLineNumbers(
+ 	p.restore();
+ }
+ 
+-QString CodeLinesInfo(int start, int total) {
+-	return u"tele-lines=%1/%2"_q.arg(start).arg(total);
+-}
+-
+-QString TakeCodeLines(QString info, int *start, int *total) {
+-	static const auto token = QRegularExpression(
+-		u"(?:^|\\s)tele-lines=(\\d{1,9})/(\\d{1,9})(?=\\s|$)"_q);
+-	const auto match = token.match(info);
+-	if (!match.hasMatch()) {
+-		return info;
+-	}
+-	const auto first = match.captured(1).toInt();
+-	const auto last = match.captured(2).toInt();
+-	if (first > 0 && first <= last) {
+-		*start = first;
+-		*total = last;
+-	}
+-	return info.remove(match.capturedStart(), match.capturedLength());
+-}
+-
+ QMargins RichCodeLinesPadding(
+ 		const Iv::Markdown::PreparedBlock &block,
+ 		const style::TextStyle &st) {
+diff --git a/Telegram/SourceFiles/tele/tele_code_lines_info.cpp b/Telegram/SourceFiles/tele/tele_code_lines_info.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..016c7a1296067354dcd5f0fa83706329ae5f7c12
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_code_lines_info.cpp
+@@ -0,0 +1,27 @@
++#include "tele/tele_code_lines.h"
++
++#include <QtCore/QRegularExpression>
++
++namespace Tele {
++
++QString CodeLinesInfo(int start, int total) {
++	return u"tele-lines=%1/%2"_q.arg(start).arg(total);
++}
++
++QString TakeCodeLines(QString info, int *start, int *total) {
++	static const auto token = QRegularExpression(
++		u"(?:^|\\s)tele-lines=(\\d{1,9})/(\\d{1,9})(?=\\s|$)"_q);
++	const auto match = token.match(info);
++	if (!match.hasMatch()) {
++		return info;
++	}
++	const auto first = match.captured(1).toInt();
++	const auto last = match.captured(2).toInt();
++	if (first > 0 && first <= last) {
++		*start = first;
++		*total = last;
++	}
++	return info.remove(match.capturedStart(), match.capturedLength());
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_export.cpp b/Telegram/SourceFiles/tele/tele_export.cpp
+index 47d6dadc7c6d5aab9d25f7cbed2cdbe526d30a86..78dc1929fed27812ac9af199b759436db5a3d67c 100644
+--- a/Telegram/SourceFiles/tele/tele_export.cpp
++++ b/Telegram/SourceFiles/tele/tele_export.cpp
+@@ -3,7 +3,6 @@
+ #include "export/export_settings.h"
+ #include "lang/lang_keys.h"
+ #include "tele/tele_lowercase.h"
+-#include "tele/tele_options.h"
+ #include "ui/widgets/checkbox.h"
+ #include "ui/widgets/continuous_sliders.h"
+ #include "ui/widgets/labels.h"
+@@ -16,8 +15,6 @@
+ namespace Tele {
+ namespace {
+ 
+-constexpr auto kBigMessagesInFile = 10000;
+-constexpr auto kBigFileChunkSize = 1024 * 1024;
+ constexpr auto kMegabyte = int64(1024) * 1024;
+ 
+ // Total media limit steps, in megabytes: 100 MB ... 100 GB.
+@@ -61,14 +58,6 @@ constexpr auto kTotalLimitSteps = std::array<int, 39>{
+ 
+ } // namespace
+ 
+-int ExportMessagesInFile(int count) {
+-	return BigExport() ? kBigMessagesInFile : count;
+-}
+-
+-int ExportFileChunkSize(int size) {
+-	return BigExport() ? kBigFileChunkSize : size;
+-}
+-
+ bool ExportOverTotalLimit(
+ 		const Export::MediaSettings &media,
+ 		int64 &downloaded,
+diff --git a/Telegram/SourceFiles/tele/tele_export_limits.cpp b/Telegram/SourceFiles/tele/tele_export_limits.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..1acef3e5749ee431c6f8790d96de4691c6f51bdf
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_export_limits.cpp
+@@ -0,0 +1,21 @@
++#include "tele/tele_export.h"
++
++#include "tele/tele_options.h"
++
++namespace Tele {
++namespace {
++
++constexpr auto kBigMessagesInFile = 10000;
++constexpr auto kBigFileChunkSize = 1024 * 1024;
++
++}
++
++int ExportMessagesInFile(int count) {
++	return BigExport() ? kBigMessagesInFile : count;
++}
++
++int ExportFileChunkSize(int size) {
++	return BigExport() ? kBigFileChunkSize : size;
++}
++
++}
+diff --git a/Telegram/SourceFiles/tests/test_core_settings_app_symbols.cc b/Telegram/SourceFiles/tests/test_core_settings_app_symbols.cc
+index 20827ac2b271b1ce9f544a0cf60ee450ed18a157..2ee02556891cd5b2865f562d4e0f1a02e08c8133 100644
+--- a/Telegram/SourceFiles/tests/test_core_settings_app_symbols.cc
++++ b/Telegram/SourceFiles/tests/test_core_settings_app_symbols.cc
+@@ -10,6 +10,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "lang/lang_keys.h"
+ #include "lang/lang_values.h"
+ #include "platform/platform_notifications_manager.h"
++#include "tele/tele_recent_emoji.h"
++#include "tele/tele_shot_sharp.h"
+ #include "window/themes/window_theme.h"
+ 
+ #include <crl/crl_on_main.h>
+@@ -105,3 +107,15 @@ rpl::producer<> on_main_update_requests() {
+ }
+ 
+ } // namespace crl
++
++namespace Tele {
++
++void RememberRecentEmoji(const Core::RecentEmojiId &id) {
++	Unexpected("Tele::RememberRecentEmoji in test_core_settings.");
++}
++
++int ShotPixelRatio() {
++	return style::DevicePixelRatio();
++}
++
++}
+diff --git a/Telegram/SourceFiles/tests/test_export_formats.cc b/Telegram/SourceFiles/tests/test_export_formats.cc
+index 45704371393baa85fceb3cbd095524c3a3e0ffdf..f81413d8a3ba9736034e6cde5d9e640c1bd1ae59 100644
+--- a/Telegram/SourceFiles/tests/test_export_formats.cc
++++ b/Telegram/SourceFiles/tests/test_export_formats.cc
+@@ -13,6 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "export/export_settings.h"
+ #include "lang/lang_values.h"
+ #include "platform/platform_specific.h"
++#include "tele/tele_options.h"
+ 
+ #include <QtCore/QDir>
+ #include <QtCore/QJsonArray>
+@@ -24,6 +25,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include <cstdio>
+ 
+ // WHY: linked export code references these app entries; no case here reaches them.
++namespace Tele {
++
++bool BigExport() {
++	return false;
++}
++
++}
++
+ namespace Lang::details {
+ 
+ QString Current(ushort key) {
+diff --git a/Telegram/SourceFiles/tests/test_iv_editor_state_app_symbols.cpp b/Telegram/SourceFiles/tests/test_iv_editor_state_app_symbols.cpp
+index 838e62a42055207bbd5069eaadeff74fa3a8bab4..1b87195602cda591da8214dd29b36e657569dd45 100644
+--- a/Telegram/SourceFiles/tests/test_iv_editor_state_app_symbols.cpp
++++ b/Telegram/SourceFiles/tests/test_iv_editor_state_app_symbols.cpp
+@@ -20,6 +20,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "main/main_app_config.h"
+ #include "main/main_session.h"
+ #include "platform/platform_specific.h"
++#include "tele/tele_maps.h"
+ 
+ #include <crl/crl_on_main.h>
+ 
+@@ -150,3 +151,11 @@ rpl::producer<> on_main_update_requests() {
+ }
+ 
+ } // namespace crl
++
++namespace Tele {
++
++void LaunchMaps(const Data::LocationPoint &point, Fn<void()> fail) {
++	Platform::LaunchMaps(point, std::move(fail));
++}
++
++}
+diff --git a/Telegram/cmake/test_export_formats.cmake b/Telegram/cmake/test_export_formats.cmake
+index 644a3787ac4e57fc7c8ab2fc6a617a1ff4093575..1a1d6454a7772bc37ab23597c4426c467291eb9b 100644
+--- a/Telegram/cmake/test_export_formats.cmake
++++ b/Telegram/cmake/test_export_formats.cmake
+@@ -44,6 +44,7 @@ PRIVATE
+     mtproto/details/mtproto_dump_to_text.cpp
+     mtproto/details/mtproto_dump_to_text.h
+     platform/platform_specific.h
++    tele/tele_export_limits.cpp
+     tests/test_export_formats.cc
+     tests/test_export_formats.hpp
+     tests/test_export_formats_actions.cc
