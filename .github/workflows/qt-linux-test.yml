@@ -1,0 +1,141 @@
+name: QT Linux x64 test build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qt-linux-x64-test
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  TAG: qt-v7.5.2.1
+
+jobs:
+  libraries:
+    name: Prepare Linux libraries
+    if: github.repository == 'xdxaxa369/tele' && github.ref == 'refs/heads/qt'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.image.outputs.image || steps.build.outputs.image }}
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: tele
+          fetch-depth: 0
+          persist-credentials: false
+      - &source
+        name: Prepare the patch queue
+        run: bash tele/ci/qt_linux_source.sh
+      - name: Find or build the matching library image
+        id: image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          cd tdesktop/Telegram/build/docker/centos_env
+          hash=$( { find . -type f -print0 | sort -z | xargs -0 sha256sum; echo 'DEBUG= LTO='; } | sha256sum | cut -c1-16)
+          cache="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/qt-linux-libraries"
+          echo "CACHE_IMAGE=$cache:$hash" >> "$GITHUB_ENV"
+          for repository in "$cache" ghcr.io/gettele/tele-linux-env; do
+            if digest=$(docker buildx imagetools inspect "$repository:$hash" | sed -n 's/^Digest: *//p'); then
+              if [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                echo "image=$repository@$digest" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            fi
+          done
+      - name: Make room for the Linux toolchain
+        uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+        with:
+          tool-cache: true
+        if: steps.image.outputs.image == ''
+      - name: Build and cache the library image
+        id: build
+        if: steps.image.outputs.image == ''
+        run: |
+          cd tdesktop/Telegram/build/docker/centos_env
+          /usr/bin/python3 -c "import jinja2" || sudo apt-get install -y python3-jinja2
+          DEBUG= LTO= /usr/bin/python3 gen_dockerfile.py > Dockerfile.rendered
+          mv Dockerfile.rendered Dockerfile
+          docker buildx create --driver docker-container --use
+          docker buildx build --platform linux/amd64 --push -t "$CACHE_IMAGE" --metadata-file "$RUNNER_TEMP/image.json" .
+          digest=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/image.json")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "image=${CACHE_IMAGE%:*}@$digest" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build and test Linux x64
+    needs: libraries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      packages: read
+    env:
+      IMAGE: ${{ needs.libraries.outputs.image }}
+    steps:
+      - *checkout
+      - *source
+      - name: Make room for the Linux build
+        uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be
+        with:
+          tool-cache: true
+      - name: Pull the verified toolchain
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker pull --quiet "$IMAGE"
+      - name: Run Linux encryption checks
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qt6-base-dev libssl-dev xvfb xauth xdotool dbus-x11 libxcb-cursor0 libxkbcommon-x11-0
+          cmake -S tele/tests/sealed -B "$RUNNER_TEMP/sealed" -G Ninja -DCMAKE_BUILD_TYPE=Release -DTDESKTOP_SOURCE_DIR="$PWD/tdesktop"
+          cmake --build "$RUNNER_TEMP/sealed" --parallel 2 --target sealed_crypto_test
+          ctest --test-dir "$RUNNER_TEMP/sealed" --output-on-failure --no-tests=error -R '^sealed_(crypto|rng_failure)$'
+      - name: Configure Quantum-Tele
+        env:
+          API_ID: ${{ secrets.TDESKTOP_API_ID }}
+          API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
+        run: |
+          test -n "$API_ID" && test -n "$API_HASH" || { echo "::error::Configure the two application secrets."; exit 1; }
+          docker run --rm -u "$(id -u)" -v "$PWD/tdesktop:/usr/src/tdesktop" -v "$PWD/tele:/usr/src/tele:ro" \
+            -e API_ID -e API_HASH -e TAG "$IMAGE" bash Telegram/configure.sh \
+            -C /usr/src/tele/ci/qt_application.cmake -D CMAKE_CONFIGURATION_TYPES=Release \
+            -D TELE_BUILD=1 -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON \
+            >"$RUNNER_TEMP/qt-configure.log" 2>&1
+      - name: Compile the application and helper
+        run: |
+          docker run --rm -u "$(id -u)" -v "$PWD/tdesktop:/usr/src/tdesktop" -v "$PWD/tele:/usr/src/tele:ro" \
+            "$IMAGE" cmake --build out --config Release --parallel "$(nproc)" --target Telegram >"$RUNNER_TEMP/qt-build.log" 2>&1 || {
+              sed -nE 's#^([^ :]+:[0-9]+(:[0-9]+)?): (fatal )?error:.*#\1: compilation error#p' "$RUNNER_TEMP/qt-build.log" | head -40
+              exit 1
+            }
+      - name: Run native Release tests
+        run: |
+          docker run --rm -u "$(id -u)" -v "$PWD/tdesktop:/usr/src/tdesktop" -v "$PWD/tele:/usr/src/tele:ro" \
+            "$IMAGE" python3 /usr/src/tele/ci/qt_native_tests.py /usr/src/tdesktop Release
+      - name: Package and launch the extracted application
+        run: bash tele/ci/qt_linux_package.sh
+      - name: Upload the tested archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: qt-v7.5.2.1-linux64-test
+          path: |
+            dist/*.zip
+            dist/*.sha256
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
