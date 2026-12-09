@@ -111,6 +111,8 @@ jobs:
           API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
         run: |
           test -n "$API_ID" && test -n "$API_HASH" || { echo "::error::Configure the two application secrets."; exit 1; }
+          mkdir -p tdesktop/out/.cmake/api/v1/query
+          touch tdesktop/out/.cmake/api/v1/query/codemodel-v2
           docker run --rm -u "$(id -u)" -v "$PWD/tdesktop:/usr/src/tdesktop" -v "$PWD/tele:/usr/src/tele:ro" \
             -e API_ID -e API_HASH -e TAG "$IMAGE" bash Telegram/configure.sh \
             -C /usr/src/tele/ci/qt_application.cmake -D CMAKE_CONFIGURATION_TYPES=Release \
@@ -120,6 +122,30 @@ jobs:
               sed -nE 's/^CMake Error at ([[:alnum:]_.+\/-]+:[0-9]+) \(([[:alnum:]_]+)\):.*/\1 (\2)/p' "$RUNNER_TEMP/qt-configure.log"
               exit 1
             }
+      - name: Verify the portable widget helper and its hash check
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          reply = Path('tdesktop/out/.cmake/api/v1/reply')
+          def read(name):
+              return json.loads((reply / name).read_bytes())
+          index, = reply.glob('index-*.json')
+          model = read(read(index.name)['reply']['codemodel-v2']['jsonFile'])
+          release, = (c for c in model['configurations'] if c['name'] == 'Release')
+          targets = {t['name']: t['jsonFile'] for t in release['targets']}
+          helper = read(targets['TelegramWidgetHelper'])
+          portable = 'TelegramHelpers/TelegramWidgetHelper'
+          if not any(a['path'] == 'Release/' + portable for a in helper['artifacts']):
+              raise SystemExit('The helper is outside the portable application layout.')
+          app = read(targets['Telegram'])
+          source, = (s for s in app['sources'] if s['path'].endswith('/platform/linux/widget_helper_linux.cpp'))
+          group = app['compileGroups'][source['compileGroupIndex']]
+          defines = {entry['define'] for entry in group['defines']}
+          if not {'TDESKTOP_WIDGET_HELPER_PINNED', f'TDESKTOP_WIDGET_HELPER_PATH="{portable}"'} <= defines:
+              raise SystemExit('The app must locate and verify the bundled helper.')
+          PY
       - name: Compile the application and helper
         run: |
           docker run --rm -u "$(id -u)" -v "$PWD/tdesktop:/usr/src/tdesktop" -v "$PWD/tele:/usr/src/tele:ro" \
