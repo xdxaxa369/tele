@@ -141,14 +141,40 @@ void Protocol() {
 	const auto eve = GenerateSealedIdentity();
 	Check(alice && bob && eve, "three independent identities");
 	const auto context = Context();
+	const auto mentionTag = QStringLiteral("mention://12345678.0:0");
+	const auto mention = SealedRichText{ QStringLiteral("Meet Alice and @carol"),
+		{{5, 5, mentionTag}} };
+	const auto mentionTokens = EncryptSealedRichParts(alice->privateKey, bob->publicKey, mention, context);
+	Check(mentionTokens && mentionTokens->size() == 1, "named mention uses a compatible single rich part");
+	const auto mentionWire = TokenBytes(mentionTokens->front());
+	Check(!mentionWire.contains(mentionTag.toUtf8()) && !mentionWire.contains("@carol"),
+		"mention target and typed username are private on the wire");
+	const auto mentionPart = DecryptSealedRichPart(bob->privateKey, alice->publicKey, mentionTokens->front(), context);
+	Check(mentionPart && MergeSealedRichParts({*mentionPart}) == mention,
+		"recipient decrypts the same mention target and full text");
+	Check(!DecryptSealedRichPart(eve->privateKey, alice->publicKey, mentionTokens->front(), context),
+		"a third key cannot read the mention");
 	const auto plain = SealedRichText{QString(1024, QChar('a')), {}};
 	const auto legacy = EncryptSealedRichParts(alice->privateKey, bob->publicKey, plain, context);
 	Check(legacy && legacy->size() == 1 && legacy->front().startsWith(QStringLiteral("tele-sealed:v1:")), "plain 1024-byte input preserves legacy v1");
+	Check(DecryptSealedSingleTextPayload(bob->privateKey, alice->publicKey, legacy->front(), context) == plain.text.toUtf8(),
+		"offscreen legacy reply authenticates before exposing text");
+	const auto richReply = DecryptSealedSingleTextPayload(bob->privateKey, alice->publicKey, mentionTokens->front(), context);
+	Check(richReply && DecodeSealedRichText(*richReply) == mention, "offscreen one-part reply preserves rich text");
+	Check(!DecryptSealedSingleTextPayload(alice->privateKey, bob->publicKey, mentionTokens->front(), context)
+		&& !DecryptSealedSingleTextPayload(bob->privateKey, alice->publicKey, mentionTokens->front(), Context(100, 300)),
+		"reply requires the exact chat and sender");
+	auto changedReply = TokenBytes(mentionTokens->front());
+	changedReply[35 + 1 + 2 * kSealedPublicKeySize + 4] ^= 1;
+	Check(!DecryptSealedSingleTextPayload(bob->privateKey, alice->publicKey, Token(changedReply), context),
+		"changed reply ciphertext cannot produce an excerpt");
 	const auto binary = ParseSealedEnvelope(legacy->front());
 	Check(binary && SealedDecrypt(bob->privateKey, alice->publicKey, *binary, context) == plain.text.toUtf8(), "legacy output readable by unchanged engine");
 	Check(!ParseSealedRichPartHeader(legacy->front()), "legacy token not misread as multipart header");
 	const auto longPlain = EncryptSealedRichParts(alice->privateKey, bob->publicKey, {QString(1025, QChar('a')), {}}, context);
 	Check(longPlain && longPlain->size() == 2, "long plain input splits automatically");
+	Check(!DecryptSealedSingleTextPayload(bob->privateKey, alice->publicKey, longPlain->front(), context),
+		"isolated multipart fragment cannot produce a reply excerpt");
 	const auto rich = SealedRichText{QString::fromUtf8("\xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82 ") + QString(2500, QChar('x')), {{0, 6, QStringLiteral("**\\__")}}};
 	const auto tokens = EncryptSealedRichParts(alice->privateKey, bob->publicKey, rich, context);
 	Check(tokens && tokens->size() > 1, "formatted rich text fragmented");

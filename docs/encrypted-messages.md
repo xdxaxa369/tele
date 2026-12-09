@@ -12,11 +12,28 @@ Quit Tele Sealed and back up your encryption keys. Extract QT into a new folder.
 2. Open a private chat's **⋮ → encryption → encryption keys**. On a new device, restore an existing encrypted backup before creating a new device key.
 3. Copy only the public key. For another person, use **verify encryption key**, paste their public key, and compare the displayed fingerprint in person or through another trusted channel. Check the confirmation only after comparing it. Saved Messages uses your own key and needs no contact verification.
 4. Choose **encryption → enable automatic encryption** in that chat's menu. New supported text, file and photo sends from the normal composer are encrypted before the normal Telegram transport. Turning this off requires a separate confirmation that future messages will be readable to Telegram.
-5. Authenticated text is decrypted locally as it becomes visible. A native lock beside the message date appears only after successful authentication with the expected key and context. Ordinary readable messages in the same chat do not receive the lock. **Copy decrypted text** deliberately copies the visible plaintext; ordinary copy, quotes, forwards and exports keep the canonical ciphertext.
+5. Authenticated text is decrypted locally as it becomes visible. A native lock beside the message date appears only after successful authentication with the expected key and context. Ordinary readable messages in the same chat do not receive the lock. **Copy decrypted text** deliberately copies the visible plaintext; the ordinary copy and export commands retain the ciphertext.
 
 New encrypted text appears as an expandable quote in Telegram clients that support it. Tap the quote to see the full ciphertext. QT can decrypt both older messages and these quotes with the same keys.
 
-The normal composer preserves supported formatting and custom emoji, splitting long text into at most 64 encrypted parts. A complete authenticated group appears as one message; missing or unavailable parts retain their part numbers. QT waits for Telegram to confirm each part and pauses at least 1.5 seconds before sending the next. A failed part stops the rest of that message. While a send is pending, a second protected text on the same account stays in the composer. The separate one-off editor remains limited to 1,024 UTF-8 bytes. Unsupported peers, paid chats and unsupported send types are rejected without sending readable text. Scheduling, edits, polls, voice messages, inline results and forwarding into an automatically encrypted chat are currently blocked. The separate **encrypted message** editor and **decrypt message** dialog remain available for deliberate one-off use.
+The normal composer preserves supported formatting, custom emoji, and @mentions, splitting long text into at most 64 encrypted parts. A complete authenticated group appears as one message; missing or unavailable parts retain their part numbers. QT waits for Telegram to confirm each part and pauses at least 1.5 seconds before sending the next. A failed part stops the rest of that message. While a send is pending, a second protected text on the same account stays in the composer. The separate one-off editor remains limited to 1,024 UTF-8 bytes. Unsupported peers, paid chats and unsupported send types are rejected without sending readable text. Scheduling, edits, polls, voice messages, and inline results are currently blocked. The separate **encrypted message** editor and **decrypt message** dialog remain available for deliberate one-off use.
+
+The reply bar and replies in the conversation show a local excerpt after QT authenticates the original message. An unavailable target displays **Encrypted message**. Telegram receives the reply reference. The readable preview stays on the device. Typed @usernames open normally. A person selected by name opens from the receiving account’s known contacts or chats. Telegram cannot generate a server-side mention notification from encrypted text.
+
+Choosing a sticker from the picker asks permission to send stickers without encryption in that chat until QT locks or closes. Telegram can see the selected sticker. It appears as an ordinary sticker without the encryption lock.
+
+### Forwarding into an encrypted chat
+
+Choose a default under **Settings → QT → Debug → Forwarding into encrypted chats**.
+
+| Option | What the recipient sees |
+|---|---|
+| Encrypted copy | The content you copied. This is the default. |
+| Encrypted copy with source | The copy and its source chat name and numeric ID. A public username and public post link appear when available. These details travel inside the encrypted message. |
+| Telegram forward | A regular Telegram forward using the selected attribution options. Telegram can read the forwarded content. Your added comment is sent encrypted. |
+| Ask every time | A choice before sending. |
+
+The source details identify the chat you copied from and are supplied by the person forwarding. Posts that restrict forwarding stay restricted. Select one destination at a time when forwarding into an encrypted chat. QT can encrypt a copy of one downloaded photo or ordinary file up to 16 MiB, along with its caption. For a public channel attachment that cannot be copied, you can choose an encrypted link to the original post.
 
 Automatic mode is account- and chat-specific and binds the selected identity and verified contact key. Missing, changed or unavailable keys block sending. Disabling the experimental master option also blocks already configured chats; explicitly turn off automatic encryption for a chat to return it to ordinary sending. The default empty configuration leaves ordinary Telegram behavior unchanged. Automatic-chat selections are local settings and are excluded from settings import/export.
 

@@ -1,0 +1,3042 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 10:23:32 +0100
+Subject: [PATCH] fix: support mentions replies and forwarding in encrypted
+ chats
+
+---
+ Telegram/CMakeLists.txt                       |  16 +
+ Telegram/Resources/tele/translations/ru.json  |  26 ++
+ Telegram/Resources/tele/translations/uk.json  |  26 ++
+ Telegram/SourceFiles/api/api_sending.cpp      |   6 +-
+ Telegram/SourceFiles/apiwrap.cpp              |  23 +-
+ Telegram/SourceFiles/boxes/share_box.cpp      |   4 +-
+ .../SourceFiles/history/history_widget.cpp    |  35 +-
+ .../history_view_compose_controls.cpp         |  13 +-
+ .../view/history_view_chat_section.cpp        |  22 +-
+ .../history/view/history_view_reply.cpp       |   4 +
+ .../history/view/history_view_reply.h         |   1 +
+ .../SourceFiles/settings/settings_tele.cpp    |  14 +
+ Telegram/SourceFiles/tele/tele_options.cpp    |  25 ++
+ Telegram/SourceFiles/tele/tele_options.h      |   4 +
+ .../SourceFiles/tele/tele_sealed_forward.cpp  | 392 ++++++++++++++++++
+ .../SourceFiles/tele/tele_sealed_forward.h    |  29 ++
+ .../tele/tele_sealed_forward_share.cpp        |  35 ++
+ .../tele/tele_sealed_forward_share.h          |  20 +
+ .../tele/tele_sealed_forward_source.cpp       |  46 ++
+ .../tele/tele_sealed_forward_source.h         |  10 +
+ .../tele/tele_sealed_forward_text.cpp         |  52 +++
+ .../tele/tele_sealed_forward_text.h           |  11 +
+ .../tele/tele_sealed_forward_text_test.cpp    |  51 +++
+ .../tele/tele_sealed_forward_text_test.h      |   9 +
+ .../SourceFiles/tele/tele_sealed_media.cpp    |   2 +
+ .../tele/tele_sealed_media_cache.cpp          |   2 +
+ .../SourceFiles/tele/tele_sealed_mentions.cpp |  70 ++++
+ .../SourceFiles/tele/tele_sealed_mentions.h   |  12 +
+ .../tele/tele_sealed_mentions_test.cpp        |  62 +++
+ .../tele/tele_sealed_mentions_test.h          |   9 +
+ .../SourceFiles/tele/tele_sealed_parts.cpp    |  64 ++-
+ Telegram/SourceFiles/tele/tele_sealed_parts.h |   6 +
+ Telegram/SourceFiles/tele/tele_sealed_reply.h |  26 ++
+ .../SourceFiles/tele/tele_sealed_reply_ui.cpp |  67 +++
+ .../SourceFiles/tele/tele_sealed_reply_ui.h   |  26 ++
+ .../SourceFiles/tele/tele_sealed_send.cpp     |   8 +
+ .../tele/tele_sealed_sticker_wire.h           |  20 +
+ .../SourceFiles/tele/tele_sealed_stickers.cpp | 218 ++++++++++
+ .../SourceFiles/tele/tele_sealed_stickers.h   |  35 ++
+ .../SourceFiles/tele/tele_sealed_text.cpp     |  21 +
+ Telegram/SourceFiles/tele/tele_sealed_text.h  |   5 +
+ .../SourceFiles/tele/tele_sealed_upload.cpp   | 187 ++++++++-
+ .../SourceFiles/tele/tele_sealed_upload.h     |  10 +
+ .../SourceFiles/tele/tele_sealed_view.cpp     | 209 ++++++++--
+ .../SourceFiles/tele/tele_settings_io.cpp     |   1 +
+ .../tele/tele_sticker_captions.cpp            |   5 +-
+ .../SourceFiles/tests/test_text_contracts.cc  |   4 +
+ Telegram/cmake/test_text_contracts.cmake      |   4 +
+ 48 files changed, 1881 insertions(+), 66 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_forward.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_forward.h
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_forward_share.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_forward_share.h
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_forward_source.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_forward_source.h
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_forward_text.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_forward_text.h
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_forward_text_test.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_forward_text_test.h
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_mentions.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_mentions.h
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_mentions_test.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_mentions_test.h
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_reply.h
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_reply_ui.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_reply_ui.h
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_sticker_wire.h
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_stickers.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_stickers.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 5b1dbbbf0073ade07f6860423a93d937cca8a41a..0cd825dd031ec8e99f035464394a2997b55b2c9b 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3433,6 +3433,10 @@ PRIVATE
+     tele/tele_sealed_crypto.h
+     tele/tele_sealed_files.cpp
+     tele/tele_sealed_files.h
++    tele/tele_sealed_forward_share.cpp
++    tele/tele_sealed_forward_share.h
++    tele/tele_sealed_forward_source.cpp
++    tele/tele_sealed_forward_source.h
+     tele/tele_sealed_jobs.cpp
+     tele/tele_sealed_jobs.h
+     tele/tele_sealed_jobs_plan.h
+@@ -3448,13 +3452,25 @@ PRIVATE
+     tele/tele_sealed_search.h
+     tele/tele_sealed_search_gate.h
+     tele/tele_sealed_search_plan.h
++    tele/tele_sealed_forward.cpp
++    tele/tele_sealed_forward.h
++    tele/tele_sealed_forward_text.cpp
++    tele/tele_sealed_forward_text.h
+     tele/tele_sealed_send.cpp
+     tele/tele_sealed_send.h
+     tele/tele_sealed_send_plan.h
++    tele/tele_sealed_sticker_wire.h
++    tele/tele_sealed_stickers.cpp
++    tele/tele_sealed_stickers.h
+     tele/tele_sealed_transport.cpp
+     tele/tele_sealed_transport.h
++    tele/tele_sealed_mentions.cpp
++    tele/tele_sealed_mentions.h
+     tele/tele_sealed_parts.cpp
+     tele/tele_sealed_parts.h
++    tele/tele_sealed_reply.h
++    tele/tele_sealed_reply_ui.cpp
++    tele/tele_sealed_reply_ui.h
+     tele/tele_quantum_edition.cpp
+     tele/tele_quantum_edition.h
+     tele/tele_sealed_rich_send.cpp
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index cd153ea9313b4fdbd9c7e211bab5c63b23d85f41..a4a16d1a77ce8a51aed3d607ec3b66459bb73897 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -1,6 +1,32 @@
+ {
+ 	"language": "ru",
+ 	"strings": {
++		"Couldn’t prepare the encrypted forward.": "Не удалось подготовить зашифрованную пересылку.",
++		"Download the file and try forwarding again.": "Скачайте файл и попробуйте переслать его ещё раз.",
++		"Encrypted link with source": "Зашифрованная ссылка с источником",
++		"Encrypted links open the original public posts.": "Зашифрованные ссылки ведут к исходным публичным публикациям.",
++		"Encrypted post link": "Зашифрованная ссылка на публикацию",
++		"Forward message": "Переслать сообщение",
++		"Forwarding stopped. Check which messages arrived.": "Пересылка прервана. Проверьте, какие сообщения дошли.",
++		"Select fewer messages to forward.": "Выберите меньше сообщений для пересылки.",
++		"Telegram can read original forwards.": "Telegram может читать сообщения, пересланные обычным способом.",
++		"Telegram cannot apply the selected forwarding options.": "Telegram не может применить выбранные параметры пересылки.",
++		"These messages can no longer be forwarded.": "Эти сообщения больше нельзя переслать.",
++		"This message cannot be copied as encrypted text.": "Это сообщение нельзя переслать в виде зашифрованного текста.",
++		"This message has no public post link.": "У этого сообщения нет публичной ссылки.",
++		"This selection can only be sent as a Telegram forward.": "Выбранные сообщения можно переслать только обычным способом в Telegram.",
++		"Unlock encryption before forwarding.": "Чтобы переслать сообщение, разблокируйте шифрование.",
++		"Ask every time": "Спрашивать каждый раз",
++		"Chat ID: %1": "ID чата: %1",
++		"Choose one destination at a time for encrypted chats.": "При пересылке в зашифрованный чат выбирайте по одному получателю.",
++		"Encrypted copy": "Зашифрованная копия",
++		"Encrypted copy with source": "Зашифрованная копия с источником",
++		"Forwarding into encrypted chats": "Пересылка в зашифрованные чаты",
++		"Send sticker": "Отправить стикер",
++		"Send stickers without encryption in this chat until QT locks or closes?": "Отправлять стикеры без шифрования в этом чате до блокировки или закрытия QT?",
++		"Source chat: %1": "Исходный чат: %1",
++		"Telegram forward": "Обычная пересылка в Telegram",
++		"Telegram forwards share the original message with Telegram.": "При обычной пересылке Telegram видит исходное сообщение.",
+ 		" (%1).png": " (%1).png",
+ 		" MB": " МБ",
+ 		" TON": " TON",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index 07f42b3704e83927ddb7f6b72b3ea1bf49d86326..cee80a48dc37a91ee623cdecb280d123a4f522e6 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -1,6 +1,32 @@
+ {
+ 	"language": "uk",
+ 	"strings": {
++		"Couldn’t prepare the encrypted forward.": "Не вдалося підготувати зашифроване пересилання.",
++		"Download the file and try forwarding again.": "Завантажте файл і спробуйте переслати його ще раз.",
++		"Encrypted link with source": "Зашифроване посилання з джерелом",
++		"Encrypted links open the original public posts.": "Зашифровані посилання ведуть до початкових публічних дописів.",
++		"Encrypted post link": "Зашифроване посилання на допис",
++		"Forward message": "Переслати повідомлення",
++		"Forwarding stopped. Check which messages arrived.": "Пересилання перервано. Перевірте, які повідомлення надійшли.",
++		"Select fewer messages to forward.": "Виберіть менше повідомлень для пересилання.",
++		"Telegram can read original forwards.": "Telegram може читати повідомлення, переслані звичайним способом.",
++		"Telegram cannot apply the selected forwarding options.": "Telegram не може застосувати вибрані параметри пересилання.",
++		"These messages can no longer be forwarded.": "Ці повідомлення більше не можна переслати.",
++		"This message cannot be copied as encrypted text.": "Це повідомлення не можна переслати як зашифрований текст.",
++		"This message has no public post link.": "Це повідомлення не має публічного посилання.",
++		"This selection can only be sent as a Telegram forward.": "Вибрані повідомлення можна переслати лише звичайним способом у Telegram.",
++		"Unlock encryption before forwarding.": "Щоб переслати повідомлення, розблокуйте шифрування.",
++		"Ask every time": "Запитувати щоразу",
++		"Chat ID: %1": "ID чату: %1",
++		"Choose one destination at a time for encrypted chats.": "Під час пересилання в зашифрований чат вибирайте по одному одержувачу.",
++		"Encrypted copy": "Зашифрована копія",
++		"Encrypted copy with source": "Зашифрована копія з джерелом",
++		"Forwarding into encrypted chats": "Пересилання в зашифровані чати",
++		"Send sticker": "Надіслати стікер",
++		"Send stickers without encryption in this chat until QT locks or closes?": "Надсилати стікери без шифрування в цьому чаті до блокування або закриття QT?",
++		"Source chat: %1": "Вихідний чат: %1",
++		"Telegram forward": "Звичайне пересилання в Telegram",
++		"Telegram forwards share the original message with Telegram.": "Під час звичайного пересилання Telegram бачить вихідне повідомлення.",
+ 		" (%1).png": " (%1).png",
+ 		" MB": " МБ",
+ 		" TON": " TON",
+diff --git a/Telegram/SourceFiles/api/api_sending.cpp b/Telegram/SourceFiles/api/api_sending.cpp
+index 2c7020738e12e6035e8c67c45dfffd1feac420fa..1b114ddf1198e4565b9845ea5071f190ce8750a5 100644
+--- a/Telegram/SourceFiles/api/api_sending.cpp
++++ b/Telegram/SourceFiles/api/api_sending.cpp
+@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "api/api_sending.h"
+ #include "tele/tele_sealed_send.h"
++#include "tele/tele_sealed_stickers.h"
+ 
+ #include "api/api_text_entities.h"
+ #include "apiwrap.h"
+@@ -212,7 +213,7 @@ void SendExistingMedia(
+ 		Fn<MTPInputMedia()> inputMedia,
+ 		Data::FileOrigin origin,
+ 		std::optional<MsgId> localMessageId) {
+-	if (Tele::BlockSealedUnsupported(message.action.history)) {
++	if (Tele::BlockSealedExistingMedia(message, media, localMessageId)) {
+ 		return;
+ 	}
+ 
+@@ -729,7 +730,8 @@ void SendExistingDocument(
+ 		MessageToSend &&message,
+ 		not_null<DocumentData*> document,
+ 		std::optional<MsgId> localMessageId) {
+-	if (Tele::Scripting::InterceptSendExisting(
++	if (!Tele::SealedDraftsMemoryOnly(message.action.history)
++		&& Tele::Scripting::InterceptSendExisting(
+ 			message,
+ 			document,
+ 			nullptr,
+diff --git a/Telegram/SourceFiles/apiwrap.cpp b/Telegram/SourceFiles/apiwrap.cpp
+index e154027ce052c31de6c3f854f54bfbbd0e874113..cf47470e53ec46ceb45133f257c77252e89b5f71 100644
+--- a/Telegram/SourceFiles/apiwrap.cpp
++++ b/Telegram/SourceFiles/apiwrap.cpp
+@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "apiwrap.h"
+ #include "tele/tele_sealed_send.h"
++#include "tele/tele_sealed_forward.h"
+ #include "tele/tele_sealed_rich_send.h"
+ #include "tele/tele_sealed_upload.h"
+ #include "tele/tele_send_order.h"
+@@ -4089,7 +4090,7 @@ void ApiWrap::finishForwarding(const SendAction &action, bool forward) {
+ 	auto toForward = forward
+ 		? history->resolveForwardDraft(topicRootId, monoforumPeerId)
+ 		: Data::ResolvedForwardDraft();
+-	if (!toForward.items.empty()) {
++	if (!toForward.items.empty() && !Tele::SealedDraftsMemoryOnly(history)) {
+ 		const auto error = GetErrorForSending(
+ 			history->peer,
+ 			{
+@@ -4119,13 +4120,22 @@ FullMsgId ApiWrap::forwardMessages(
+ 		SendAction action,
+ 		FnMut<void()> &&successCallback,
+ 		Fn<void(const MessageIdsList&)> sentCallback) {
+-	if (Tele::BlockSealedUnsupported(action.history)) {
++	const auto sealedForward = Tele::TakeSealedNativeForward(draft, action);
++	if (!sealedForward && Tele::SealedDraftsMemoryOnly(action.history)) {
++		if (sentCallback) {
++			Tele::BlockSealedUnsupported(action.history);
++		} else {
++			const auto done = std::make_shared<FnMut<void()>>(std::move(successCallback));
++			(void)Tele::HandleSealedForward(draft, action, {}, [=] {
++				if (*done) (*done)();
++			});
++		}
+ 		return {};
+ 	}
+ 
+ 	Expects(!draft.items.empty());
+ 
+-	if (Tele::Scripting::InterceptForward(
++	if (!sealedForward && Tele::Scripting::InterceptForward(
+ 			_session,
+ 			draft,
+ 			action,
+@@ -4135,7 +4145,7 @@ FullMsgId ApiWrap::forwardMessages(
+ 	}
+ 	auto &histories = _session->data().histories();
+ 
+-	Tele::SendProtectedCopies(draft, action);
++	if (!sealedForward) Tele::SendProtectedCopies(draft, action);
+ 	for (auto i = begin(draft.items); i != end(draft.items);) {
+ 		const auto item = *i;
+ 		if (item->isSavedMusicItem()) {
+@@ -4311,6 +4321,10 @@ FullMsgId ApiWrap::forwardMessages(
+ 				MTP_long(starsPaid),
+ 				Api::SuggestToMTP(action.options.suggest));
+ 		};
++		if (sealedForward) {
++			Tele::RegisterSealedForwardRequest(sealedForward,
++				std::get<MTPmessages_ForwardMessages>(buildMessage(history, {})));
++		}
+ 		histories.sendPreparedMessage(
+ 			history,
+ 			(action.options.suggest
+@@ -4714,6 +4728,7 @@ void ApiWrap::sendFiles(
+ 		}
+ 	}
+ 	_fileLoader->addTasks(std::move(tasks));
++	Tele::SealedUploadQueued(action.history, list);
+ }
+ 
+ void ApiWrap::sendFile(
+diff --git a/Telegram/SourceFiles/boxes/share_box.cpp b/Telegram/SourceFiles/boxes/share_box.cpp
+index ad27521088583b2bc43a2f1f96c69f5e515c6428..4aae99e336a7f7df718dd6b67884f855d02eb3b7 100644
+--- a/Telegram/SourceFiles/boxes/share_box.cpp
++++ b/Telegram/SourceFiles/boxes/share_box.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "boxes/share_box.h"
++#include "tele/tele_sealed_forward_share.h"
+ 
+ #include "api/api_premium.h"
+ #include "apiwrap.h"
+@@ -2114,7 +2115,8 @@ ShareBox::SubmitCallback ShareBox::DefaultForwardCallback(
+ 		if (error.error) {
+ 			show->showBox(MakeSendErrorBox(error, result.size() > 1));
+ 			return;
+-		} else if (!checkPaid()) {
++		} else if (Tele::HandleSealedForwardShare(show, result, items, forwardOptions, options, comment)
++			|| !checkPaid()) {
+ 			return;
+ 		}
+ 
+diff --git a/Telegram/SourceFiles/history/history_widget.cpp b/Telegram/SourceFiles/history/history_widget.cpp
+index 5283c3fbc4f9f13446cd42cb307942f2ff03a35f..26bfddadaa4ff6772cbb44a5610d3b7d2e02dddb 100644
+--- a/Telegram/SourceFiles/history/history_widget.cpp
++++ b/Telegram/SourceFiles/history/history_widget.cpp
+@@ -7,7 +7,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "history/history_widget.h"
+ #include "tele/tele_sealed_parts.h"
++#include "tele/tele_sealed_reply_ui.h"
+ #include "tele/tele_sealed_send.h"
++#include "tele/tele_sealed_forward.h"
++#include "tele/tele_sealed_stickers.h"
+ 
+ #include "api/api_bot.h"
+ #include "api/api_chat_participants.h"
+@@ -574,6 +577,16 @@ HistoryWidget::HistoryWidget(
+ 				.canUse = [=] { return canUseComposeStash(); },
+ 			});
+ 	}
++	Tele::WatchSealedComposerReply(&session(), [=] {
++		return _editMsgId ? FullMsgId() : _replyTo.messageId;
++	}, [=](HistoryItem *item) {
++		if (item && item == _replyEditMsg) {
++			updateReplyEditText(item);
++			updateField();
++		} else if (!item && !_kbReplyTo && !_editMsgId && !_replyEditMsg) {
++			_replyEditMsgText.clear();
++		}
++	}, lifetime());
+ 	Tele::SetupSealedCompose(_field.data(), [=] { return _history; }, [=] {
+ 		updateInlineBotQuery();
+ 		if (_preview) {
+@@ -6333,8 +6346,7 @@ void HistoryWidget::sendVoice(const VoiceToSend &data) {
+ 
+ void HistoryWidget::send(Api::SendOptions options) {
+ 	if (_history && Tele::SealedDraftsMemoryOnly(_history)
+-		&& (_editMsgId || shownRichMessage() || _voiceRecordBar->isListenState()
+-			|| !_forwardPanel->items().empty())) {
++		&& (_editMsgId || shownRichMessage() || _voiceRecordBar->isListenState())) {
+ 		Tele::BlockSealedUnsupported(_history);
+ 		return;
+ 	}
+@@ -6374,6 +6386,13 @@ void HistoryWidget::send(Api::SendOptions options) {
+ 		return;
+ 	}
+ 
++	if (Tele::SealedDraftsMemoryOnly(_history) && !_forwardPanel->items().empty()) {
++		const auto history = _history;
++		const auto comment = Tele::LiveMarkdownText(_field);
++		if (Tele::HandleSealedForwardDraft(prepareSendAction(options), comment, crl::guard(this, [=] {
++			if (_history == history && Tele::LiveMarkdownText(_field) == comment) clearFieldText();
++		}))) return;
++	}
+ 	sendTextWithTags(
+ 		Tele::LiveMarkdownText(_field),
+ 		true,
+@@ -10953,6 +10972,14 @@ bool HistoryWidget::sendExistingDocument(
+ 		}
+ 	}
+ 
++	if (Tele::DeferSealedStickerPick(controller(), document, messageToSend, localId,
++			bool(_editMsgId), crl::guard(this, [=] {
++				if (_history == messageToSend.action.history) {
++					sendExistingDocument(document, messageToSend, localId);
++				}
++			}))) {
++		return false;
++	}
+ 	const auto teleCaption = Tele::TakeStickerCaption(
+ 		messageToSend,
+ 		document,
+@@ -11989,9 +12016,7 @@ void HistoryWidget::updateReplyEditText(not_null<HistoryItem*> item) {
+ 			}
+ 		}
+ 		const auto &quote = HistoryView::Reply::ComposePreviewQuote(_replyTo);
+-		return (_editMsgId || quote.empty())
+-			? item->inReplyText()
+-			: quote;
++		return Tele::SealedComposeReplyText(_history, item, bool(_editMsgId), quote);
+ 	}();
+ 	_replyEditMsgText.setMarkedText(
+ 		st::defaultTextStyle,
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
+index 6f490933a8a68d0c4ec0fca0ee023937e35e4fb0..3e33d40ae8ffebf9eaa9e2f8e95ac265b9fb3060 100644
+--- a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
++++ b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
+@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "history/view/controls/history_view_compose_controls.h"
+ #include "tele/tele_sealed_send.h"
++#include "tele/tele_sealed_reply_ui.h"
+ 
+ #include "api/api_chat_participants.h"
+ #include "api/api_compose_with_ai.h"
+@@ -474,6 +475,14 @@ void FieldHeader::init() {
+ 		updateDisplayedReply();
+ 	}, lifetime());
+ 
++	Tele::WatchSealedComposerReply(&_data->session(), [=] {
++		return isEditingMessage() ? FullMsgId() : displayedReplyingToMessage().messageId;
++	}, [=](HistoryItem *item) {
++		if (item && item == _shownMessage) {
++			updateShownMessageText();
++			update();
++		}
++	}, lifetime());
+ 	_data->session().changes().messageUpdates(
+ 		Data::MessageUpdate::Flag::Edited
+ 		| Data::MessageUpdate::Flag::Destroyed
+@@ -615,9 +624,7 @@ void FieldHeader::updateShownMessageText() {
+ 	const auto &quote = HistoryView::Reply::ComposePreviewQuote(reply);
+ 	_shownMessageText.setMarkedText(
+ 		st::messageTextStyle,
+-		((isEditingMessage() || quote.empty())
+-			? _shownMessage->inReplyText()
+-			: quote),
++		Tele::SealedComposeReplyText(_history, _shownMessage, isEditingMessage(), quote),
+ 		Ui::DialogTextOptions(),
+ 		context);
+ }
+diff --git a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp b/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
+index 3d9de75bb5e6ece1088d98d6af00e8c5fb963569..cc81ccce08a0e401c68a7635154ec1a8173fd1b7 100644
+--- a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
+@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "history/view/history_view_chat_section.h"
+ #include "tele/tele_sealed_send.h"
++#include "tele/tele_sealed_forward.h"
++#include "tele/tele_sealed_stickers.h"
+ 
+ #include "api/api_bot.h"
+ #include "api/api_chat_participants.h"
+@@ -2560,8 +2562,7 @@ void ChatWidget::sendVoice(const ComposeControls::VoiceToSend &data) {
+ }
+ 
+ void ChatWidget::send(Api::SendOptions options) {
+-	if (Tele::SealedDraftsMemoryOnly(_history)
+-		&& (_composeControls->shownRichMessage() || !_composeControls->forwardItems().empty())) {
++	if (Tele::SealedDraftsMemoryOnly(_history) && _composeControls->shownRichMessage()) {
+ 		Tele::BlockSealedUnsupported(_history);
+ 		return;
+ 	}
+@@ -2586,6 +2587,15 @@ void ChatWidget::send(Api::SendOptions options) {
+ 		}
+ 	}
+ 
++	if (Tele::SealedDraftsMemoryOnly(_history) && !_composeControls->forwardItems().empty()) {
++		const auto history = _history;
++		const auto comment = _composeControls->getTextWithAppliedMarkdown();
++		if (Tele::HandleSealedForwardDraft(prepareSendAction(options), comment, crl::guard(this, [=] {
++			if (_history == history && _composeControls->getTextWithAppliedMarkdown() == comment) {
++				_composeControls->setText({});
++			}
++		}))) return;
++	}
+ 	sendTextWithTags(
+ 		_composeControls->getTextWithAppliedMarkdown(),
+ 		true,
+@@ -3444,6 +3454,14 @@ bool ChatWidget::sendExistingDocument(
+ 		}
+ 	}
+ 
++	if (Tele::DeferSealedStickerPick(controller(), document, messageToSend, localId,
++			_composeControls->isEditingMessage(), crl::guard(this, [=] {
++				if (_history == messageToSend.action.history) {
++					sendExistingDocument(document, messageToSend, localId);
++				}
++			}))) {
++		return false;
++	}
+ 	const auto teleCaption = Tele::TakeStickerCaption(
+ 		messageToSend,
+ 		document,
+diff --git a/Telegram/SourceFiles/history/view/history_view_reply.cpp b/Telegram/SourceFiles/history/view/history_view_reply.cpp
+index 5e115cc4aa7d75276e357f02840d529e456ebbb1..6554ecff6ac960dd98e6f861c393594ce4e042c8 100644
+--- a/Telegram/SourceFiles/history/view/history_view_reply.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_reply.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "history/view/history_view_reply.h"
++#include "tele/tele_sealed_reply_ui.h"
+ 
+ #include "chat_helpers/spellchecker_common.h"
+ #include "core/click_handler_types.h"
+@@ -599,8 +600,11 @@ void Reply::update(
+ 		.session = &view->history()->session(),
+ 		.repaint = repaint,
+ 	}));
++	const auto sealed = Tele::SealedBubbleReplyText(view, message, _sealedPreviewWatch);
+ 	const auto text = (_richBlockPreview || (!_displaying && data->unavailable()))
+ 		? TextWithEntities()
++		: sealed
++		? *sealed
+ 		: task
+ 		? Ui::Text::Colorized(task->completionDate
+ 			? helper.image({
+diff --git a/Telegram/SourceFiles/history/view/history_view_reply.h b/Telegram/SourceFiles/history/view/history_view_reply.h
+index 52a07048d21e96211d5977a512c5a11a96e943d1..b62252cba5fe98bd177b757754bc66afedd1c645 100644
+--- a/Telegram/SourceFiles/history/view/history_view_reply.h
++++ b/Telegram/SourceFiles/history/view/history_view_reply.h
+@@ -181,6 +181,7 @@ private:
+ 	} _ripple;
+ 	mutable Ui::Text::String _name;
+ 	mutable Ui::Text::String _text;
++	std::unique_ptr<rpl::lifetime> _sealedPreviewWatch;
+ 	mutable QString _stateText;
+ 	mutable int _maxWidth = 0;
+ 	mutable int _minHeight = 0;
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 8f015ec9756c11e85124ac1b47ada29ecee15fb1..dd1288e91dd0de0c0b5544f472dd0e04b0a147d3 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -4618,6 +4618,20 @@ void FillDebug(SectionBuilder &builder) {
+ 		{ u"sealed"_q, u"private key"_q, u"public key"_q,
+ 			u"saved messages"_q, u"files"_q, u"metadata"_q });
+ 	AddSealedAutomaticChats(builder);
++	AddButtonChoice(
++		builder,
++		::Tele::kOptionSealedForwardMode,
++		::Tele::SealedForwardMode,
++		::Tele::SetSealedForwardMode,
++		::Tele::SealedForwardModeValue,
++		{
++			{ u"copy"_q, u"Encrypted copy"_q },
++			{ u"source"_q, u"Encrypted copy with source"_q },
++			{ u"telegram"_q, u"Telegram forward"_q },
++			{ u"ask"_q, u"Ask every time"_q },
++		},
++		{ u"forward"_q, u"source"_q, u"encrypted"_q, u"attribution"_q },
++		::Tele::kOptionEncryptedMessages);
+ 	AddSkip(builder);
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 7ac728741e119fadf18240727a96e2e032916b9b..07d292e5f206b257def37a18d1acc0d3a1144233 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -52,6 +52,7 @@ const char kOptionWalletCopyWords[] = "tele-wallet-copy-words";
+ const char kOptionSecretChats[] = "tele-secret-chats";
+ const char kOptionEncryptedMessages[] = "tele-encrypted-messages";
+ const char kOptionSealedAutoChats[] = "tele-sealed-auto-chats";
++const char kOptionSealedForwardMode[] = "tele-sealed-forward-mode";
+ const char kOptionHideSponsored[] = "tele-hide-sponsored";
+ const char kOptionHideProxySponsor[] = "tele-hide-proxy-sponsor";
+ const char kOptionNoLinkWarning[] = "tele-no-link-warning";
+@@ -564,6 +565,13 @@ base::options::option<QString> SealedAutoChatsOption({
+ 	.name = "Automatically encrypted chats",
+ });
+ 
++base::options::option<QString> SealedForwardModeOption({
++	.id = kOptionSealedForwardMode,
++	.name = "Forwarding into encrypted chats",
++	.description = "Telegram forwards share the original message with Telegram.",
++	.defaultValue = u"copy"_q,
++});
++
+ base::options::toggle SecretChatsOption({
+ 	.id = kOptionSecretChats,
+ 	.name = "Secret chats β",
+@@ -2432,6 +2440,23 @@ void SetSealedAutoChats(const QString &value) {
+ 	SealedAutoChatsOption.set(value);
+ }
+ 
++QString SealedForwardMode() {
++	const auto value = SealedForwardModeOption.value();
++	return (value == u"source"_q || value == u"ask"_q || value == u"telegram"_q)
++		? value
++		: u"copy"_q;
++}
++
++void SetSealedForwardMode(const QString &value) {
++	SealedForwardModeOption.set(value);
++}
++
++rpl::producer<QString> SealedForwardModeValue() {
++	return rpl::single(rpl::empty) | rpl::then(
++		SealedForwardModeOption.changes()
++	) | rpl::map([] { return SealedForwardMode(); });
++}
++
+ bool SecretChats() {
+ 	return SecretChatsOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index c763286f15cd8fe79bed7dc5a7b5087fbd9c157b..b6b8a0a5c395be5ffb571c9dc888a3b526655945 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -47,6 +47,7 @@ extern const char kOptionWalletCopyWords[];
+ extern const char kOptionSecretChats[];
+ extern const char kOptionEncryptedMessages[];
+ extern const char kOptionSealedAutoChats[];
++extern const char kOptionSealedForwardMode[];
+ extern const char kOptionHideSponsored[];
+ extern const char kOptionHideProxySponsor[];
+ extern const char kOptionNoLinkWarning[];
+@@ -357,6 +358,9 @@ void SetAvatarShapeSetting(const QString &value);
+ [[nodiscard]] bool EncryptedMessages();
+ [[nodiscard]] QString SealedAutoChats();
+ void SetSealedAutoChats(const QString &value);
++[[nodiscard]] QString SealedForwardMode();
++void SetSealedForwardMode(const QString &value);
++[[nodiscard]] rpl::producer<QString> SealedForwardModeValue();
+ [[nodiscard]] QString CallButton();
+ void SetCallButton(const QString &value);
+ [[nodiscard]] rpl::producer<QString> CallButtonValue();
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_forward.cpp b/Telegram/SourceFiles/tele/tele_sealed_forward.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..defd3689789c05fe7d2dd33f5f5353734fec5e69
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_forward.cpp
+@@ -0,0 +1,392 @@
++#include "tele/tele_sealed_forward.h"
++
++#include "apiwrap.h"
++#include "base/weak_ptr.h"
++#include "core/application.h"
++#include "data/data_chat_participant_status.h"
++#include "data/data_media_types.h"
++#include "data/data_session.h"
++#include "data/data_user.h"
++#include "history/history.h"
++#include "history/history_item.h"
++#include "history/history_item_helpers.h"
++#include "history/view/controls/history_view_forward_panel.h"
++#include "main/main_session.h"
++#include "settings/settings_common.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_options.h"
++#include "tele/tele_sealed_auto.h"
++#include "tele/tele_sealed_forward_source.h"
++#include "tele/tele_sealed_forward_text.h"
++#include "tele/tele_sealed_rich_send.h"
++#include "tele/tele_sealed_send.h"
++#include "tele/tele_sealed_send_plan.h"
++#include "tele/tele_sealed_upload.h"
++#include "ui/layers/generic_box.h"
++#include "ui/widgets/buttons.h"
++#include "ui/widgets/labels.h"
++#include "window/window_controller.h"
++#include "window/window_session_controller.h"
++#include "styles/style_boxes.h"
++#include "styles/style_layers.h"
++#include "styles/style_menu_icons.h"
++#include "styles/style_settings.h"
++
++#include <QtCore/QCryptographicHash>
++
++namespace Tele {
++
++struct SealedNativeForward {
++	base::weak_ptr<History> history;
++	uint64 epoch = 0;
++	Data::ForwardDraft draft;
++	crl::time created = 0;
++};
++
++namespace {
++
++constexpr auto kMaxItems = 100;
++enum class ForwardContent {
++	Text,
++	File,
++	PublicLinks,
++	OriginalOnly,
++};
++
++enum class ForwardChoice {
++	Copy,
++	CopyWithSource,
++	Telegram,
++};
++
++struct Forward {
++	Api::SendAction action;
++	base::weak_ptr<History> history;
++	uint64 epoch = 0;
++	Data::ForwardDraft draft;
++	TextWithTags comment;
++	Fn<void()> done;
++};
++
++std::shared_ptr<SealedNativeForward> NativeCall;
++std::map<QByteArray, std::weak_ptr<SealedNativeForward>> WireProofs;
++std::map<History*, std::weak_ptr<Forward>> InProgress;
++
++Window::SessionController *Controller(not_null<History*> history) {
++	const auto window = Core::App().windowFor(history->peer);
++	const auto controller = window ? window->sessionController() : nullptr;
++	return (controller && &controller->session() == &history->session())
++		? controller : nullptr;
++}
++
++void Notice(not_null<History*> history, const QString &message) {
++	if (const auto controller = Controller(history)) controller->showToast(message);
++}
++
++bool Allowed(not_null<HistoryItem*> item, not_null<History*> history) {
++	return &item->history()->session() == &history->session()
++		&& item->isRegular() && IsServerMsgId(item->id) && !item->isEphemeral()
++		&& item->allowsForward() && !item->forbidsSaving()
++		&& !item->isSponsored() && !item->isSavedMusicItem()
++		&& item->computeUnavailableReason().isEmpty();
++}
++
++HistoryItemsList Resolve(not_null<History*> history, const MessageIdsList &ids) {
++	auto items = history->owner().idsToItems(ids);
++	if (items.size() != ids.size() || items.empty() || items.size() > kMaxItems
++		|| !ranges::all_of(items, [&](auto item) { return Allowed(item, history); })) {
++		return {};
++	}
++	return items;
++}
++
++bool Ready(History *history, uint64 epoch) {
++	return history && epoch == SealedAutomaticEpoch() && !Core::Quitting()
++		&& SealedAutomaticStateFor(history) == SealedAutomaticState::Ready;
++}
++
++bool HasMedia(not_null<HistoryItem*> item) {
++	const auto media = item->media();
++	return bool(item->richPage()) || (media && !media->webpage());
++}
++
++ForwardContent Content(const HistoryItemsList &items) {
++	if (items.size() == 1 && HasMedia(items.front()) && CanSealedForwardFile(items.front())) {
++		return ForwardContent::File;
++	}
++	auto content = ForwardContent::Text;
++	for (const auto item : items) {
++		if (HasMedia(item)) {
++			if (SealedForwardPublicLink(item).isEmpty()) return ForwardContent::OriginalOnly;
++			content = ForwardContent::PublicLinks;
++		} else if (item->originalText().text.isEmpty()
++			|| PreserveSealedCiphertext(item->originalText().text)) {
++			return ForwardContent::OriginalOnly;
++		}
++	}
++	return content;
++}
++
++QByteArray Digest(const MTPmessages_ForwardMessages &request) {
++	auto bytes = mtpBuffer();
++	request.write(bytes);
++	return QCryptographicHash::hash(
++		QByteArrayView(reinterpret_cast<const char*>(bytes.constData()),
++			bytes.size() * sizeof(mtpPrime)), QCryptographicHash::Sha256);
++}
++
++void SendEncrypted(const std::shared_ptr<Forward> &plan, TextWithTags text, Fn<void()> done) {
++	auto message = Api::MessageToSend(plan->action);
++	message.textWithTags = std::move(text);
++	message.action.clearDraft = false;
++	message.webPage.removed = true;
++	const auto history = plan->history.get();
++	if (!Ready(history, plan->epoch) || PrepareSealedSend(message)) return;
++	const auto first = message.textWithTags.text;
++	if (!AfterSealedRichSend(history, first, [=](bool delivered) {
++		if (delivered && Ready(plan->history.get(), plan->epoch)) {
++			if (done) done();
++		} else if (plan->history && plan->epoch == SealedAutomaticEpoch()) {
++			Notice(plan->history.get(), Lower(u"Forwarding stopped. Check which messages arrived."_q));
++		}
++	})) {
++		CancelSealedRichSend(history, first);
++		Notice(history, Lower(u"Couldn’t prepare the encrypted forward."_q));
++		return;
++	}
++	history->session().api().sendMessage(std::move(message), std::nullopt, [=](bool sent) {
++		if (!sent && plan->history) CancelSealedRichSend(plan->history.get(), first);
++	});
++}
++
++void SendTelegram(const std::shared_ptr<Forward> &plan) {
++	const auto history = plan->history.get();
++	if (!Ready(history, plan->epoch)) return;
++	auto items = Resolve(history, plan->draft.ids);
++	if (items.empty()) {
++		Notice(history, Lower(u"These messages can no longer be forwarded."_q));
++		return;
++	}
++	if (HistoryView::Controls::NormalizeForwardOptions(&history->session(), items, plan->draft.options)
++		!= plan->draft.options) {
++		Notice(history, Lower(u"Telegram cannot apply the selected forwarding options."_q));
++		return;
++	}
++	auto consent = std::make_shared<SealedNativeForward>();
++	consent->history = plan->history;
++	consent->epoch = plan->epoch;
++	consent->draft = plan->draft;
++	consent->created = crl::now();
++	const auto previous = std::exchange(NativeCall, consent);
++	const auto restore = gsl::finally([&] { NativeCall = previous; });
++	history->session().api().forwardMessages(
++		{ std::move(items), plan->draft.options },
++		plan->action,
++		[=] {
++			if (Ready(consent->history.get(), consent->epoch) && plan->done) plan->done();
++		});
++}
++
++void Choose(const std::shared_ptr<Forward> &plan, ForwardChoice choice, ForwardContent content) {
++	const auto history = plan->history.get();
++	if (!Ready(history, plan->epoch)) return;
++	const auto items = Resolve(history, plan->draft.ids);
++	if (items.empty()) {
++		Notice(history, Lower(u"These messages can no longer be forwarded."_q));
++		return;
++	}
++	if (SealedRichSendBusy(history)) {
++		Notice(history, SealedRichWaitText(history));
++		return;
++	}
++	if (const auto error = GetErrorForSending(history->peer, {
++		.forward = &items,
++		.text = &plan->comment,
++	})) {
++		Notice(history, error.text);
++		return;
++	}
++	if (choice == ForwardChoice::Telegram) {
++		if (plan->comment.text.isEmpty()) SendTelegram(plan);
++		else SendEncrypted(plan, std::move(plan->comment), [=] { SendTelegram(plan); });
++		return;
++	}
++	const auto withSource = (choice == ForwardChoice::CopyWithSource);
++	auto copy = std::move(plan->comment);
++	const auto tooLarge = [&] { Notice(history, Lower(u"Select fewer messages to forward."_q)); };
++	for (const auto item : items) {
++		if (withSource && !AppendSealedForwardText(copy, SealedForwardSourceHeader(
++				SealedForwardSourceText(item), SealedForwardPublicLink(item)))) {
++			tooLarge();
++			return;
++		}
++		if (HasMedia(item) && content != ForwardContent::File) {
++			const auto link = SealedForwardPublicLink(item);
++			if (content != ForwardContent::PublicLinks || link.isEmpty()) {
++				Notice(history, Lower(u"This message has no public post link."_q));
++				return;
++			}
++			if (!withSource && !AppendSealedForwardText(copy, { link, { { 0, int(link.size()), link } } })) {
++				tooLarge();
++				return;
++			}
++		}
++		if (HasMedia(item) && plan->draft.options == Data::ForwardOptions::NoNamesAndCaptions) continue;
++		const auto &text = item->originalText();
++		if (!HasMedia(item) && (text.text.isEmpty() || PreserveSealedCiphertext(text.text))) {
++			Notice(history, Lower(u"This message cannot be copied as encrypted text."_q));
++			return;
++		}
++		if (!AppendSealedForwardText(copy, SealedForwardMessageText(text))) {
++			tooLarge();
++			return;
++		}
++	}
++	if (content == ForwardContent::File) {
++		if (!SendSealedForwardFile(items.front(), plan->action, std::move(copy), [=](bool submitted) {
++			if (submitted && Ready(plan->history.get(), plan->epoch) && plan->done) plan->done();
++		})) {
++			Notice(history, Lower(u"Download the file and try forwarding again."_q));
++		}
++		return;
++	}
++	SendEncrypted(plan, std::move(copy), plan->done);
++}
++
++void ChoiceBox(
++		not_null<Ui::GenericBox*> box,
++		std::shared_ptr<Forward> plan,
++		ForwardContent content) {
++	box->setTitle(rpl::single(Lower(u"Forward message"_q)));
++	box->setWidth(st::boxWideWidth);
++	GuardSealedBox(box, &plan->action.history->session());
++	const auto links = (content == ForwardContent::PublicLinks);
++	const auto originalOnly = (content == ForwardContent::OriginalOnly);
++	const auto description = links ? Lower(u"Encrypted links open the original public posts."_q)
++		: originalOnly ? Lower(u"This selection can only be sent as a Telegram forward."_q)
++		: QString();
++	if (!description.isEmpty()) {
++		box->addRow(object_ptr<Ui::FlatLabel>(box, description, st::boxLabel), style::al_justify);
++	}
++	box->addRow(object_ptr<Ui::FlatLabel>(box,
++		Lower(u"Telegram can read original forwards."_q), st::boxLabel), style::al_justify);
++	const auto button = [&](QString label, const style::icon *icon, ForwardChoice choice) {
++		const auto row = box->addRow(Settings::CreateButtonWithIcon(box, rpl::single(std::move(label)),
++			st::settingsButton, { .icon = icon, .type = Settings::IconType::Simple }),
++			style::margins(), style::al_justify);
++		row->setAllowTextLines(0);
++		row->setClickedCallback([=] {
++			const auto active = plan;
++			box->closeBox();
++			Choose(active, choice, content);
++		});
++	};
++	if (!originalOnly) {
++		button(links ? Lower(u"Encrypted post link"_q) : Lower(u"Encrypted copy"_q),
++			&st::menuIconLock, ForwardChoice::Copy);
++		button(links ? Lower(u"Encrypted link with source"_q) : Lower(u"Encrypted copy with source"_q),
++			&st::menuIconLink, ForwardChoice::CopyWithSource);
++	}
++	button(Lower(u"Telegram forward"_q), &st::menuIconForward, ForwardChoice::Telegram);
++	box->addButton(rpl::single(Lower(u"Cancel"_q)), [=] { box->closeBox(); });
++}
++
++}
++
++bool HandleSealedForward(
++		const Data::ResolvedForwardDraft &draft,
++		const Api::SendAction &action,
++		const TextWithTags &comment,
++		Fn<void()> done) {
++	const auto history = action.history;
++	if (!SealedDraftsMemoryOnly(history)) return false;
++	const auto controller = Controller(history);
++	const auto epoch = SealedAutomaticEpoch();
++	if (!Ready(history, epoch) || !controller) {
++		Notice(history, Lower(u"Unlock encryption before forwarding."_q));
++		return true;
++	}
++	if (!SealedSendOptionsAllowed(action) || action.replyTo) {
++		BlockSealedUnsupported(history);
++		return true;
++	}
++	std::erase_if(InProgress, [](const auto &entry) { return entry.second.expired(); });
++	if (InProgress.contains(history.get()) || SealedRichSendBusy(history)) {
++		Notice(history, SealedRichWaitText(history));
++		return true;
++	}
++	if (draft.items.empty() || draft.items.size() > kMaxItems
++		|| !ranges::all_of(draft.items, [&](auto item) { return Allowed(item, history); })) {
++		Notice(history, Lower(u"These messages can no longer be forwarded."_q));
++		return true;
++	}
++	auto plan = std::make_shared<Forward>(Forward{
++		.action = action,
++		.history = base::make_weak(history),
++		.epoch = epoch,
++		.draft = { history->owner().itemsToIds(draft.items), draft.options },
++		.comment = comment,
++		.done = std::move(done),
++	});
++	plan->action.clearDraft = false;
++	InProgress[history.get()] = plan;
++	const auto mode = SealedForwardMode();
++	if (mode == u"telegram"_q) {
++		Choose(plan, ForwardChoice::Telegram, ForwardContent::OriginalOnly);
++	} else {
++		const auto content = Content(draft.items);
++		if (mode == u"ask"_q || content == ForwardContent::OriginalOnly || content == ForwardContent::PublicLinks) {
++			controller->show(Box(ChoiceBox, plan, content));
++		} else {
++			Choose(plan, (mode == u"source"_q) ? ForwardChoice::CopyWithSource : ForwardChoice::Copy, content);
++		}
++	}
++	return true;
++}
++
++bool HandleSealedForwardDraft(const Api::SendAction &action, const TextWithTags &comment, Fn<void()> done) {
++	const auto history = action.history;
++	if (!SealedDraftsMemoryOnly(history)) return false;
++	const auto draft = history->forwardDraft(action.replyTo.topicRootId, action.replyTo.monoforumPeerId);
++	const auto resolved = history->resolveForwardDraft(draft);
++	if (draft.ids.empty() || resolved.items.size() != draft.ids.size()) {
++		Notice(history, Lower(u"These messages can no longer be forwarded."_q));
++		return true;
++	}
++	const auto weak = base::make_weak(history);
++	return HandleSealedForward(resolved, action, comment, [=] {
++		const auto history = weak.get();
++		if (!history || history->forwardDraft(action.replyTo.topicRootId, action.replyTo.monoforumPeerId) != draft) return;
++		history->setForwardDraft(action.replyTo.topicRootId, action.replyTo.monoforumPeerId, {});
++		if (done) done();
++	});
++}
++
++std::shared_ptr<SealedNativeForward> TakeSealedNativeForward(
++		const Data::ResolvedForwardDraft &draft,
++		const Api::SendAction &action) {
++	const auto &consent = NativeCall;
++	if (!consent || consent->history.get() != action.history.get()
++		|| !Ready(action.history, consent->epoch) || draft.options != consent->draft.options
++		|| action.history->owner().itemsToIds(draft.items) != consent->draft.ids) return nullptr;
++	return std::exchange(NativeCall, {});
++}
++
++void RegisterSealedForwardRequest(const std::shared_ptr<SealedNativeForward> &consent,
++		const MTPmessages_ForwardMessages &request) {
++	std::erase_if(WireProofs, [](const auto &entry) { return entry.second.expired(); });
++	WireProofs.emplace(Digest(request), consent);
++}
++
++bool AllowSealedForwardRequest(not_null<History*> history, const MTPmessages_ForwardMessages &request) {
++	if (WireProofs.empty()) return !SealedDraftsMemoryOnly(history);
++	const auto i = WireProofs.find(Digest(request));
++	if (i == end(WireProofs)) return !SealedDraftsMemoryOnly(history);
++	const auto consent = i->second.lock();
++	WireProofs.erase(i);
++	return consent && consent->history.get() == history.get() && Ready(history, consent->epoch)
++		&& crl::now() - consent->created <= kSealedSendProofLifetime && !SealedRichSendPaused(history)
++		&& !Resolve(history, consent->draft.ids).empty();
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_forward.h b/Telegram/SourceFiles/tele/tele_sealed_forward.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..325705931843f713d7644968ec77283889730451
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_forward.h
+@@ -0,0 +1,29 @@
++#pragma once
++
++#include "api/api_common.h"
++#include "data/data_types.h"
++
++namespace Tele {
++
++struct SealedNativeForward;
++
++[[nodiscard]] bool HandleSealedForward(
++	const Data::ResolvedForwardDraft &draft,
++	const Api::SendAction &action,
++	const TextWithTags &comment,
++	Fn<void()> done = nullptr);
++[[nodiscard]] bool HandleSealedForwardDraft(
++	const Api::SendAction &action,
++	const TextWithTags &comment,
++	Fn<void()> done);
++[[nodiscard]] std::shared_ptr<SealedNativeForward> TakeSealedNativeForward(
++	const Data::ResolvedForwardDraft &draft,
++	const Api::SendAction &action);
++void RegisterSealedForwardRequest(
++	const std::shared_ptr<SealedNativeForward> &consent,
++	const MTPmessages_ForwardMessages &request);
++[[nodiscard]] bool AllowSealedForwardRequest(
++	not_null<History*> history,
++	const MTPmessages_ForwardMessages &request);
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_forward_share.cpp b/Telegram/SourceFiles/tele/tele_sealed_forward_share.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..136bff5acb1335798d368dfe79036cf0ac6744cf
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_forward_share.cpp
+@@ -0,0 +1,35 @@
++#include "tele/tele_sealed_forward_share.h"
++
++#include "data/data_thread.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_sealed_send.h"
++#include "tele/tele_sealed_forward.h"
++#include "ui/layers/show.h"
++
++#include <algorithm>
++
++namespace Tele {
++
++bool HandleSealedForwardShare(
++		const std::shared_ptr<Ui::Show> &show,
++		const std::vector<not_null<Data::Thread*>> &targets,
++		const HistoryItemsList &items,
++		Data::ForwardOptions forwardOptions,
++		const Api::SendOptions &options,
++		const TextWithTags &comment) {
++	const auto protectedChat = std::find_if(targets.begin(), targets.end(), [](const auto &thread) {
++		return SealedDraftsMemoryOnly(thread->owningHistory());
++	});
++	if (protectedChat == targets.end()) return false;
++	if (targets.size() != 1) {
++		show->showToast(Lower(u"Choose one destination at a time for encrypted chats."_q));
++		return true;
++	}
++	auto action = Api::SendAction(*protectedChat, options);
++	action.clearDraft = false;
++	return HandleSealedForward({ items, forwardOptions }, action, comment, [=] {
++		if (show->valid()) show->hideLayer();
++	});
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_forward_share.h b/Telegram/SourceFiles/tele/tele_sealed_forward_share.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..c68279817058dfa2200738cf157a00a2a2aadb24
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_forward_share.h
+@@ -0,0 +1,20 @@
++#pragma once
++
++#include "api/api_common.h"
++#include "data/data_types.h"
++
++namespace Ui {
++class Show;
++}
++
++namespace Tele {
++
++[[nodiscard]] bool HandleSealedForwardShare(
++	const std::shared_ptr<Ui::Show> &show,
++	const std::vector<not_null<Data::Thread*>> &targets,
++	const HistoryItemsList &items,
++	Data::ForwardOptions forwardOptions,
++	const Api::SendOptions &options,
++	const TextWithTags &comment);
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_forward_source.cpp b/Telegram/SourceFiles/tele/tele_sealed_forward_source.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..3a7c892a9b80a8f6e707a950f09edf880df1119b
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_forward_source.cpp
+@@ -0,0 +1,46 @@
++#include "tele/tele_sealed_forward_source.h"
++
++#include "data/data_peer.h"
++#include "data/data_user.h"
++#include "history/history.h"
++#include "history/history_item.h"
++#include "lang/lang_keys.h"
++#include "main/main_session.h"
++#include "tele/tele_lowercase.h"
++#include "ui/text/text_entity.h"
++
++namespace Tele {
++
++QString SealedForwardPublicLink(not_null<HistoryItem*> item) {
++	const auto peer = item->history()->peer;
++	const auto username = peer->username();
++	if (!peer->isChannel() || username.isEmpty() || !IsServerMsgId(item->id)
++		|| !item->allowsForward()) {
++		return {};
++	}
++	return peer->session().createInternalLink(username + '/' + QString::number(item->id.bare));
++}
++
++QString SealedForwardSourceText(not_null<HistoryItem*> item) {
++	const auto peer = item->history()->peer;
++	const auto username = peer->username();
++	const auto user = peer->asUser();
++	auto name = TextUtilities::SingleLine(user
++		? langFullName(user->firstName, user->lastName)
++		: peer->name()).trimmed();
++	if (user && (name.isEmpty() || name == user->phone() || name == QStringLiteral("+") + user->phone())) {
++		name = Lower(u"Private chat"_q);
++	}
++	const auto label = username.isEmpty() ? name : name + u" (@"_q + username + ')';
++	const auto id = peer->isChannel()
++		? -1000000000000LL - qint64(peerToChannel(peer->id).bare)
++		: peer->isChat() ? -qint64(peerToChat(peer->id).bare) : qint64(peerToUser(peer->id).bare);
++	auto result = Lower(u"Source chat: %1"_q).arg(label)
++		+ '\n' + Lower(u"Chat ID: %1"_q).arg(QString::number(id));
++	if (const auto link = SealedForwardPublicLink(item); !link.isEmpty()) {
++		result += '\n' + link;
++	}
++	return result;
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_forward_source.h b/Telegram/SourceFiles/tele/tele_sealed_forward_source.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..5a7aa41acc484c05975a2ca4f0829ba563dbe863
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_forward_source.h
+@@ -0,0 +1,10 @@
++#pragma once
++
++class HistoryItem;
++
++namespace Tele {
++
++[[nodiscard]] QString SealedForwardPublicLink(not_null<HistoryItem*> item);
++[[nodiscard]] QString SealedForwardSourceText(not_null<HistoryItem*> item);
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_forward_text.cpp b/Telegram/SourceFiles/tele/tele_sealed_forward_text.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..1484b05af4b1655646d69947918a1db6519aaccc
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_forward_text.cpp
+@@ -0,0 +1,52 @@
++#include "tele/tele_sealed_forward_text.h"
++
++#include "tele/tele_sealed_text.h"
++#include "ui/basic_click_handlers.h"
++
++#include <QtCore/QUrl>
++
++namespace Tele {
++
++TextWithTags SealedForwardMessageText(const TextWithEntities &text) {
++	auto entities = text.entities;
++	for (auto &entity : entities) {
++		if (entity.type() != EntityType::Url && entity.type() != EntityType::Email) continue;
++		const auto offset = entity.offset();
++		const auto length = entity.length();
++		if (offset < 0 || length <= 0 || length > text.text.size() - offset) continue;
++		const auto visible = text.text.mid(offset, length);
++		const auto target = (entity.type() == EntityType::Email)
++			? u"mailto:"_q + visible : UrlClickHandler::EncodeForOpening(visible);
++		const auto url = QUrl(target, QUrl::StrictMode);
++		if (url.isValid() && ((url.scheme() == u"mailto"_q && !url.path().isEmpty())
++			|| ((url.scheme() == u"https"_q || url.scheme() == u"http"_q) && !url.host().isEmpty()))) {
++			entity = EntityInText(EntityType::CustomUrl, offset, length, target);
++		}
++	}
++	return { text.text, TextUtilities::ConvertEntitiesToTextTags(entities) };
++}
++
++TextWithTags SealedForwardSourceHeader(const QString &text, const QString &link) {
++	auto result = TextWithTags{ text };
++	if (!link.isEmpty() && result.text.endsWith(link)) {
++		result.tags.push_back({ int(result.text.size() - link.size()), int(link.size()), link });
++	}
++	return result;
++}
++
++bool AppendSealedForwardText(TextWithTags &output, const TextWithTags &part) {
++	if (part.text.isEmpty()) return true;
++	const auto separator = output.text.isEmpty() ? 0 : 2;
++	const auto offset = output.text.size() + separator;
++	if (offset + part.text.size() > kSealedRichPayloadLimit
++		|| output.tags.size() + part.tags.size() > kSealedRichTagLimit) return false;
++	if (separator) output.text += u"\n\n"_q;
++	output.text += part.text;
++	for (auto tag : part.tags) {
++		tag.offset += int(offset);
++		output.tags.push_back(std::move(tag));
++	}
++	return true;
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_forward_text.h b/Telegram/SourceFiles/tele/tele_sealed_forward_text.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..123fc6aab4b918b7cc3aedfb248d36420365ba93
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_forward_text.h
+@@ -0,0 +1,11 @@
++#pragma once
++
++#include "ui/text/text_entity.h"
++
++namespace Tele {
++
++[[nodiscard]] TextWithTags SealedForwardMessageText(const TextWithEntities &text);
++[[nodiscard]] TextWithTags SealedForwardSourceHeader(const QString &text, const QString &link);
++[[nodiscard]] bool AppendSealedForwardText(TextWithTags &output, const TextWithTags &part);
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_forward_text_test.cpp b/Telegram/SourceFiles/tele/tele_sealed_forward_text_test.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..a947e86ec19057324de5eecfe5df03e4c93e56f4
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_forward_text_test.cpp
+@@ -0,0 +1,51 @@
++#include "tele/tele_sealed_forward_text_test.h"
++
++#include "tele/tele_sealed_forward_text.h"
++#include "tele/tele_sealed_text.h"
++
++namespace Tele {
++
++QString TestSealedForwardText() {
++	const auto post = u"https://t.me/publicchannel/122"_q;
++	const auto title = u"Source chat: @publicchannel\nChat ID: -1001000000001\n"_q + post;
++	const auto header = SealedForwardSourceHeader(title, post);
++	const auto offset = int(title.size() - post.size());
++	if (header.text != title || header.tags != TextWithTags::Tags{ { offset, int(post.size()), post } }
++		|| !SealedForwardSourceHeader(u"Private chat"_q, {}).tags.isEmpty()) {
++		return u"forward source must preserve a single clickable public link"_q;
++	}
++	const auto raw = QString::fromUcs4(U"📨 site.org mail@example.net @alice");
++	const auto domain = int(raw.indexOf(u"site.org"_q));
++	const auto email = int(raw.indexOf(u"mail@example.net"_q));
++	const auto copied = SealedForwardMessageText({ raw, {
++		{ EntityType::Url, domain, 8 },
++		{ EntityType::Email, email, 16 },
++		{ EntityType::Mention, int(raw.indexOf(u"@alice"_q)), 6 },
++	} });
++	auto content = TextWithTags{ u"Comment"_q };
++	if (!AppendSealedForwardText(content, header) || !AppendSealedForwardText(content, copied)
++		|| !AppendSealedForwardText(content, {})
++		|| content.text != u"Comment\n\n"_q + title + u"\n\n"_q + raw) {
++		return u"forward comment, source and message must appear in order"_q;
++	}
++	const auto spans = TextUtilities::ConvertTextTagsToEntities(content.tags);
++	const auto covers = [&](const QString &visible, const QString &target) {
++		for (const auto &span : spans) {
++			if (span.type() == EntityType::CustomUrl && span.data() == target
++				&& content.text.mid(span.offset(), span.length()) == visible) return true;
++		}
++		return false;
++	};
++	if (!covers(post, post) || !covers(u"site.org"_q, u"https://site.org"_q)
++		|| !covers(u"mail@example.net"_q, u"mailto:mail@example.net"_q)) {
++		return u"forwarded link or email lost its UTF-16 range"_q;
++	}
++	auto atLimit = TextWithTags{ QString(kSealedRichPayloadLimit, QChar('a')) };
++	const auto original = atLimit;
++	if (AppendSealedForwardText(atLimit, copied) || atLimit != original) {
++		return u"oversized forwarding must reject without truncating a selection"_q;
++	}
++	return {};
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_forward_text_test.h b/Telegram/SourceFiles/tele/tele_sealed_forward_text_test.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..11556e424cef611ec1b784969888a04925302657
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_forward_text_test.h
+@@ -0,0 +1,9 @@
++#pragma once
++
++#include <QtCore/QString>
++
++namespace Tele {
++
++[[nodiscard]] QString TestSealedForwardText();
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_media.cpp b/Telegram/SourceFiles/tele/tele_sealed_media.cpp
+index b4d5ac9853aa48230b8ce827f770d2a477f44e73..41f534a4b1b02a0137e1c2a1af23d91f98aadaa7 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_media.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_media.cpp
+@@ -1,4 +1,5 @@
+ #include "tele/tele_sealed_media.h"
++#include "tele/tele_sealed_reply.h"
+ 
+ #include "base/weak_ptr.h"
+ #include "core/application.h"
+@@ -348,6 +349,7 @@ void ClearSealedMediaViews(const SealedDecodedMedia *only) {
+ 		const auto parent = base::make_weak(view->parent().get());
+ 		view->clear();
+ 		if (!parent) continue;
++		NotifySealedReplyPreviewChange(parent->data());
+ 		crl::on_main(&parent->history()->session(), [=] {
+ 			if (!parent || Core::Quitting()) return;
+ 			parent->itemTextUpdated();
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_media_cache.cpp b/Telegram/SourceFiles/tele/tele_sealed_media_cache.cpp
+index d0f665183303413dda1bbee34da8ba6d4895dba3..e39dfc69d467409d2574c14c399f905bc3795ad6 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_media_cache.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_media_cache.cpp
+@@ -24,6 +24,7 @@
+ #include "tele/tele_sealed_files.h"
+ #include "tele/tele_sealed_jobs.h"
+ #include "tele/tele_sealed_media.h"
++#include "tele/tele_sealed_reply.h"
+ 
+ #include <QtCore/QBuffer>
+ #include <QtCore/QCryptographicHash>
+@@ -321,6 +322,7 @@ public:
+ 
+ 	void refresh(FullMsgId id) {
+ 		if (!usable) return;
++		NotifySealedReplyPreviewChange(session->data().message(id));
+ 		auto targets = std::vector<base::weak_ptr<HistoryView::Element>>();
+ 		for (const auto &[pointer, record] : views) {
+ 			if (record.id == id && record.view) targets.push_back(record.view);
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_mentions.cpp b/Telegram/SourceFiles/tele/tele_sealed_mentions.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..456789b1c7237019a31ac1c85f7006b4b98aa0e8
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_mentions.cpp
+@@ -0,0 +1,70 @@
++#include "tele/tele_sealed_mentions.h"
++
++#include "ui/text/text_entity.h"
++
++#include <algorithm>
++
++namespace Tele {
++
++QString SealedPortableMentionTag(QStringView tag) {
++	if (!TextUtilities::IsMentionLink(tag)) return {};
++	const auto data = TextUtilities::MentionEntityData(tag);
++	const auto fields = TextUtilities::MentionNameDataToFields(data);
++	if (!fields.userId || fields.userId > 0xFFFFFFFFFFFFULL
++		|| data != TextUtilities::MentionNameDataFromFields(fields)) {
++		return {};
++	}
++	return TextUtilities::kMentionTagStart
++		+ TextUtilities::MentionNameDataFromFields({ .userId = fields.userId });
++}
++
++void AddSealedUsernameMentions(TextWithEntities &text) {
++	const auto input = QStringView(text.text);
++	auto at = input.indexOf(u'@');
++	if (at < 0) return;
++	const auto existing = text.entities;
++	auto next = existing.begin();
++	auto blockedUntil = 0;
++	const auto add = [&](const EntityInText &mention) {
++		const auto end = mention.offset() + mention.length();
++		while (next != existing.end() && next->offset() < end) {
++			switch (next->type()) {
++			case EntityType::Code:
++			case EntityType::Pre:
++			case EntityType::Url:
++			case EntityType::CustomUrl:
++			case EntityType::Email:
++			case EntityType::Mention:
++			case EntityType::MentionName:
++			case EntityType::CustomEmoji:
++				blockedUntil = std::max(blockedUntil, next->offset() + next->length());
++				break;
++			default: break;
++			}
++			++next;
++		}
++		if (blockedUntil <= mention.offset()) text.entities.push_back(mention);
++	};
++	while (at >= 0) {
++		auto begin = at;
++		while (begin > 0 && !input[begin - 1].isSpace()) --begin;
++		auto end = at + 1;
++		while (end < input.size() && !input[end].isSpace()) ++end;
++		const auto token = input.mid(begin, end - begin).toString();
++		for (auto entity : TextUtilities::ParseEntities(token, TextParseMentions).entities) {
++			if (entity.type() == EntityType::Mention) {
++				entity.shiftRight(int(begin));
++				add(entity);
++			}
++		}
++		at = input.indexOf(u'@', end);
++	}
++	if (text.entities.size() > existing.size()) {
++		std::inplace_merge(text.entities.begin(), text.entities.begin() + existing.size(),
++			text.entities.end(), [](const EntityInText &a, const EntityInText &b) {
++				return a.offset() < b.offset();
++			});
++	}
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_mentions.h b/Telegram/SourceFiles/tele/tele_sealed_mentions.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..5a0527c1726f8aad698f5e373c9da8af719fc2fa
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_mentions.h
+@@ -0,0 +1,12 @@
++#pragma once
++
++#include <QtCore/QString>
++
++struct TextWithEntities;
++
++namespace Tele {
++
++[[nodiscard]] QString SealedPortableMentionTag(QStringView tag);
++void AddSealedUsernameMentions(TextWithEntities &text);
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_mentions_test.cpp b/Telegram/SourceFiles/tele/tele_sealed_mentions_test.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..ba596a8e0abe1aed8a68bfc111202753a0244e55
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_mentions_test.cpp
+@@ -0,0 +1,62 @@
++#include "tele/tele_sealed_mentions_test.h"
++
++#include "tele/tele_sealed_mentions.h"
++#include "ui/text/text_entity.h"
++
++#include <QtCore/QStringList>
++
++namespace Tele {
++
++QString TestSealedMentions() {
++	const auto portable = u"mention://123.0:0"_q;
++	if (SealedPortableMentionTag(u"mention://123.987654:456"_q) != portable
++		|| SealedPortableMentionTag(u"mention://123.987654:456/11"_q) != portable
++		|| SealedPortableMentionTag(portable) != portable) {
++		return u"portable mention must contain only the selected user's ID"_q;
++	}
++	for (const auto invalid : {
++		u"mention://0.123:456", u"mention://281474976710656.0:0",
++		u"mention://18446744073709551616.0:0", u"mention://000123.0:0",
++		u"mention://123.0:", u"mention://123.0:9x", u"https://example.com",
++	}) {
++		if (!SealedPortableMentionTag(invalid).isEmpty()) return u"invalid mention accepted"_q;
++	}
++	const auto prefix = QString::fromUcs4(U"🌱 ");
++	auto text = TextWithEntities{
++		prefix + u"@alice @bob, @carol @dave @ed alex@example.com https://example.com/@fake @zoe"_q,
++	};
++	const auto span = [&](EntityType type, QStringView label, const QString &data = {}) {
++		return EntityInText(type, text.text.indexOf(label), label.size(), data);
++	};
++	text.entities = {
++		span(EntityType::Bold, u"@alice"),
++		span(EntityType::Code, u"@carol"),
++		span(EntityType::CustomUrl, u"@dave", u"https://example.com"_q),
++		span(EntityType::MentionName, u"@ed", u"123.0:0"_q),
++	};
++	AddSealedUsernameMentions(text);
++	auto users = QStringList();
++	for (const auto &entity : text.entities) {
++		if (entity.type() == EntityType::Mention) {
++			users.push_back(text.text.mid(entity.offset(), entity.length()));
++		}
++	}
++	if (users != QStringList{ u"@alice"_q, u"@bob"_q, u"@zoe"_q } || text.entities.size() != 7) {
++		return u"plain, formatted, or protected spans resolved incorrectly"_q;
++	}
++	AddSealedUsernameMentions(text);
++	if (text.entities.size() != 7) return u"duplicate mentions on repeated display"_q;
++	auto many = TextWithEntities{ u"@alice @bob "_q.repeated(250) };
++	AddSealedUsernameMentions(many);
++	if (many.entities.size() != 500 || many.entities.back().offset() != many.text.size() - 5) {
++		return u"a long message lost username spans"_q;
++	}
++	const auto tags = TextUtilities::ConvertTextTagsToEntities({ { 0, 5, portable } });
++	if (tags.size() != 1 || tags[0].type() != EntityType::MentionName
++		|| tags[0].offset() != 0 || tags[0].length() != 5 || tags[0].data() != u"123.0:0"_q) {
++		return u"native mention target was lost"_q;
++	}
++	return {};
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_mentions_test.h b/Telegram/SourceFiles/tele/tele_sealed_mentions_test.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..96a47cc40543acc948fad5c8dfbf904ba413254a
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_mentions_test.h
+@@ -0,0 +1,9 @@
++#pragma once
++
++#include <QtCore/QString>
++
++namespace Tele {
++
++[[nodiscard]] QString TestSealedMentions();
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_parts.cpp b/Telegram/SourceFiles/tele/tele_sealed_parts.cpp
+index 23e511f11ec5b07d07347ee800fc1c03eb0d5537..7e97c8c50c93dec97ede2164f9b5f4c16c87e672 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_parts.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_parts.cpp
+@@ -19,6 +19,8 @@
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_sealed_auto.h"
+ #include "tele/tele_sealed_text.h"
++#include "tele/tele_sealed_mentions.h"
++#include "tele/tele_sealed_reply.h"
+ #include "tele/tele_sealed_view_cache.h"
+ #include "tele/tele_sealed_jobs.h"
+ #include "ui/text/text_entity.h"
+@@ -88,8 +90,10 @@ std::optional<QString> SafeTag(const QString &source) {
+ 			if (index >= 0 && !Decimal(QStringView(tag).mid(index + 1), false)) return std::nullopt;
+ 			value = Field::kCustomEmojiTagStart + data;
+ 			if (index >= 0) value += tag.mid(index);
+-		} else if (Field::IsCustomDateLink(tag) || tag.startsWith(u"td-date-data-"_q)
+-			|| TextUtilities::IsMentionLink(tag)) {
++		} else if (TextUtilities::IsMentionLink(tag)) {
++			value = SealedPortableMentionTag(tag);
++			if (value.isEmpty()) continue;
++		} else if (Field::IsCustomDateLink(tag) || tag.startsWith(u"td-date-data-"_q)) {
+ 			continue;
+ 		} else {
+ 			auto url = QUrl(tag, QUrl::StrictMode);
+@@ -294,6 +298,21 @@ bool SealedRichToNative(const SealedRichText &source, TextWithEntities &result)
+ 	return true;
+ }
+ 
++void PrepareSealedDisplayMentions(not_null<Main::Session*> session, TextWithEntities &text) {
++	for (auto &entity : text.entities) {
++		if (entity.type() != EntityType::MentionName) continue;
++		const auto fields = TextUtilities::MentionNameDataToFields(entity.data());
++		const auto user = session->data().userLoaded(UserId(fields.userId));
++		entity = EntityInText(entity.type(), entity.offset(), entity.length(),
++			TextUtilities::MentionNameDataFromFields({
++				.selfId = session->userId().bare,
++				.userId = fields.userId,
++				.accessHash = user ? user->accessHash() : 0,
++			}));
++	}
++	AddSealedUsernameMentions(text);
++}
++
+ namespace {
+ 
+ bool ExtraFollowerUi(const HistoryView::Element *view) {
+@@ -353,9 +372,10 @@ bool ProofLive(const Proof &proof, not_null<Main::Session*> session, bool *check
+ 		&& proof.epoch == SealedAutomaticEpoch();
+ }
+ 
+-bool GroupVisible(const Proof &proof) {
+-	return std::any_of(proof.members.begin(), proof.members.end(), [](const Member &member) {
+-		return member.view && Visible(member.view.get());
++bool GroupVisible(const Proof &proof, bool includeReplies = false) {
++	return std::any_of(proof.members.begin(), proof.members.end(), [=](const Member &member) {
++		return member.view && (Visible(member.view.get())
++			|| (includeReplies && SealedReplyPreviewRequested(member.view->data())));
+ 	});
+ }
+ 
+@@ -497,6 +517,7 @@ public:
+ 		for (const auto &member : proof.members) {
+ 			if (member.view) {
+ 				targets.push_back(member.view);
++				NotifySealedReplyPreviewChange(member.view->data());
+ 				if (const auto next = member.view->nextInBlocks()) targets.push_back(base::make_weak(next));
+ 			}
+ 		}
+@@ -603,25 +624,26 @@ public:
+ 		std::erase_if(views, [](const auto &entry) { return !entry.second.view; });
+ 		auto stale = std::vector<QByteArray>();
+ 		for (const auto &[key, entry] : groups) {
+-			if (!ProofLive(entry.proof, session, &entry.checkedLayout) || !GroupVisible(entry.proof)) stale.push_back(key);
++			if (!ProofLive(entry.proof, session, &entry.checkedLayout) || !GroupVisible(entry.proof, true)) stale.push_back(key);
+ 		}
+ 		for (const auto &key : stale) drop(key);
+ 		std::erase_if(attempted, [&](const auto &entry) {
+ 			return !groups.contains(entry.first) && !std::any_of(views.begin(), views.end(), [&](const auto &record) {
+ 				const auto view = record.second.view.get();
+ 				return view && record.second.header && Scope(view) == entry.second.scope
+-					&& record.second.header->group == entry.second.group && Visible(view);
++					&& record.second.header->group == entry.second.group
++					&& (Visible(view) || SealedReplyPreviewRequested(view->data()));
+ 			});
+ 		});
+ 		for (const auto &[key, job] : jobs) {
+-			if (!ProofLive(job.proof, session) || !GroupVisible(job.proof)) job.canceled->store(true);
++			if (!ProofLive(job.proof, session) || !GroupVisible(job.proof, true)) job.canceled->store(true);
+ 		}
+ 		auto checked = std::map<const void*, std::set<std::pair<PeerId, QByteArray>>>();
+ 		const auto records = views;
+ 		for (const auto &[pointer, record] : records) {
+ 			const auto view = record.view.get();
+ 			if (!view || !record.header || groups.contains(record.groupKey)
+-				|| !Visible(view) || !SealedAutomaticSelected(view->history())
++				|| (!Visible(view) && !SealedReplyPreviewRequested(view->data())) || !SealedAutomaticSelected(view->history())
+ 				|| !checked[Scope(view)].emplace(view->data()->from()->id, record.header->group).second) continue;
+ 			auto recipe = Build(view);
+ 			if (!recipe) continue;
+@@ -676,7 +698,7 @@ public:
+ 							const auto attempt = state->attempted.find(key);
+ 							if (attempt != state->attempted.end() && attempt->second.signature == signature) state->attempted.erase(attempt);
+ 						}
+-						if (!canceled->load() && !result->bytes.isEmpty() && generation == state->serial && ProofLive(proof, weak.get()) && GroupVisible(proof)) {
++						if (!canceled->load() && !result->bytes.isEmpty() && generation == state->serial && ProofLive(proof, weak.get()) && GroupVisible(proof, true)) {
+ 							auto native = TextWithEntities();
+ 							const auto size = result->bytes.size();
+ 							if (size <= kCacheBytes && NativeResult(*result, native)) {
+@@ -743,13 +765,13 @@ Entry *ForView(const HistoryView::Element *view) {
+ 	return state != Sessions.end() ? state->second->entry(view) : nullptr;
+ }
+ 
+-Entry *ForItem(HistoryItem *item) {
++Entry *ForItem(HistoryItem *item, bool includeReplies = false) {
+ 	if (Clearing || !item) return nullptr;
+ 	const auto state = Sessions.find(&item->history()->session());
+ 	if (state == Sessions.end()) return nullptr;
+ 	for (auto &[key, entry] : state->second->groups) {
+ 		if (std::any_of(entry.proof.members.begin(), entry.proof.members.end(), [&](const Member &member) { return member.id == item->fullId(); })
+-			&& ProofLive(entry.proof, state->second->session, &entry.checkedLayout) && GroupVisible(entry.proof)) return &entry;
++			&& ProofLive(entry.proof, state->second->session, &entry.checkedLayout) && GroupVisible(entry.proof, includeReplies)) return &entry;
+ 	}
+ 	return nullptr;
+ }
+@@ -859,6 +881,7 @@ bool UpdateSealedPartsViewText(
+ 		|| record->second.renderEpoch != epoch) {
+ 		auto text = TextWithEntities();
+ 		if (leader && NativeResult(*entry->result, text)) {
++			PrepareSealedDisplayMentions(&view->history()->session(), text);
+ 		} else {
+ 			text.text = Lower(u"Encrypted message · part %1 of %2"_q).arg(header->index + 1).arg(header->count);
+ 		}
+@@ -926,6 +949,22 @@ std::vector<FullMsgId> SealedPartsCanonicalItems(HistoryItem *item) {
+ 	return result;
+ }
+ 
++bool SealedPartsReplyText(HistoryItem *item, TextWithEntities &text, bool requested) {
++	if (const auto entry = ForItem(item, true)) {
++		if (!NativeResult(*entry->result, text)) return false;
++		return true;
++	}
++	const auto view = requested ? item->mainView() : nullptr;
++	if (view && ContextAllowed(view) && Eligible(item)) {
++		auto &state = State(&item->history()->session());
++		if (const auto header = state.header(view); header && header->count > 1) {
++			state.touch(view);
++			state.schedule();
++		}
++	}
++	return false;
++}
++
+ bool HasSealedPartsDecryptedText(HistoryItem *item) {
+ 	return ForItem(item) != nullptr;
+ }
+@@ -936,6 +975,7 @@ bool CopySealedPartsDecryptedText(Window::SessionController *controller, History
+ 	if (!entry || entry->result->bytes.isEmpty()) return false;
+ 	auto native = TextWithEntities();
+ 	if (!NativeResult(*entry->result, native)) return false;
++	PrepareSealedDisplayMentions(&controller->session(), native);
+ 	auto copied = TextForMimeData::Rich(std::move(native));
+ 	for (const auto &tag : TextUtilities::ConvertEntitiesToTextTags(copied.rich.entities)) {
+ 		copied.tags.push_back({ tag.offset, tag.length, tag.id });
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_parts.h b/Telegram/SourceFiles/tele/tele_sealed_parts.h
+index 6435ba5fc4422a7ff9176bba4e22b3fcacf518ae..aaf7301022f139d42267e7275602f1d23f8f3207 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_parts.h
++++ b/Telegram/SourceFiles/tele/tele_sealed_parts.h
+@@ -12,6 +12,10 @@ struct FullMsgId;
+ struct TextWithEntities;
+ struct TextWithTags;
+ 
++namespace Main {
++class Session;
++}
++
+ namespace HistoryView {
+ class Element;
+ class ElementDelegate;
+@@ -35,6 +39,7 @@ void SealedPartsTextChanging(gsl::not_null<History*> history, const QString &bef
+ [[nodiscard]] bool SealedPartItemEligible(const HistoryItem *item);
+ [[nodiscard]] bool SealedRichFromNative(const TextWithTags &source, SealedRichText &result);
+ [[nodiscard]] bool SealedRichToNative(const SealedRichText &source, TextWithEntities &result);
++void PrepareSealedDisplayMentions(gsl::not_null<Main::Session*> session, TextWithEntities &text);
+ void SetupSealedPartsList(
+ 	const HistoryView::ElementDelegate *scope,
+ 	std::function<std::vector<HistoryView::Element*>(const HistoryView::Element*, int)> neighbors,
+@@ -60,6 +65,7 @@ void ClearSealedPartsViews();
+ [[nodiscard]] HistoryItem *SealedPartsJumpItem(HistoryItem *item);
+ [[nodiscard]] bool SealedPartsShownUnread(const HistoryView::Element *view, bool normal);
+ [[nodiscard]] std::vector<FullMsgId> SealedPartsCanonicalItems(HistoryItem *item);
++[[nodiscard]] bool SealedPartsReplyText(HistoryItem *item, TextWithEntities &text, bool requested);
+ [[nodiscard]] bool HasSealedPartsDecryptedText(HistoryItem *item);
+ [[nodiscard]] bool CopySealedPartsDecryptedText(Window::SessionController *controller, HistoryItem *item);
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_reply.h b/Telegram/SourceFiles/tele/tele_sealed_reply.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..70af4cd958fca8f4bd9b768ab97cb2541c99aed1
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_reply.h
+@@ -0,0 +1,26 @@
++#pragma once
++
++#include "ui/text/text_entity.h"
++
++#include <rpl/producer.h>
++#include <optional>
++
++class History;
++class HistoryItem;
++struct FullMsgId;
++
++namespace Main {
++class Session;
++}
++
++namespace Tele {
++
++[[nodiscard]] bool IsSealedReplyTarget(const HistoryItem *item);
++[[nodiscard]] std::optional<TextWithEntities> SealedReplyPreview(
++	not_null<History*> context,
++	HistoryItem *target);
++[[nodiscard]] rpl::producer<FullMsgId> SealedReplyPreviewChanges(not_null<Main::Session*> session);
++[[nodiscard]] bool SealedReplyPreviewRequested(HistoryItem *item);
++void NotifySealedReplyPreviewChange(HistoryItem *item);
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_reply_ui.cpp b/Telegram/SourceFiles/tele/tele_sealed_reply_ui.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..eba379a32efd7a86e73f12b6387f3c9926f50fb7
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_reply_ui.cpp
+@@ -0,0 +1,67 @@
++#include "tele/tele_sealed_reply_ui.h"
++
++#include "base/weak_ptr.h"
++#include "data/data_session.h"
++#include "history/history.h"
++#include "history/history_item.h"
++#include "history/history_item_components.h"
++#include "history/view/history_view_reply.h"
++#include "main/main_session.h"
++
++namespace Tele {
++
++void WatchSealedComposerReply(
++		not_null<Main::Session*> session,
++		Fn<FullMsgId()> target,
++		Fn<void(HistoryItem*)> refresh,
++		rpl::lifetime &lifetime) {
++	SealedReplyPreviewChanges(session) | rpl::on_next([=](FullMsgId changed) {
++		const auto id = target();
++		if (changed && changed != id) return;
++		const auto item = id ? session->data().message(id) : nullptr;
++		if (changed || !item || IsSealedReplyTarget(item)) refresh(item);
++	}, lifetime);
++}
++
++TextWithEntities SealedComposeReplyText(
++		History *history,
++		not_null<HistoryItem*> target,
++		bool editing,
++		const TextWithEntities &quote) {
++	if (!editing && history) {
++		if (auto result = SealedReplyPreview(history, target)) return std::move(*result);
++	}
++	return (editing || quote.empty()) ? target->inReplyText() : quote;
++}
++
++std::optional<TextWithEntities> SealedBubbleReplyText(
++		not_null<HistoryView::Element*> view,
++		HistoryItem *target,
++		std::unique_ptr<rpl::lifetime> &watch) {
++	using Context = HistoryView::Context;
++	const auto context = view->context();
++	if (!(context == Context::History || context == Context::Replies
++		|| context == Context::SavedSublist || context == Context::Pinned)
++		|| !IsSealedReplyTarget(target)) {
++		watch.reset();
++		return std::nullopt;
++	}
++	if (!watch) {
++		watch = std::make_unique<rpl::lifetime>();
++		const auto weak = base::make_weak(view);
++		SealedReplyPreviewChanges(&view->history()->session()) | rpl::on_next([=](FullMsgId changed) {
++			const auto live = weak.get();
++			if (!live) return;
++			const auto data = live->data()->Get<HistoryMessageReply>();
++			const auto reply = live->Get<HistoryView::Reply>();
++			if (data && reply && (!changed
++				|| (data->resolvedMessage && data->resolvedMessage->fullId() == changed))) {
++				reply->update(live, data);
++				if (weak) weak->history()->owner().requestViewResize(weak.get());
++			}
++		}, *watch);
++	}
++	return SealedReplyPreview(view->history(), target);
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_reply_ui.h b/Telegram/SourceFiles/tele/tele_sealed_reply_ui.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..9b899ac0aba914caf630261bf8b59b480745871b
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_reply_ui.h
+@@ -0,0 +1,26 @@
++#pragma once
++
++#include "tele/tele_sealed_reply.h"
++
++namespace HistoryView {
++class Element;
++}
++
++namespace Tele {
++
++void WatchSealedComposerReply(
++	not_null<Main::Session*> session,
++	Fn<FullMsgId()> target,
++	Fn<void(HistoryItem*)> refresh,
++	rpl::lifetime &lifetime);
++[[nodiscard]] TextWithEntities SealedComposeReplyText(
++	History *history,
++	not_null<HistoryItem*> target,
++	bool editing,
++	const TextWithEntities &quote);
++[[nodiscard]] std::optional<TextWithEntities> SealedBubbleReplyText(
++	not_null<HistoryView::Element*> view,
++	HistoryItem *target,
++	std::unique_ptr<rpl::lifetime> &watch);
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_send.cpp b/Telegram/SourceFiles/tele/tele_sealed_send.cpp
+index e9fed7a2c56d50c658af924818ab05138014245f..2b724b22e23ee596779e8f3430a8da60fbaa9cd3 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_send.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_send.cpp
+@@ -1,4 +1,5 @@
+ #include "tele/tele_sealed_send.h"
++#include "tele/tele_sealed_forward.h"
+ 
+ #include "apiwrap.h"
+ #include "base/weak_ptr.h"
+@@ -23,6 +24,7 @@
+ #include "tele/tele_sealed_rich_send.h"
+ #include "tele/tele_sealed_text.h"
+ #include "tele/tele_sealed_send_plan.h"
++#include "tele/tele_sealed_stickers.h"
+ #include "tele/tele_sealed_transport.h"
+ #include "ui/chat/attach/attach_prepare.h"
+ #include "ui/widgets/fields/input_field.h"
+@@ -615,8 +617,14 @@ bool SealedPreparedSendAllowed(
+ 		not_null<History*> history,
+ 		const Data::Histories::PreparedMessage &request,
+ 		uint64 randomId) {
++	if (const auto sticker = CheckSealedStickerRequest(history, request, randomId)) {
++		return *sticker;
++	}
+ 	const auto automatic = SealedDraftsMemoryOnly(history);
+ 	const auto tracked = HasSealedRichRequest(history, randomId);
++	if (const auto forward = std::get_if<MTPmessages_ForwardMessages>(&request)) {
++		return !tracked && AllowSealedForwardRequest(history, *forward);
++	}
+ 	if (!automatic && !tracked) return true;
+ 	Prune();
+ 	return v::match(request, [&](const MTPmessages_SendMessage &text) {
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_sticker_wire.h b/Telegram/SourceFiles/tele/tele_sealed_sticker_wire.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..fbd6ebdb5c0565276d59a224172c9dde33b36892
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_sticker_wire.h
+@@ -0,0 +1,20 @@
++#pragma once
++
++#include <algorithm>
++#include <cstdint>
++#include <span>
++
++namespace Tele {
++
++[[nodiscard]] inline bool SealedStickerWireMatches(
++		std::span<const std::int32_t> request,
++		std::span<const std::int32_t> expected,
++		std::uint32_t silentFlag) {
++	if (request.size() != expected.size() || expected.size() < 2
++		|| (expected[1] != 0 && expected[1] != 1)) return false;
++	return request.front() == expected.front()
++		&& (std::uint32_t(request[1]) & ~silentFlag) == std::uint32_t(expected[1])
++		&& std::equal(request.begin() + 2, request.end(), expected.begin() + 2);
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_stickers.cpp b/Telegram/SourceFiles/tele/tele_sealed_stickers.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..5f9cae7825875f3ae99023e793f38be205fcc400
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_stickers.cpp
+@@ -0,0 +1,218 @@
++#include "tele/tele_sealed_stickers.h"
++
++#include "base/weak_ptr.h"
++#include "data/components/ephemeral_messages.h"
++#include "data/data_document.h"
++#include "data/data_media_types.h"
++#include "data/data_session.h"
++#include "data/stickers/data_stickers.h"
++#include "history/history.h"
++#include "history/history_item.h"
++#include "main/main_session.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_sealed_auto.h"
++#include "tele/tele_sealed_rich_send.h"
++#include "tele/tele_sealed_send.h"
++#include "tele/tele_sealed_send_plan.h"
++#include "tele/tele_sealed_sticker_wire.h"
++#include "ui/boxes/confirm_box.h"
++#include "window/window_session_controller.h"
++
++namespace Tele {
++namespace {
++
++struct ChatConsent {
++	base::weak_ptr<History> history;
++	uint64 epoch = 0;
++};
++
++struct StickerPick {
++	base::weak_ptr<History> history;
++	MsgId localId;
++	not_null<DocumentData*> document;
++	MsgId replyId;
++	uint64 epoch = 0;
++	crl::time created = 0;
++	bool dispatched = false;
++	uint64 randomId = 0;
++};
++
++std::vector<ChatConsent> Consents;
++std::vector<StickerPick> Picks;
++
++bool CloudSticker(not_null<History*> history, not_null<DocumentData*> document) {
++	const auto sticker = document->sticker();
++	return &document->owner() == &history->owner()
++		&& sticker && sticker->setType == Data::StickersType::Stickers
++		&& document->mtpInput().type() == mtpc_inputDocument;
++}
++
++bool SimpleStickerReply(not_null<History*> history, const FullReplyTo &reply) {
++	if (reply == FullReplyTo()) return true;
++	const auto id = reply.messageId;
++	if (id.peer != history->peer->id || !IsServerMsgId(id.msg)
++		|| id.msg.bare > std::numeric_limits<int32>::max()
++		|| reply != FullReplyTo{ .messageId = id }) return false;
++	const auto item = history->owner().message(id);
++	return item && item->isRegular() && !item->isEphemeral()
++		&& !history->session().ephemeralMessages().isEphemeralBotReply(id);
++}
++
++bool PlainStickerOnly(const Api::MessageToSend &message) {
++	const auto &action = message.action;
++	return SealedSendOptionsAllowed(action)
++		&& SimpleStickerReply(action.history, action.replyTo)
++		&& !action.options.mediaSpoiler && !action.options.invertCaption
++		&& message.textWithTags.text.isEmpty() && message.textWithTags.tags.isEmpty()
++		&& !message.webPage.id && message.webPage.url.isEmpty()
++		&& action.history->forwardDraft({}, {}).ids.empty();
++}
++
++void Prune() {
++	const auto epoch = SealedAutomaticEpoch();
++	const auto now = crl::now();
++	std::erase_if(Consents, [&](const ChatConsent &consent) {
++		return !consent.history || consent.epoch != epoch;
++	});
++	std::erase_if(Picks, [&](const StickerPick &pick) {
++		const auto history = pick.history.get();
++		if (!history) return true;
++		if (!pick.dispatched) {
++			return pick.epoch != epoch || now - pick.created > kSealedSendProofLifetime;
++		}
++		const auto item = history->owner().message({ history->peer->id, pick.localId });
++		return !item || !item->isSending();
++	});
++}
++
++bool WireMatches(
++		not_null<History*> history,
++		not_null<DocumentData*> document,
++		uint64 randomId,
++		MsgId replyId,
++		const MTPmessages_SendMedia &request) {
++	auto actual = mtpBuffer();
++	request.write(actual);
++	auto expected = mtpBuffer();
++	using Flag = MTPmessages_SendMedia::Flag;
++	const auto reply = replyId ? MTP_inputReplyToMessage(
++		MTP_flags(0), MTP_int(replyId), MTPint(), MTPInputPeer(),
++		MTPstring(), MTPVector<MTPMessageEntity>(), MTPint(), MTPInputPeer(),
++		MTPint(), MTPbytes(), MTPVector<MTPRichText>()) : MTPInputReplyTo();
++	MTPmessages_SendMedia(
++		MTP_flags(replyId ? Flag::f_reply_to : Flag()),
++		history->peer->input(), reply,
++		MTP_inputMediaDocument(MTP_flags(0), document->mtpInput(), MTPInputPhoto(),
++			MTPint(), MTPint(), MTPstring()),
++		MTP_string(QString()), MTP_long(randomId), MTPReplyMarkup(),
++		MTP_vector<MTPMessageEntity>(), MTPint(), MTPint(), MTPInputPeer(),
++		MTPInputQuickReplyShortcut(), MTPlong(), MTPlong(), MTPSuggestedPost()
++	).write(expected);
++	return SealedStickerWireMatches(actual, expected, uint32(MTPmessages_SendMedia::Flag::f_silent));
++}
++
++}
++
++bool DeferSealedStickerPick(
++		not_null<Window::SessionController*> controller,
++		not_null<DocumentData*> document,
++		const Api::MessageToSend &message,
++		std::optional<MsgId> &localId,
++		bool editing,
++		Fn<void()> retry) {
++	const auto history = message.action.history;
++	if (!SealedDraftsMemoryOnly(history)) return false;
++	if (!CloudSticker(history, document) || editing || !PlainStickerOnly(message)) {
++		return BlockSealedUnsupported(history);
++	}
++	if (SealedAutomaticStateFor(history) != SealedAutomaticState::Ready) {
++		controller->showToast(Lower(u"Encryption is unavailable. Nothing was sent."_q));
++		return true;
++	}
++	if (SealedRichSendBusy(history)) {
++		controller->showToast(SealedRichWaitText(history));
++		return true;
++	}
++	Prune();
++	const auto epoch = SealedAutomaticEpoch();
++	const auto weak = base::make_weak(history);
++	if (!ranges::any_of(Consents, [&](const ChatConsent &consent) {
++			return consent.history.get() == history.get();
++		})) {
++		controller->show(Ui::MakeConfirmBox({
++			.text = Lower(u"Send stickers without encryption in this chat until QT locks or closes?"_q),
++			.confirmed = [=](Fn<void()> &&close) {
++				close();
++				const auto strong = weak.get();
++				if (!strong || epoch != SealedAutomaticEpoch()
++					|| SealedAutomaticStateFor(strong) != SealedAutomaticState::Ready) return;
++				Consents.push_back({ weak, epoch });
++				retry();
++			},
++			.confirmText = Lower(u"Send sticker"_q),
++		}));
++		return true;
++	}
++	if (!localId) localId = history->owner().nextLocalMessageId();
++	if (!IsClientMsgId(*localId) || Picks.size() >= 1024 || ranges::any_of(Picks, [&](const StickerPick &p) {
++			return p.history.get() == history.get() && p.localId == *localId;
++		})) {
++		return BlockSealedUnsupported(history);
++	}
++	Picks.push_back({ weak, *localId, document, message.action.replyTo.messageId.msg, epoch, crl::now() });
++	return false;
++}
++
++bool BlockSealedExistingMedia(
++		const Api::MessageToSend &message,
++		not_null<DocumentData*> document,
++		std::optional<MsgId> localId) {
++	const auto history = message.action.history;
++	if (!SealedDraftsMemoryOnly(history)) return false;
++	Prune();
++	for (auto &pick : Picks) {
++		if (!pick.dispatched && pick.history.get() == history.get() && pick.localId == localId
++			&& pick.document == document && pick.replyId == message.action.replyTo.messageId.msg
++			&& pick.epoch == SealedAutomaticEpoch()
++			&& CloudSticker(history, document) && PlainStickerOnly(message)
++			&& SealedAutomaticStateFor(history) == SealedAutomaticState::Ready
++			&& !SealedRichSendBusy(history)) {
++			pick.dispatched = true;
++			return false;
++		}
++	}
++	return BlockSealedUnsupported(history);
++}
++
++bool BlockSealedExistingMedia(
++		const Api::MessageToSend &message,
++		not_null<PhotoData*>,
++		std::optional<MsgId>) {
++	return BlockSealedUnsupported(message.action.history);
++}
++
++std::optional<bool> CheckSealedStickerRequest(
++		not_null<History*> history,
++		const Data::Histories::PreparedMessage &request,
++		uint64 randomId) {
++	if (Picks.empty() || !randomId) return std::nullopt;
++	const auto id = history->owner().messageIdByRandomId(randomId);
++	if (!id || id.peer != history->peer->id) return std::nullopt;
++	for (auto &pick : Picks) {
++		if (!pick.dispatched || pick.history.get() != history.get() || pick.localId != id.msg) continue;
++		if ((pick.randomId && pick.randomId != randomId)
++			|| pick.epoch != SealedAutomaticEpoch() || crl::now() - pick.created > kSealedSendProofLifetime
++			|| SealedAutomaticStateFor(history) != SealedAutomaticState::Ready
++			|| SealedRichSendBusy(history) || !CloudSticker(history, pick.document)) return false;
++		const auto item = history->owner().message(id);
++		if (!item || !item->isSending() || !item->media() || item->media()->document() != pick.document
++			|| !item->originalText().text.isEmpty()) return false;
++		pick.randomId = randomId;
++		return v::match(request, [&](const MTPmessages_SendMedia &media) {
++			return WireMatches(history, pick.document, randomId, pick.replyId, media);
++		}, [](const auto &) { return false; });
++	}
++	return std::nullopt;
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_stickers.h b/Telegram/SourceFiles/tele/tele_sealed_stickers.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..2aa6a9c2fbfb6eb79e1be186b99d2be9eb51a33e
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_stickers.h
+@@ -0,0 +1,35 @@
++#pragma once
++
++#include "api/api_common.h"
++#include "data/data_histories.h"
++
++class DocumentData;
++class PhotoData;
++
++namespace Window {
++class SessionController;
++}
++
++namespace Tele {
++
++bool DeferSealedStickerPick(
++	not_null<Window::SessionController*> controller,
++	not_null<DocumentData*> document,
++	const Api::MessageToSend &message,
++	std::optional<MsgId> &localId,
++	bool editing,
++	Fn<void()> retry);
++bool BlockSealedExistingMedia(
++	const Api::MessageToSend &message,
++	not_null<DocumentData*> document,
++	std::optional<MsgId> localId);
++bool BlockSealedExistingMedia(
++	const Api::MessageToSend &message,
++	not_null<PhotoData*> photo,
++	std::optional<MsgId> localId);
++[[nodiscard]] std::optional<bool> CheckSealedStickerRequest(
++	not_null<History*> history,
++	const Data::Histories::PreparedMessage &request,
++	uint64 randomId);
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_text.cpp b/Telegram/SourceFiles/tele/tele_sealed_text.cpp
+index f5178f0d03004cb596b41697e75041be94a0073a..5261167664d2255c089ff31513812dfffea9cc72 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_text.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_text.cpp
+@@ -367,6 +367,27 @@ std::optional<SealedRichPart> DecryptSealedRichPart(
+ 	return FragmentAllowed(result) ? std::make_optional(std::move(result)) : std::nullopt;
+ }
+ 
++std::optional<QByteArray> DecryptSealedSingleTextPayload(
++		const QByteArray &recipientPrivateKey,
++		const QByteArray &expectedSenderPublicKey,
++		const QString &token,
++		const QByteArray &context) {
++	if (!ContextAllowed(context)) return std::nullopt;
++	if (const auto envelope = ParseSealedEnvelope(token)) {
++		auto bytes = SealedDecrypt(recipientPrivateKey, expectedSenderPublicKey, *envelope, context);
++		if (!bytes) return std::nullopt;
++		if (QString::fromUtf8(*bytes).toUtf8() == *bytes) return bytes;
++		Cleanse(*bytes);
++		return std::nullopt;
++	}
++	auto part = DecryptSealedRichPart(recipientPrivateKey, expectedSenderPublicKey, token, context);
++	if (!part) return std::nullopt;
++	const auto wipe = ByteWiper{ part->bytes };
++	if (part->header.count != 1 || part->bytes.size() != part->size
++		|| !EqualDigest(Digest(part->bytes), part->digest)) return std::nullopt;
++	return std::move(part->bytes);
++}
++
+ std::optional<SealedRichText> MergeSealedRichParts(const std::vector<SealedRichPart> &parts) {
+ 	if (parts.empty() || parts.size() > kSealedRichPartLimit
+ 		|| !FragmentAllowed(parts.front()) || parts.size() != size_t(parts.front().header.count)) return std::nullopt;
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_text.h b/Telegram/SourceFiles/tele/tele_sealed_text.h
+index f9d339e7097d8e1a3c3d43d003075f131cb91991..53d8b38bf74f7fe22ecf9c4dd3f57186554a4143 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_text.h
++++ b/Telegram/SourceFiles/tele/tele_sealed_text.h
+@@ -63,6 +63,11 @@ struct SealedRichPart {
+ 	const QByteArray &expectedSenderPublicKey,
+ 	const QString &token,
+ 	const QByteArray &context);
++[[nodiscard]] std::optional<QByteArray> DecryptSealedSingleTextPayload(
++	const QByteArray &recipientPrivateKey,
++	const QByteArray &expectedSenderPublicKey,
++	const QString &token,
++	const QByteArray &context);
+ [[nodiscard]] std::optional<SealedRichText> MergeSealedRichParts(
+ 	const std::vector<SealedRichPart> &parts);
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_upload.cpp b/Telegram/SourceFiles/tele/tele_sealed_upload.cpp
+index b0b79840e03c6cfba0d91434bdbfc953556a225c..ca0d5823a0a1aee35c5d1e97ea80402af5f154b2 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_upload.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_upload.cpp
+@@ -6,9 +6,16 @@
+ #include "base/timer.h"
+ #include "core/application.h"
+ #include "crl/crl_on_main.h"
++#include "core/file_location.h"
++#include "data/data_chat_participant_status.h"
++#include "data/data_document.h"
++#include "data/data_document_media.h"
++#include "data/data_media_types.h"
++#include "data/data_photo_media.h"
+ #include "data/data_session.h"
+ #include "data/data_user.h"
+ #include "history/history.h"
++#include "history/history_item.h"
+ #include "main/main_session.h"
+ #include "storage/localimageloader.h"
+ #include "tele/tele_lowercase.h"
+@@ -20,10 +27,12 @@
+ #include "tele/tele_sealed_send.h"
+ #include "tele/tele_sealed_send_plan.h"
+ #include "ui/chat/attach/attach_prepare.h"
++#include "ui/image/image.h"
+ #include "window/window_controller.h"
+ #include "window/window_session_controller.h"
+ 
+ #include <QtCore/QBuffer>
++#include <QtCore/QDir>
+ #include <QtCore/QFile>
+ #include <QtCore/QFileInfo>
+ #include <QtCore/QMimeDatabase>
+@@ -56,8 +65,99 @@ void Cleanse(TextWithTags &text) {
+ 	text.tags.clear();
+ }
+ 
++struct ForwardFile {
++	base::weak_ptr<History> source;
++	FullMsgId itemId;
++	uint64 mediaId = 0;
++	bool photo = false;
++	bool started = false;
++	std::optional<Core::FileLocation> location;
++	Fn<void(bool)> submitted;
++
++	void finish(bool success) {
++		if (auto callback = std::exchange(submitted, nullptr)) callback(success);
++	}
++};
++
++uint64 ForwardMediaId(not_null<HistoryItem*> item, bool photo) {
++	const auto media = item->media();
++	if (!item->isRegular() || !IsServerMsgId(item->id) || item->isEphemeral()
++		|| item->isSponsored() || item->isSavedMusicItem() || item->ttlDestroyAt()
++		|| !item->allowsForward() || item->forbidsSaving() || item->richPage()
++		|| !item->computeUnavailableReason().isEmpty() || !media
++		|| media->hasSpoiler() || media->ttlSeconds() || media->videoCover()) return 0;
++	if (photo) {
++		const auto data = media->photo();
++		return (dynamic_cast<Data::MediaPhoto*>(media) && data
++			&& !data->uploading() && !data->hasVideo()) ? data->id : 0;
++	}
++	const auto data = media->document();
++	return (dynamic_cast<Data::MediaFile*>(media) && data && !data->uploading()
++		&& data->type == FileDocument && !data->isAnimation() && !data->isTheme()
++		&& !data->filename().endsWith(u".teleenc"_q, Qt::CaseInsensitive)
++		&& data->size > 0 && data->size <= kSealedFilePayloadLimit) ? data->id : 0;
++}
++
++bool ForwardValid(const std::shared_ptr<ForwardFile> &forward, not_null<History*> target) {
++	if (!forward) return true;
++	const auto source = forward->source.get();
++	if (!source || &source->session() != &target->session()) return false;
++	const auto item = source->owner().message(forward->itemId);
++	return item && !item->errorTextForForward(target)
++		&& ForwardMediaId(item, forward->photo) == forward->mediaId;
++}
++
++bool ForwardPathValid(const Core::FileLocation &location) {
++	if (location.isEmpty() || location.inMediaCache()
++		|| QDir::fromNativeSeparators(location.name()).startsWith(u"//"_q)) return false;
++	const auto info = QFileInfo(location.name());
++	return info.isFile() && !info.isSymLink() && location.check();
++}
++
++bool PrepareForwardFile(
++		not_null<HistoryItem*> item,
++		Ui::PreparedFile &file,
++		std::optional<Core::FileLocation> &location) {
++	const auto media = item->media();
++	if (!media) return false;
++	const auto photo = media->photo();
++	if (!ForwardMediaId(item, photo != nullptr)) return false;
++	if (photo) {
++		const auto view = photo->activeMediaView();
++		if (!view || !view->loaded()) return false;
++		constexpr auto large = Data::PhotoSize::Large;
++		file.type = Ui::PreparedFile::Type::Photo;
++		file.displayName = u"photo.jpg"_q;
++		file.content = view->imageBytes(large);
++		file.size = file.content.size();
++		if (file.size) return file.size <= kSealedFilePayloadLimit;
++		const auto image = view->image(large);
++		if (!image) return false;
++		auto data = image->original();
++		if (data.isNull() || int64(data.width()) * data.height() > kImagePixels
++			|| int64(data.sizeInBytes()) > kHeldImageBytes) return false;
++		file.information = std::make_unique<Ui::PreparedFileInformation>();
++		file.information->media = Ui::PreparedFileInformation::Image{ .data = std::move(data) };
++		return true;
++	}
++	const auto doc = media->document();
++	file.type = Ui::PreparedFile::Type::File;
++	file.displayName = doc->filename();
++	file.size = doc->size;
++	if (const auto view = doc->activeMediaView()) {
++		file.content = view->bytes();
++		if (!file.content.isEmpty()) return file.content.size() == file.size;
++	}
++	const auto &stored = doc->location(false);
++	if (stored.size != file.size || !ForwardPathValid(stored)) return false;
++	location = stored;
++	file.path = stored.name();
++	return true;
++}
++
+ struct Source {
+ 	QString path;
++	std::optional<Core::FileLocation> forwardLocation;
+ 	QString name;
+ 	QByteArray bytes;
+ 	TextWithTags caption;
+@@ -96,6 +196,8 @@ struct Dispatch {
+ 	QByteArray own;
+ 	QByteArray remote;
+ 	std::vector<Encrypted> files;
++	std::shared_ptr<ForwardFile> forward;
++	QByteArray awaitingFile;
+ 	QString activeCaption;
+ 	size_t index = 0;
+ 	size_t fileIndex = 0;
+@@ -113,17 +215,19 @@ void Toast(not_null<History*> history, const QString &text) {
+ 	}
+ }
+ 
+-void EndDispatch(const std::shared_ptr<Dispatch> &state) {
++void EndDispatch(const std::shared_ptr<Dispatch> &state, bool submitted = false) {
+ 	if (Dispatching != state) return;
+ 	Dispatching.reset();
+ 	state->timeout.cancel();
+ 	if (state->history && !state->activeCaption.isEmpty()) {
+ 		CancelSealedRichSend(state->history.get(), std::exchange(state->activeCaption, {}));
+ 	}
++	if (state->forward) state->forward->finish(submitted);
+ }
+ 
+ bool DispatchValid(const std::shared_ptr<Dispatch> &state) {
+-	if (Dispatching != state || !state->history || state->epoch != SealedAutomaticEpoch()) return false;
++	if (Dispatching != state || !state->history || state->epoch != SealedAutomaticEpoch()
++		|| !ForwardValid(state->forward, state->history.get())) return false;
+ 	const auto keys = SealedAutomaticKeys(state->history.get(), SealedKeyPurpose::Send);
+ 	return keys && keys->identity.publicKey == state->own && keys->peerKey == state->remote;
+ }
+@@ -146,10 +250,11 @@ bool SendDispatchFile(const std::shared_ptr<Dispatch> &state) {
+ 	file.content = std::move(encrypted.file);
+ 	file.displayName = u"message.teleenc"_q;
+ 	file.type = Ui::PreparedFile::Type::File;
++	if (state->forward) state->awaitingFile = file.content;
+ 	output.files.push_back(std::move(file));
+ 	++state->fileIndex;
+ 	history->session().api().sendFiles(std::move(output), SendMediaType::File, nullptr, state->send);
+-	return true;
++	return state->awaitingFile.isEmpty();
+ }
+ 
+ void AdvanceDispatch(const std::shared_ptr<Dispatch> &state) {
+@@ -178,7 +283,7 @@ void AdvanceDispatch(const std::shared_ptr<Dispatch> &state) {
+ 	while (state->fileIndex < state->files.size()) {
+ 		if (!SendDispatchFile(state)) { FailDispatch(state); return; }
+ 	}
+-	EndDispatch(state);
++	EndDispatch(state, true);
+ }
+ 
+ class BoundedImageBuffer final : public QBuffer {
+@@ -211,11 +316,15 @@ std::optional<QByteArray> Read(Source &source) {
+ 	} else if (source.path.isEmpty()) {
+ 		return std::move(source.bytes);
+ 	}
++	const auto &location = source.forwardLocation;
++	if (location && (!ForwardPathValid(*location) || !location->accessEnable())) return std::nullopt;
++	const auto access = gsl::finally([&] { if (location) location->accessDisable(); });
+ 	if (!QFileInfo(source.path).isFile()) return std::nullopt;
+ 	auto file = QFile(source.path);
+ 	if (!file.open(QIODevice::ReadOnly) || file.size() < 0 || file.size() > kSealedFilePayloadLimit) return std::nullopt;
+ 	auto bytes = file.read(kSealedFilePayloadLimit + 1);
+-	if (file.error() == QFileDevice::NoError && file.atEnd() && bytes.size() <= kSealedFilePayloadLimit) return bytes;
++	if (file.error() == QFileDevice::NoError && file.atEnd() && bytes.size() <= kSealedFilePayloadLimit
++		&& (!location || (bytes.size() == location->size && ForwardPathValid(*location)))) return bytes;
+ 	Cleanse(bytes);
+ 	return std::nullopt;
+ }
+@@ -266,11 +375,12 @@ bool InterceptSealedClipboardUpload(
+ 	return InterceptSealedUploads(session, list, type, action);
+ }
+ 
+-bool InterceptSealedUploads(
++static bool InterceptUploads(
+ 		not_null<Main::Session*> session,
+ 		Ui::PreparedList &list,
+ 		SendMediaType type,
+-		const Api::SendAction &action) {
++		const Api::SendAction &action,
++		const std::shared_ptr<ForwardFile> &forward) {
+ 	const auto history = action.history;
+ 	if (!SealedAutomaticSelected(history)) return false;
+ 	if (&history->session() != session) {
+@@ -340,6 +450,7 @@ bool InterceptSealedUploads(
+ 			? SealedFilePresentation::Image
+ 			: SealedFilePresentation::Document;
+ 		source->path = file.path;
++		if (forward) source->forwardLocation = forward->location;
+ 		source->name = file.displayName.isEmpty() ? QFileInfo(file.path).fileName() : file.displayName;
+ 		if (source->name.isEmpty()) source->name = u"file"_q;
+ 		if (source->path.isEmpty()) source->bytes = file.content;
+@@ -364,18 +475,29 @@ bool InterceptSealedUploads(
+ 		if (const auto pending = weakJob.lock(); locked && pending) pending->canceled.store(true);
+ 	}, job->lifetime);
+ 	Busy = true;
++	if (forward) forward->started = true;
+ 	crl::async([=, keys = std::move(*keys)] {
+ 		auto result = Encrypt(job, keys, context);
+ 		crl::on_main(&Core::App(), [=, result = std::move(result)]() mutable {
+ 			Busy = false;
++			auto handedOff = false;
++			const auto finish = gsl::finally([&] {
++				if (forward && !handedOff) forward->finish(false);
++			});
+ 			job->lifetime.destroy();
+ 			job->sources.clear();
+ 			const auto valid = [&] {
+-				if (!weak || job->canceled.load() || SealedAutomaticEpoch() != epoch) return false;
++				if (!weak || job->canceled.load() || SealedAutomaticEpoch() != epoch
++					|| !ForwardValid(forward, weak.get())) return false;
+ 				const auto current = SealedAutomaticKeys(weak.get(), SealedKeyPurpose::Send);
+ 				return current && current->identity.publicKey == own && current->peerKey == remote;
+ 			};
+-			if (!valid()) return;
++			if (!valid()) {
++				if (forward && weak && !job->canceled.load() && SealedAutomaticEpoch() == epoch) {
++					Toast(weak.get(), Lower(u"Encryption is unavailable. Nothing was sent."_q));
++				}
++				return;
++			}
+ 			if (!result) {
+ 				Toast(weak.get(), Lower(u"The file could not be read, sanitized or encrypted within the size limit."_q));
+ 				return;
+@@ -392,6 +514,7 @@ bool InterceptSealedUploads(
+ 			}
+ 			if (!valid()) return;
+ 			auto state = std::make_shared<Dispatch>(send);
++			state->forward = forward;
+ 			state->history = weak;
+ 			state->epoch = epoch;
+ 			state->own = own;
+@@ -406,10 +529,56 @@ bool InterceptSealedUploads(
+ 			});
+ 			state->timeout.callOnce(kSealedSendProofLifetime);
+ 			Dispatching = state;
++			handedOff = true;
+ 			AdvanceDispatch(state);
+ 		});
+ 	});
+ 	return true;
+ }
+ 
++void SealedUploadQueued(not_null<History*> history, const Ui::PreparedList &list) {
++	const auto state = Dispatching;
++	if (state && state->history.get() == history.get() && !state->awaitingFile.isEmpty()
++		&& list.files.size() == 1 && state->awaitingFile == list.files.front().content) {
++		state->awaitingFile.clear();
++	}
++}
++
++bool InterceptSealedUploads(
++		not_null<Main::Session*> session,
++		Ui::PreparedList &list,
++		SendMediaType type,
++		const Api::SendAction &action) {
++	return InterceptUploads(session, list, type, action, nullptr);
++}
++
++bool CanSealedForwardFile(not_null<HistoryItem*> item) {
++	auto file = Ui::PreparedFile(QString());
++	auto location = std::optional<Core::FileLocation>();
++	return PrepareForwardFile(item, file, location);
++}
++
++bool SendSealedForwardFile(
++		not_null<HistoryItem*> item,
++		const Api::SendAction &action,
++		TextWithTags caption,
++		Fn<void(bool)> submitted) {
++	auto forward = std::make_shared<ForwardFile>();
++	auto file = Ui::PreparedFile(QString());
++	if (!SealedAutomaticSelected(action.history) || !submitted
++		|| !PrepareForwardFile(item, file, forward->location)) return false;
++	forward->source = base::make_weak(item->history());
++	forward->itemId = item->fullId();
++	forward->photo = file.type == Ui::PreparedFile::Type::Photo;
++	forward->mediaId = ForwardMediaId(item, forward->photo);
++	if (!forward->mediaId || !ForwardValid(forward, action.history)) return false;
++	forward->submitted = std::move(submitted);
++	file.caption = std::move(caption);
++	auto list = Ui::PreparedList();
++	list.files.push_back(std::move(file));
++	InterceptUploads(&action.history->session(), list,
++		forward->photo ? SendMediaType::Photo : SendMediaType::File, action, forward);
++	return forward->started;
++}
++
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_upload.h b/Telegram/SourceFiles/tele/tele_sealed_upload.h
+index 4dba046cb55af7b0060609038c827ce0e4507dff..ac16ef438e65bcd47a7c2eea09ebdd6e4494d82f 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_upload.h
++++ b/Telegram/SourceFiles/tele/tele_sealed_upload.h
+@@ -1,6 +1,9 @@
+ #pragma once
+ 
+ enum class SendMediaType;
++class History;
++class HistoryItem;
++struct TextWithTags;
+ 
+ namespace Api {
+ struct SendAction;
+@@ -16,6 +19,13 @@ struct PreparedList;
+ 
+ namespace Tele {
+ 
++[[nodiscard]] bool CanSealedForwardFile(not_null<HistoryItem*> item);
++[[nodiscard]] bool SendSealedForwardFile(
++	not_null<HistoryItem*> item,
++	const Api::SendAction &action,
++	TextWithTags caption,
++	Fn<void(bool)> submitted);
++void SealedUploadQueued(not_null<History*> history, const Ui::PreparedList &list);
+ [[nodiscard]] bool InterceptSealedUploads(
+ 	not_null<Main::Session*> session,
+ 	Ui::PreparedList &list,
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_view.cpp b/Telegram/SourceFiles/tele/tele_sealed_view.cpp
+index 0775f180d7b425d70fd4d46f4cf1ac388713a7f5..354257b922c7fe4ea1c058cf2b81748aaf5ec396 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_view.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_view.cpp
+@@ -5,13 +5,18 @@
+ #include "tele/tele_sealed_media_cache.h"
+ #include "tele/tele_sealed_parts.h"
+ #include "tele/tele_sealed_jobs.h"
++#include "tele/tele_sealed_reply.h"
++#include "tele/tele_sealed_text.h"
+ 
+ #include "base/weak_ptr.h"
+ #include "core/application.h"
+ #include "crl/crl_on_main.h"
+ #include "data/data_session.h"
++#include "data/data_document.h"
++#include "data/data_media_types.h"
+ #include "data/data_user.h"
+ #include "history/history.h"
++#include "lang/lang_keys.h"
+ #include "history/history_item.h"
+ #include "history/history_item_components.h"
+ #include "history/view/history_view_element.h"
+@@ -25,6 +30,11 @@
+ #include "ui/chat/chat_style.h"
+ #include "ui/painter.h"
+ #include "ui/text/text_entity.h"
++#include "ui/text/text_utilities.h"
++#include <rpl/event_stream.h>
++#include <rpl/filter.h>
++#include <rpl/map.h>
++#include <rpl/merge.h>
+ #include "window/window_session_controller.h"
+ #include "styles/style_chat.h"
+ #include "styles/style_chat_style.h"
+@@ -40,6 +50,7 @@ namespace {
+ 
+ constexpr auto kViewLimit = 256;
+ constexpr auto kTokenLimit = 4096;
++constexpr auto kReplyTargetLimit = 32;
+ 
+ struct ViewRecord : details::SealedViewRevision<FullMsgId> {
+ 	base::weak_ptr<HistoryView::Element> view;
+@@ -73,6 +84,13 @@ struct PlainResult {
+ 	}
+ };
+ 
++struct ReplyUpdate {
++	Main::Session *session = nullptr;
++	FullMsgId id;
++};
++
++rpl::event_stream<ReplyUpdate> ReplyUpdates;
++
+ class SessionViews;
+ std::map<Main::Session*, SessionViews*> Sessions;
+ bool Clearing = false;
+@@ -94,9 +112,10 @@ quint64 NextInstance = 0;
+ 		|| view->context() == Context::SavedSublist;
+ }
+ 
+-[[nodiscard]] std::optional<Candidate> Current(HistoryItem *item, const QByteArray &knownDigest = {}) {
++[[nodiscard]] std::optional<Candidate> Current(HistoryItem *item, const QByteArray &knownDigest = {}, bool allowRich = false) {
+ 	if (Clearing || Core::Quitting() || !item
+-		|| !SealedAutomaticSelected(item->history()) || !EnvelopeItem(item)) {
++		|| !SealedAutomaticSelected(item->history())
++		|| !(EnvelopeItem(item) || (allowRich && SealedPartItemEligible(item)))) {
+ 		return std::nullopt;
+ 	}
+ 	const auto session = &item->history()->session();
+@@ -129,7 +148,7 @@ quint64 NextInstance = 0;
+ 
+ [[nodiscard]] bool Matches(const CacheRecord &entry, HistoryItem *item) {
+ 	if (!item || item->fullId() != entry.id || item->originalText().text != entry.token) return false;
+-	const auto current = Current(item, entry.proof.cipherDigest);
++	const auto current = Current(item, entry.proof.cipherDigest, true);
+ 	return current && entry.proof.matches(current->proof);
+ }
+ 
+@@ -163,7 +182,18 @@ public:
+ 			forget({ change.newId.peer, change.oldId });
+ 			forget(change.newId);
+ 		}, lifetime);
+-		SealedAutomaticChanges() | rpl::on_next([=] { schedule(); }, lifetime);
++		session->data().itemDataChanges() | rpl::on_next([=](not_null<HistoryItem*> item) {
++			if (const auto i = replyTargets.find(item->fullId()); i != replyTargets.end()) {
++				if (i->second.token != item->originalText().text) {
++					i->second.token.clear();
++				}
++				notifyReply(item->fullId());
++				schedule();
++			}
++		}, lifetime);
++		SealedAutomaticChanges() | rpl::on_next([=] {
++			schedule();
++		}, lifetime);
+ 		SealedDecryptJobsChanges() | rpl::on_next([=] {
+ 			if (waitingForPermit) schedule();
+ 		}, lifetime);
+@@ -190,7 +220,36 @@ public:
+ 		Sessions.erase(session);
+ 	}
+ 
++	void notifyReply(FullMsgId id) {
++		if (!replyTargets.contains(id) || !replyNotifications.insert(id).second) return;
++		const auto weak = base::make_weak(session.get());
++		const auto token = instance;
++		crl::on_main(session, [=] {
++			const auto i = weak ? Sessions.find(weak.get()) : Sessions.end();
++			if (i != Sessions.end() && i->second->instance == token
++				&& i->second->replyNotifications.erase(id)) ReplyUpdates.fire({ weak.get(), id });
++		});
++	}
++
++	bool requestReply(not_null<HistoryItem*> item) {
++		const auto id = item->fullId();
++		if (!replyTargets.contains(id) && replyTargets.size() >= kReplyTargetLimit) {
++			const auto old = std::min_element(replyTargets.begin(), replyTargets.end(), [](const auto &a, const auto &b) {
++				return a.second.touched < b.second.touched;
++			});
++			replyTargets.erase(old);
++		}
++		auto [i, inserted] = replyTargets.try_emplace(id);
++		auto &target = i->second;
++		target.touched = ++clock;
++		if (!inserted && target.token == item->originalText().text) return false;
++		target.token = item->originalText().text;
++		schedule();
++		return true;
++	}
++
+ 	void reset(FullMsgId id) {
++		notifyReply(id);
+ 		auto pending = std::vector<base::weak_ptr<HistoryView::Element>>();
+ 		for (auto &[pointer, record] : views) {
+ 			if (record.id == id && record.view) {
+@@ -213,6 +272,9 @@ public:
+ 		++serial;
+ 		cache.clear();
+ 		entries.clear();
++		replyTargets.clear();
++		replyNotifications.clear();
++		ReplyUpdates.fire({ session.get(), {} });
+ 		attempted.clear();
+ 		inflight.clear();
+ 		auto pending = std::vector<base::weak_ptr<HistoryView::Element>>();
+@@ -241,6 +303,7 @@ public:
+ 			}
+ 		}
+ 		reset(id);
++		replyTargets.erase(id);
+ 		std::erase_if(attempted, [&](const auto &entry) { return entry.second == id; });
+ 		std::erase_if(views, [&](const auto &entry) { return entry.second.id == id; });
+ 	}
+@@ -275,6 +338,10 @@ public:
+ 		});
+ 	}
+ 
++	bool wanted(FullMsgId id) {
++		return replyTargets.contains(id) || visible(id);
++	}
++
+ 	void schedule() {
+ 		if (queued || Clearing) return;
+ 		queued = true;
+@@ -297,7 +364,7 @@ public:
+ 		auto checked = std::set<FullMsgId>();
+ 		for (const auto &[key, entry] : entries) {
+ 			const auto item = session->data().message(entry.id);
+-			if (!Matches(entry, item) || !visible(entry.id)) {
++			if (!Matches(entry, item) || !wanted(entry.id)) {
+ 				obsolete.emplace_back(key, entry.id);
+ 			} else {
+ 				checked.insert(entry.id);
+@@ -310,39 +377,46 @@ public:
+ 			reset(id);
+ 		}
+ 		for (auto i = attempted.begin(); i != attempted.end();) {
+-			i = !visible(i->second) ? attempted.erase(i) : std::next(i);
++			i = !wanted(i->second) ? attempted.erase(i) : std::next(i);
+ 		}
+ 
++		auto targets = std::vector<FullMsgId>();
+ 		for (const auto &[pointer, record] : views) {
+ 			const auto view = record.view.get();
+-			if (!view || !ViewContext(view)
+-				|| !session->data().queryItemVisibility(view->data(), view)) continue;
+-			if (!checked.insert(record.id).second) continue;
+-			auto candidate = Current(view->data());
++			if (view && ViewContext(view) && session->data().queryItemVisibility(view->data(), view)) {
++				targets.push_back(record.id);
++			}
++		}
++		for (const auto &[id, target] : replyTargets) targets.push_back(id);
++		for (const auto id : targets) {
++			if (!checked.insert(id).second) continue;
++			const auto item = session->data().message(id);
++			auto candidate = Current(item, {}, replyTargets.contains(id));
+ 			if (!candidate) continue;
+-			const auto key = CacheKey(record.id, candidate->proof);
++			const auto key = CacheKey(id, candidate->proof);
+ 			if (cache.find(key) || inflight.contains(key) || attempted.contains(key)) continue;
+ 			if (!SealedDecryptJobAvailable()) { waitingForPermit = true; return; }
+-			const auto envelope = ParseSealedEnvelope(view->data()->originalText().text);
+-			auto permit = envelope ? TrySealedDecryptJob() : nullptr;
+-			if (envelope && !permit) { waitingForPermit = true; return; }
+-			std::erase_if(attempted, [&](const auto &entry) { return entry.second == record.id; });
+-			attempted.emplace(key, record.id);
++			const auto wire = item->originalText().text;
++			const auto envelope = ParseSealedEnvelope(wire);
++			const auto header = envelope ? std::nullopt : ParseSealedRichPartHeader(wire);
++			const auto valid = envelope || (header && header->count == 1);
++			auto permit = valid ? TrySealedDecryptJob() : nullptr;
++			if (valid && !permit) { waitingForPermit = true; return; }
++			std::erase_if(attempted, [&](const auto &entry) { return entry.second == id; });
++			attempted.emplace(key, id);
+ 			while (attempted.size() > size_t(kViewLimit)) attempted.erase(attempted.begin());
+-			if (!envelope) continue;
+-			const auto id = record.id;
++			if (!valid) continue;
+ 			const auto proof = candidate->proof;
+ 			const auto generation = serial;
+ 			const auto token = instance;
+ 			const auto weak = base::make_weak(session.get());
+ 			inflight.insert(key);
+-			crl::async([weak, token, generation, id, key, proof, envelope = *envelope, keys = std::move(candidate->keys), permit = std::move(permit)] {
++			crl::async([weak, token, generation, id, key, proof, wire, keys = std::move(candidate->keys), permit = std::move(permit)] {
+ 				(void)permit;
+ 				auto result = std::make_shared<PlainResult>();
+-				if (auto bytes = SealedDecrypt(keys.identity.privateKey, proof.expectedPublic, envelope, proof.context)) {
++				if (auto bytes = DecryptSealedSingleTextPayload(keys.identity.privateKey, proof.expectedPublic, wire, proof.context)) {
+ 					result->bytes = std::move(*bytes);
+-					const auto text = QString::fromUtf8(result->bytes);
+-					result->valid = text.toUtf8() == result->bytes;
++					result->valid = true;
+ 				}
+ 				crl::on_main([=] {
+ 					const auto i = weak ? Sessions.find(weak.get()) : Sessions.end();
+@@ -350,9 +424,9 @@ public:
+ 						const auto state = i->second;
+ 						state->inflight.erase(key);
+ 						const auto item = weak->data().message(id);
+-						const auto current = item ? Current(item) : std::nullopt;
++						const auto current = Current(item, {}, state->replyTargets.contains(id));
+ 						if (result->valid && generation == state->serial && current
+-							&& proof.matches(current->proof) && state->visible(id)) {
++							&& proof.matches(current->proof) && state->wanted(id)) {
+ 							const auto evicted = state->cache.put(key, result->bytes);
+ 							for (const auto &old : evicted) {
+ 								const auto entry = state->entries.find(old);
+@@ -382,6 +456,12 @@ public:
+ 	std::map<QByteArray, CacheRecord> entries;
+ 	std::map<QByteArray, FullMsgId> attempted;
+ 	std::set<QByteArray> inflight;
++	struct ReplyTarget {
++		QString token;
++		quint64 touched = 0;
++	};
++	std::map<FullMsgId, ReplyTarget> replyTargets;
++	std::set<FullMsgId> replyNotifications;
+ 	rpl::lifetime lifetime;
+ };
+ 
+@@ -409,6 +489,81 @@ public:
+ 	return Matches(entry->second, view->data()) ? i->second->cache.find(key) : nullptr;
+ }
+ 
++bool ProtectedReplyFile(const HistoryItem *item) {
++	const auto file = item->media() ? item->media()->document() : nullptr;
++	return file && file->filename() == u"message.teleenc"_q && file->mimeString() == u"application/octet-stream"_q;
++}
++
++TextWithEntities ReplyExcerpt(const TextWithEntities &text) {
++	constexpr auto limit = 256;
++	if (text.text.size() <= limit) return text;
++	const auto length = text.text[limit].isLowSurrogate() ? limit - 1 : limit;
++	return Ui::Text::Mid(text, 0, length);
++}
++
++}
++
++bool IsSealedReplyTarget(const HistoryItem *item) {
++	if (!item) return false;
++	const auto &wire = item->originalText().text;
++	return wire.startsWith(u"tele-sealed:v1:"_q) || wire.startsWith(u"tele-sealed:v2:"_q) || ProtectedReplyFile(item);
++}
++
++std::optional<TextWithEntities> SealedReplyPreview(not_null<History*> context, HistoryItem *target) {
++	if (!IsSealedReplyTarget(target)) return std::nullopt;
++	const auto &wire = target->originalText().text;
++	const auto protectedFile = ProtectedReplyFile(target);
++	const auto rich = wire.startsWith(u"tele-sealed:v2:"_q);
++	if (target->history() == context && !SealedAutomaticSelected(context)) return std::nullopt;
++	auto placeholder = TextWithEntities{ protectedFile ? Lower(u"Encrypted file"_q) : Lower(u"Encrypted message"_q), {} };
++	if (Clearing || Core::Quitting() || target->history() != context || wire.size() > kTokenLimit
++		|| Core::App().passcodeLocked() || !Core::App().domain().started()
++		|| Core::App().domain().active().maybeSession() != &context->session()) return placeholder;
++	if (target->Get<HistoryMessageForwarded>() || target->Get<HistoryMessageEdited>()
++		|| !target->computeUnavailableReason().isEmpty()) return placeholder;
++	auto &state = State(&context->session());
++	const auto requested = state.requestReply(target);
++	if (protectedFile) {
++		if (SealedMediaViewAuthenticated(target->mainView())) {
++			return TextWithEntities{ LowerOnly(tr::lng_in_dlg_photo(tr::now)), {} };
++		}
++		return placeholder;
++	}
++	auto text = TextWithEntities();
++	if (rich && SealedPartsReplyText(target, text, requested)) return ReplyExcerpt(text);
++	const auto entry = std::find_if(state.entries.begin(), state.entries.end(), [&](const auto &value) {
++		return value.second.id == target->fullId() && value.second.token == wire;
++	});
++	if (entry == state.entries.end() || !Matches(entry->second, target)) return placeholder;
++	const auto bytes = state.cache.find(entry->first);
++	if (!bytes) return placeholder;
++	if (rich) {
++		auto decoded = DecodeSealedRichText(*bytes);
++		if (!decoded || !SealedRichToNative(*decoded, text)) return placeholder;
++	} else {
++		text.text = QString::fromUtf8(*bytes);
++	}
++	return ReplyExcerpt(text);
++}
++
++rpl::producer<FullMsgId> SealedReplyPreviewChanges(not_null<Main::Session*> session) {
++	return rpl::merge(
++		ReplyUpdates.events() | rpl::filter([=](const ReplyUpdate &update) {
++			return update.session == session;
++		}) | rpl::map([](const ReplyUpdate &update) { return update.id; }),
++		SealedAutomaticChanges() | rpl::map([] { return FullMsgId(); }));
++}
++
++bool SealedReplyPreviewRequested(HistoryItem *item) {
++	if (!item || Clearing) return false;
++	const auto i = Sessions.find(&item->history()->session());
++	return i != Sessions.end() && i->second->replyTargets.contains(item->fullId());
++}
++
++void NotifySealedReplyPreviewChange(HistoryItem *item) {
++	if (!item || Clearing) return;
++	const auto i = Sessions.find(&item->history()->session());
++	if (i != Sessions.end()) i->second->notifyReply(item->fullId());
+ }
+ 
+ void ClearSealedViews() {
+@@ -480,9 +635,9 @@ bool UpdateSealedViewText(
+ 	record.populated = true;
+ 	record.displayEpoch = epoch;
+ 	if (changed) {
+-		apply(plain
+-			? TextWithEntities{ QString::fromUtf8(*plain), {} }
+-			: TextWithEntities{ Lower(u"Encrypted message"_q), {} });
++		auto text = TextWithEntities{ plain ? QString::fromUtf8(*plain) : Lower(u"Encrypted message"_q), {} };
++		if (plain) PrepareSealedDisplayMentions(&view->history()->session(), text);
++		apply(text);
+ 	}
+ 	return true;
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index ad2e8096c4b42bf39bfdb6c2f288387d2910501a..1fe1adaed82266f2585f24f2c86147a5eda5b39e 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -430,6 +430,7 @@ struct Spec {
+ 		Internal(kOptionChangelogAccounts),
+ 		Internal(kOptionKnownSettings),
+ 		Internal(kOptionSealedAutoChats),
++		Choice(kOptionSealedForwardMode, { u"copy"_q, u"source"_q, u"ask"_q, u"telegram"_q }),
+ 		Internal(kOptionUncountedAccounts),
+ 		Internal(kOptionFieldHeight),
+ 		Internal(kOptionMessageMenuLegacy),
+diff --git a/Telegram/SourceFiles/tele/tele_sticker_captions.cpp b/Telegram/SourceFiles/tele/tele_sticker_captions.cpp
+index 83a8394dbf95c1ede9e51f68fe0f92d65798e328..e4c0c4a26c31f97037a37e66605befc0e5bd414c 100644
+--- a/Telegram/SourceFiles/tele/tele_sticker_captions.cpp
++++ b/Telegram/SourceFiles/tele/tele_sticker_captions.cpp
+@@ -1,5 +1,7 @@
+ #include "tele/tele_sticker_captions.h"
+ 
++#include "tele/tele_sealed_send.h"
++
+ #include "api/api_common.h"
+ #include "boxes/premium_preview_box.h"
+ #include "boxes/send_gif_with_caption_box.h"
+@@ -383,7 +385,8 @@ StickerCaptionTake TakeStickerCaption(
+ 		bool editing,
+ 		const std::shared_ptr<ChatHelpers::Show> &show) {
+ 	const auto sticker = document->sticker();
+-	if (!StickerCaptionsSend()
++	if (SealedDraftsMemoryOnly(message.action.history)
++		|| !StickerCaptionsSend()
+ 		|| !sticker
+ 		|| (sticker->setType == Data::StickersType::Emoji)
+ 		|| !field
+diff --git a/Telegram/SourceFiles/tests/test_text_contracts.cc b/Telegram/SourceFiles/tests/test_text_contracts.cc
+index c5334420b434cf396ab685ac35865fba95550739..cfbe6de62f40bf407ed775b2ecae2cccb21d9c3b 100644
+--- a/Telegram/SourceFiles/tests/test_text_contracts.cc
++++ b/Telegram/SourceFiles/tests/test_text_contracts.cc
+@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "base/integration.h"
+ #include "tests/test_named_checks.hpp"
++#include "tele/tele_sealed_mentions_test.h"
++#include "tele/tele_sealed_forward_text_test.h"
+ #include "ui/effects/animations.h"
+ #include "ui/style/style_core.h"
+ #include "ui/style/style_core_font.h"
+@@ -1511,6 +1513,8 @@ void QueryPasteOnCommand(not_null<Ui::InputField*> field) {
+ 
+ [[nodiscard]] std::vector<Check> Checks() {
+ 	return {
++		{ "sealed.forward-text", Tele::TestSealedForwardText },
++		{ "sealed.mentions", Tele::TestSealedMentions },
+ 		{ "entities.known-bare-domain", CheckKnownBareDomain },
+ 		{ "entities.cyrillic-domain", CheckCyrillicDomain },
+ 		{ "entities.unknown-bare-suffix", CheckUnknownBareSuffix },
+diff --git a/Telegram/cmake/test_text_contracts.cmake b/Telegram/cmake/test_text_contracts.cmake
+index b6b60f05a5d7b10813b529753fe72b1918f61d5e..6907c4f405c296ba0c00fb4bb1feeb06841ccf3e 100644
+--- a/Telegram/cmake/test_text_contracts.cmake
++++ b/Telegram/cmake/test_text_contracts.cmake
+@@ -14,6 +14,10 @@ if (WIN32 AND NOT DESKTOP_APP_USE_PACKAGED
+ 
+     nice_target_sources(test_text_contracts ${src_loc}
+     PRIVATE
++        tele/tele_sealed_forward_text.cpp
++        tele/tele_sealed_forward_text_test.cpp
++        tele/tele_sealed_mentions.cpp
++        tele/tele_sealed_mentions_test.cpp
+         tests/test_named_checks.hpp
+         tests/test_text_contracts.cc
+     )

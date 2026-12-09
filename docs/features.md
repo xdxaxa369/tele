@@ -545,4 +545,5 @@ everything else.
 | [405](../patches/tdesktop/0405-fix-keep-decrypted-chat-bubbles-stable-on-send-and-r.patch) | keep earlier decrypted messages in place when sending or receiving a new message | with 397 |
 | [406](../patches/tdesktop/0406-feat-install-signed-windows-updates-in-qt.patch) | check for signed Windows updates in QT and restart to install them | QT → updates → update automatically, off |
 | [408](../patches/tdesktop/0408-fix-wait-for-delivery-between-encrypted-message-part.patch) | wait for confirmation before sending the next part of an encrypted message and pause for any wait Telegram reports | with 397 |
+| [409](../patches/tdesktop/0409-fix-support-mentions-replies-and-forwarding-in-encry.patch) | open mentions, read decrypted reply previews, send stickers and choose how to forward into an encrypted chat | with 397 |
 | [1006](../patches/Telegram/lib_ui/0006-feat-let-scripts-swap-label-texts-and-find-full-widt.patch) | text a script changed in tele's windows comes back exactly as it was, formatting and custom emoji included, when the script stops, and rows a script adds to info tables stay above their last full-width line | with 300 |

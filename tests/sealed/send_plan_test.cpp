@@ -1,4 +1,8 @@
 #include "tele/tele_sealed_send_plan.h"
+#include "tele/tele_sealed_sticker_wire.h"
+
+#include <array>
+#include <vector>
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QCryptographicHash>
@@ -135,6 +139,50 @@ int main(int argc, char **argv) {
 	file.reply = reply;
 	Check(!SealedSendFileContentMatches(file, digest), "file reply cannot bypass file restrictions");
 	Check(!SealedSendUploadedFileMatches(file, 700), "uploaded file reply cannot bypass restrictions");
+	constexpr auto silent = std::uint32_t(1U << 5);
+	const auto sticker = std::array<std::int32_t, 18>{
+		0x0330e77f, 0,
+		std::int32_t(0xdde8a54cU), 101, 0, 202, 0,
+		std::int32_t(0xa8763ab5U), 0, 0x1abfb575, 303, 0, 404, 0, 0x00221102,
+		0, 505, 0,
+	};
+	auto request = sticker;
+	Check(SealedStickerWireMatches(request, sticker, silent), "approved sticker wire frame accepted");
+	request[1] = silent;
+	Check(SealedStickerWireMatches(request, sticker, silent), "silent sticker accepted");
+	for (auto bit = 0; bit != 32; ++bit) {
+		request[1] = std::int32_t((1U << bit) | silent);
+		Check(SealedStickerWireMatches(request, sticker, silent) == (bit == 5),
+			"reply, markup, entity, scheduling and other extra flags rejected");
+	}
+	request = sticker;
+	for (auto i = size_t(0); i != sticker.size(); ++i) {
+		++request[i];
+		Check(!SealedStickerWireMatches(request, sticker, silent),
+			"changed peer, document reference, caption or random ID rejected");
+		--request[i];
+	}
+	for (auto length = size_t(0); length != sticker.size(); ++length) {
+		Check(!SealedStickerWireMatches(std::span(sticker).first(length), sticker, silent),
+			"incomplete sticker frame rejected");
+	}
+	auto stickerReply = std::vector<std::int32_t>(sticker.begin(), sticker.end());
+	stickerReply[1] = 1;
+	stickerReply.insert(stickerReply.begin() + 7, { 0x75c1ad70, 0, 707 });
+	auto replyRequest = stickerReply;
+	Check(SealedStickerWireMatches(replyRequest, stickerReply, silent), "approved same-chat reply accepted");
+	replyRequest[1] |= silent;
+	Check(SealedStickerWireMatches(replyRequest, stickerReply, silent), "silent reply accepted");
+	replyRequest[9] = 708;
+	Check(!SealedStickerWireMatches(replyRequest, stickerReply, silent), "wrong reply target rejected");
+	replyRequest[9] = 707;
+	replyRequest[8] = 4;
+	Check(!SealedStickerWireMatches(replyRequest, stickerReply, silent), "outgoing quote rejected");
+	Check(!SealedStickerWireMatches(sticker, stickerReply, silent), "missing reply target rejected");
+	Check(!SealedStickerWireMatches(stickerReply, sticker, silent), "unexpected reply target rejected");
+	auto longer = std::vector<std::int32_t>(sticker.begin(), sticker.end());
+	longer.push_back(0);
+	Check(!SealedStickerWireMatches(longer, sticker, silent), "extra data after sticker rejected");
 	std::cout << Checks << " checks, " << Failed << " failed\n";
 	return Failed ? 1 : 0;
 }

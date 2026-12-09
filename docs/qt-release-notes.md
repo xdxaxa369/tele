@@ -1,9 +1,10 @@
-QT (Quantum-Tele) for Windows x64, based on Tele 32.
+QT (Quantum-Tele) for Windows x64.
 
-- Download signed Windows updates from **Settings → QT → Updates**. Choose **Restart to update** when ready.
-- New encrypted text appears in an expandable quote. With automatic encryption on, sending a message keeps earlier decrypted bubbles on screen.
-- Long encrypted messages send one part at a time. QT waits for confirmation before continuing and honors Telegram’s reported wait. Manage keys from **⋯ → Encryption**.
-- With **Calculate on this device first** enabled in the Calcmula settings, arithmetic and unit conversions run locally. Stars use a fixed rate of 1,000 Stars to 15 USD in either direction.
-- **Keep deleted messages** keeps local copies for each account, including when two account windows are open. A chat's auto-delete timer no longer expires a kept copy.
+- Open @usernames and mentions selected from Telegram’s suggestions in automatically encrypted messages.
+- Read the original message in the reply bar and in quoted replies after QT decrypts it on your device.
+- Send stickers from the picker. QT asks before sharing ordinary stickers with Telegram.
+- Forward text or a downloaded photo or file as an encrypted copy. Include source details if you want, or choose a normal Telegram forward. Set your default in **Settings → QT → Debug → Forwarding into encrypted chats**.
+
+**Already using v7.5.1.4 or later?** Open **Settings → QT → Updates → Check for updates**, then choose **Restart to update** when the release is available on the stable channel.
 
 **Install on Windows.** Download the ZIP under **Assets**, choose **Extract All**, then open **QT.exe**. Windows may show an unknown publisher because this build has no Authenticode signature. [Moving from the previous preview](https://github.com/xdxaxa369/tele/blob/qt/docs/encrypted-messages.md#moving-from-the-previous-preview)

@@ -2,7 +2,13 @@
 
 every tele patch, grouped by the release that brought it, newest first. [features](features.md) has the same rows grouped by settings page. release notes and the in-app what's new are made from these rows, so their format is strict: see [the patch row](development.md#the-patch-row).
 
-all 426 patches, newest release first.
+all 427 patches, newest release first.
+
+### QT (Quantum-Tele) v7.5.1.5
+
+| # | what it does | where to toggle |
+|---|---|---|
+| [409](../patches/tdesktop/0409-fix-support-mentions-replies-and-forwarding-in-encry.patch) | open mentions, read decrypted reply previews, send stickers and choose how to forward into an encrypted chat | with 397 |
 
 ### QT (Quantum-Tele) v7.5.1.4
 
