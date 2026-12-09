@@ -2,7 +2,9 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
+import time
 from collections import Counter
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
@@ -15,8 +17,20 @@ TABLE_PATCH_BLOB = "dc8d5b2be3138ffcf5f782e162792408c1e273c7"
 TABLE_LAYOUT = "Telegram/SourceFiles/iv/markdown/iv_markdown_article_layout_blocks.cpp"
 
 
+def github_api(*args):
+    command = ["gh", "api", *args]
+    result = subprocess.run(command, capture_output=True)
+    if result.returncode and b"error connecting to " in result.stderr.lower():
+        time.sleep(2)
+        return subprocess.check_output(command)
+    if result.returncode:
+        print(result.stderr.decode(errors="replace").strip(), file=sys.stderr)
+        result.check_returncode()
+    return result.stdout
+
+
 def api(path):
-    return json.loads(subprocess.check_output(["gh", "api", f"repos/{REPO}/{path}"]))
+    return json.loads(github_api(f"repos/{REPO}/{path}"))
 
 
 def patch_tree(ref):
@@ -35,10 +49,10 @@ def patch_name(name):
 
 
 def raw_file(repository, endpoint):
-    return subprocess.check_output([
-        "gh", "api", "-H", "Accept: application/vnd.github.raw+json",
+    return github_api(
+        "-H", "Accept: application/vnd.github.raw+json",
         f"repos/{repository}/{endpoint}",
-    ])
+    )
 
 
 def upstream_contains_table_fix():
@@ -83,25 +97,39 @@ def check_missing_patches(pinned_tree):
     return expected.total() - absorbed, absorbed
 
 
-def report(pin, pinned_tree, latest, stable_tree, main_tree):
+def read_pin(text):
+    fields = text.split()
+    if len(fields) not in (2, 3) or not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in fields[1:]):
+        raise ValueError("TELE_UPSTREAM needs the Tele release tag, full patches tree ID and optional reviewed main commit")
+    return fields[0], fields[1], fields[2] if len(fields) == 3 else None
+
+
+def report(pin, pinned_tree, latest, stable_tree, main_tree, reviewed_main=None, head=None):
     messages = []
+    main_changed = reviewed_main and head and reviewed_main != head
     if latest != pin or stable_tree != pinned_tree:
         messages.append("Review the stable Tele release against QT's recorded baseline.")
     if main_tree not in (pinned_tree, stable_tree):
         messages.append("Tele's main branch contains a different patch queue. Review it before the next QT release.")
+    elif main_changed:
+        messages.append("Tele's main branch has changed since QT's last review.")
     link = f"https://github.com/{REPO}/releases/tag/{quote(latest, safe='')}"
     summary = [f"QT tracks `{pin}`. The latest stable Tele release is [{latest}]({link})."]
     summary.extend(messages or ["The stable release and main branch match the recorded patch queue."])
+    if main_changed:
+        summary.append(f"[Review main changes from `{reviewed_main[:7]}` to `{head[:7]}`]"
+                       f"(https://github.com/{REPO}/compare/{reviewed_main}...{head})")
     return messages, "\n\n".join(summary)
 
 
 def main():
-    pin, pinned_tree = (ROOT / "TELE_UPSTREAM").read_text(encoding="utf-8").split()
-    if not re.fullmatch(r"[0-9a-f]{40}", pinned_tree):
-        raise ValueError("TELE_UPSTREAM needs the release tag and its full patches tree ID")
+    pin, pinned_tree, reviewed_main = read_pin((ROOT / "TELE_UPSTREAM").read_text(encoding="utf-8"))
     carried, absorbed = check_missing_patches(pinned_tree)
     latest = api("releases/latest")["tag_name"]
-    messages, summary = report(pin, pinned_tree, latest, patch_tree(latest), patch_tree("main"))
+    head = api("git/ref/heads/main")["object"]["sha"]
+    if not re.fullmatch(r"[0-9a-f]{40}", head):
+        raise ValueError("Could not identify Tele's main commit")
+    messages, summary = report(pin, pinned_tree, latest, patch_tree(latest), patch_tree(head), reviewed_main, head)
     summary += f"\n\nQT carries {carried} of {carried + absorbed} recorded Tele patch subjects."
     if absorbed:
         summary += " The wrapped-table-text fix is verified in the pinned Telegram Desktop source."

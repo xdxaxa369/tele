@@ -6,7 +6,7 @@ for maintainers. releases are built and published by github actions and need the
 
 Push a tag in the form `qt-v7.5.1.4` to the QT fork. GitHub builds the Windows ZIP, tests startup and signs `qt-update-win64.json` with the `QT_UPDATE_SIGNING_KEY` secret in the `qt-update-signing` environment. The updater checks the signature with the public key in `ci/qt-update-public-key.hex`. It downloads updates from the fork's latest stable release. Promote a tested prerelease to **Latest release** to make it available in the app.
 
-QT records the Telegram Desktop tag in `UPSTREAM`. `TELE_UPSTREAM` records the integrated Tele release and the Git tree ID of its `patches` directory. Sync checks both projects and flags new Tele releases, changes to Tele’s main patch queue, and missing patch subjects. Review the original patch changes when updating the pin. Reapply the complete queue to the target Telegram Desktop release, then build and test before tagging QT.
+QT records the Telegram Desktop tag in `UPSTREAM`. The three fields in `TELE_UPSTREAM` record the integrated Tele release, the Git tree ID of its `patches` directory and the last reviewed commit on Tele’s main branch. Sync checks both projects, verifies patch coverage and links to all main-branch changes since that review. Advance the reviewed commit after checking those changes, including updates to build scripts and tooling. Reapply the complete queue to the target Telegram Desktop release, then build and test before tagging QT.
 
 To retry a release created with the current workflow, select its tag in **Actions → QT (Quantum-Tele) Windows release → Run workflow**. Signing is restricted to release tags.
 

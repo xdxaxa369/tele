@@ -2,6 +2,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -32,6 +34,62 @@ class TeleTrackingTests(unittest.TestCase):
     def test_two_distinct_updates(self):
         warnings, _ = tracker.report("v1", "a", "v2", "b", "c")
         self.assertEqual(len(warnings), 2)
+
+    def test_main_commit_change_outside_the_patch_queue(self):
+        reviewed, head = "2" * 40, "3" * 40
+        warnings, summary = tracker.report("v1", "a", "v1", "a", "a", reviewed, head)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("main", warnings[0])
+        self.assertIn(f"https://github.com/{tracker.REPO}/compare/{reviewed}...{head}", summary)
+        warnings, summary = tracker.report("v1", "a", "v1", "a", "a", head, head)
+        self.assertEqual(warnings, [])
+        self.assertNotIn("/compare/", summary)
+
+    def test_changed_main_queue_has_one_warning_and_full_review_link(self):
+        warnings, summary = tracker.report("v1", "a", "v1", "a", "b", "1" * 40, "2" * 40)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("different patch queue", warnings[0])
+        self.assertIn("/compare/", summary)
+
+    def test_current_and_historical_pins(self):
+        tree, head = "a" * 40, "b" * 40
+        self.assertEqual(tracker.read_pin(f"v1 {tree} {head}\n"), ("v1", tree, head))
+        self.assertEqual(tracker.read_pin(f"v1 {tree}\n"), ("v1", tree, None))
+        for line in ("", "v1", "v1 short", f"v1 {tree} short", f"v1 {tree} {head} extra"):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                tracker.read_pin(line)
+
+    def test_main_tree_is_read_at_the_reported_commit(self):
+        tree, reviewed, head = "a" * 40, "b" * 40, "c" * 40
+        responses = {"releases/latest": {"tag_name": "v1"}, "git/ref/heads/main": {"object": {"sha": head}}}
+        with tempfile.TemporaryDirectory() as directory, patch.object(tracker, "ROOT", Path(directory)), \
+                patch.object(tracker, "check_missing_patches", return_value=(1, 0)), \
+                patch.object(tracker, "api", side_effect=responses.__getitem__), \
+                patch.object(tracker, "patch_tree", return_value=tree) as trees, \
+                patch.dict(tracker.os.environ, {"GITHUB_STEP_SUMMARY": ""}), redirect_stdout(StringIO()) as output:
+            (tracker.ROOT / "TELE_UPSTREAM").write_text(f"v1 {tree} {reviewed}")
+            tracker.main()
+        self.assertEqual([call.args for call in trees.call_args_list], [("v1",), (head,)])
+        self.assertIn(f"/compare/{reviewed}...{head}", output.getvalue())
+
+    def test_github_transport_failure_retries_once(self):
+        failed = subprocess.CompletedProcess([], 1, b"", b"error connecting to api.github.com")
+        with patch.object(tracker.subprocess, "run", return_value=failed), patch.object(tracker.time, "sleep"), \
+                patch.object(tracker.subprocess, "check_output", return_value=b"ok") as retry:
+            self.assertEqual(tracker.github_api("endpoint"), b"ok")
+            retry.assert_called_once_with(["gh", "api", "endpoint"])
+            retry.side_effect = subprocess.CalledProcessError(1, [])
+            with self.assertRaises(subprocess.CalledProcessError):
+                tracker.github_api("endpoint")
+            self.assertEqual(retry.call_count, 2)
+
+    def test_github_http_failure_is_not_retried(self):
+        failed = subprocess.CompletedProcess([], 1, b"", b"HTTP 403")
+        with patch.object(tracker.subprocess, "run", return_value=failed), \
+                patch.object(tracker.subprocess, "check_output") as retry, redirect_stderr(StringIO()):
+            with self.assertRaises(subprocess.CalledProcessError):
+                tracker.github_api("endpoint")
+            retry.assert_not_called()
 
     def test_missing_or_incomplete_tree_fails(self):
         for tree in ({"tree": []}, {"truncated": True, "tree": []}):
