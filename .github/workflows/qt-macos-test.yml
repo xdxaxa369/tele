@@ -7,6 +7,14 @@ on:
         description: QT version to build from the qt branch
         required: true
         default: qt-v7.5.2.1
+      runner:
+        description: Apple Silicon runner image for compilation and tests
+        type: choice
+        required: true
+        default: macos-15
+        options:
+          - macos-15
+          - macos-26
 
 permissions:
   contents: read
@@ -17,12 +25,14 @@ concurrency:
 
 env:
   TAG: ${{ inputs.tag }}
-  TELE_BUILD: 1
+  TELE_BUILD: 0
+  DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+  MACOS_LIBS_CHANNEL: ${{ inputs.runner == 'macos-26' && 'qt-macos-26-latest' || 'qt-macos-15-latest' }}
 
 jobs:
   libraries:
     if: github.repository == 'xdxaxa369/tele' && github.ref == 'refs/heads/qt'
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner == 'macos-26' && 'macos-26' || 'macos-15' }}
     timeout-minutes: 360
     permissions:
       contents: read
@@ -61,9 +71,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          key=qt-macos-$( { xcodebuild -version; uname -m; sysctl -n hw.ncpu; shasum -a 256 tdesktop/Telegram/build/prepare/prepare.py tele/ci/macos-setup.sh; } | shasum -a 256 | cut -c1-20)
+          key=qt-macos-$( { xcodebuild -version; sw_vers -productVersion; uname -m; sysctl -n hw.ncpu; shasum -a 256 tdesktop/Telegram/build/prepare/prepare.py tele/ci/macos-setup.sh; } | shasum -a 256 | cut -c1-20)
           echo "key=$key" >> "$GITHUB_OUTPUT"
-          bash tele/ci/macos-libs.sh pull "$key" latest || true
+          bash tele/ci/macos-libs.sh pull "$key" "$MACOS_LIBS_CHANNEL" || true
           if [[ "$(cat Libraries/cache_keys/tele-prepared 2>/dev/null)" == "$key" ]]; then
             echo 'ready=true' >> "$GITHUB_OUTPUT"
           else
@@ -101,7 +111,7 @@ jobs:
 
   build:
     needs: libraries
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner == 'macos-26' && 'macos-26' || 'macos-15' }}
     timeout-minutes: 360
     strategy:
       fail-fast: false
@@ -160,7 +170,7 @@ jobs:
 
   package:
     needs: build
-    runs-on: macos-26
+    runs-on: macos-15-intel
     timeout-minutes: 40
     steps:
       - *checkout

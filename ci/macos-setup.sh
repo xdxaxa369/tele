@@ -3,7 +3,8 @@ set -euo pipefail
 
 brew install automake libtool meson nasm ninja pkg-config oras zstd > /dev/null
 sudo mdutil -a -i off > /dev/null
-sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+active_developer_dir=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
+sudo xcode-select -s "$active_developer_dir"
 xcodebuild -version
 
 # upstream ci: no -g in the libraries' debug builds, keeps them small
@@ -16,7 +17,7 @@ fi
 free=$(df -g / | awk 'NR == 2 { print $4 }')
 if [ "$free" -lt 60 ]; then
   realpath() { python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
-  keep=$(realpath /Applications/Xcode.app)
+  keep=$(realpath "$active_developer_dir/../..")
   for xcode in /Applications/Xcode_*.app; do
     if [ "$(realpath "$xcode")" != "$keep" ]; then
       sudo rm -rf "$xcode"

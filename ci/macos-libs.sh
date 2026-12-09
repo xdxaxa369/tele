@@ -40,7 +40,7 @@ case "$action" in
     key=$1
     tar -cf - Libraries ThirdParty | zstd -q -T0 -3 | (cd "$work" && split -b 1900m - libs.tar.zst.part-)
     (cd "$work" && oras push "$repo:$key" --artifact-type application/vnd.tele.macos-libs libs.tar.zst.part-*)
-    oras tag "$repo:$key" latest
+    oras tag "$repo:$key" "${MACOS_LIBS_CHANNEL:-latest}"
     rm -rf "$work"
     ;;
   *)
