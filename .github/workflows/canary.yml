@@ -4,13 +4,18 @@ on:
   schedule:
     - cron: '41 6 * * *'
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      stable:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
   issues: write
 
 concurrency:
-  group: canary
+  group: upstream-check-${{ inputs.stable && 'stable' || 'dev' }}
 
 defaults:
   run:
@@ -18,57 +23,124 @@ defaults:
 
 jobs:
   canary:
-    name: Apply the patches to upstream dev
+    name: Check upstream ${{ inputs.stable && 'stable' || 'dev' }}
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      LABEL: ${{ inputs.stable && 'patch-conflict' || 'canary-conflict' }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
 
-      - name: Clone tdesktop dev
-        id: clone
+      - name: Resolve the upstream commit
+        id: target
+        env:
+          STABLE: ${{ inputs.stable }}
         run: |
-          git -c advice.detachedHead=false clone --quiet --depth 50 --recurse-submodules --shallow-submodules \
-            --branch dev https://github.com/telegramdesktop/tdesktop.git ../tdesktop
-          sha=$(git -C ../tdesktop rev-parse HEAD)
+          ref=dev
+          if [[ "$STABLE" == true ]]; then
+            ref=$(gh api repos/telegramdesktop/tdesktop/releases/latest --jq .tag_name)
+            [[ "$ref" =~ ^v[0-9]+(\.[0-9]+)+$ ]]
+            pinned=$(tr -d '[:space:]' < UPSTREAM)
+            if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+              newest=$(printf '%s\n%s\n' "$pinned" "$ref" | sort -V | tail -n1)
+              if [[ "$newest" != "$ref" ]]; then
+                echo "The pinned version $pinned is ahead of the latest stable release $ref."
+                exit 0
+              fi
+            fi
+          fi
+          sha=$(gh api "repos/telegramdesktop/tdesktop/commits/$ref" --jq .sha)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          queue=$(git rev-parse HEAD:patches)
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "upstream dev is at $sha: $(git -C ../tdesktop log -1 --format='%cs %s')"
+          echo "key=upstream-check-$ref-$sha-$queue-${{ hashFiles('UPSTREAM', 'tele.py', 'ci/issue.sh', '.github/workflows/canary.yml') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Look for a completed check
+        id: previous
+        if: steps.target.outputs.sha != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .upstream-check.md
+          key: ${{ steps.target.outputs.key }}
+
+      - name: Decide whether to check
+        id: plan
+        if: steps.target.outputs.sha != ''
+        env:
+          CACHE_HIT: ${{ steps.previous.outputs.cache-hit }}
+        run: |
+          if [[ "$CACHE_HIT" == true && "$GITHUB_EVENT_NAME" != workflow_dispatch && -s .upstream-check.md ]]; then
+            cat .upstream-check.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "check=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout tdesktop ${{ steps.target.outputs.ref }}
+        id: upstream
+        if: steps.plan.outputs.check == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: telegramdesktop/tdesktop
+          ref: ${{ steps.target.outputs.sha }}
+          path: tdesktop
+          submodules: recursive
+          persist-credentials: false
 
       - name: Apply patches
         id: apply
+        if: steps.upstream.outcome == 'success'
         run: |
           git config --global user.name 'github-actions[bot]'
           git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          python3 -u tele.py apply 2>&1 | tee apply.log
+          status=0
+          python3 -u tele.py --tdesktop tdesktop apply > apply.log 2>&1 || status=$?
+          cat apply.log
+          if [[ "$status" == 1 ]] && grep -Eq '^failed patch \([0-9]+/[0-9]+\): patches/' apply.log && grep -Fxq 'conflicted files:' apply.log; then
+            echo "conflict=true" >> "$GITHUB_OUTPUT"
+          fi
+          exit "$status"
 
-      - name: Close the conflict issue
+      - name: Report that the patches apply
+        id: clean
+        if: steps.apply.outcome == 'success'
         env:
-          SHA: ${{ steps.clone.outputs.sha }}
-        run: bash ci/issue.sh close canary-conflict "Patches apply cleanly to upstream dev at ${SHA:0:10}."
+          REF: ${{ steps.target.outputs.ref }}
+          SHA: ${{ steps.target.outputs.sha }}
+        run: |
+          echo "Checked [$REF at ${SHA:0:10}](https://github.com/telegramdesktop/tdesktop/commit/$SHA) against the patch queue pinned to $(cat UPSTREAM)." >> "$GITHUB_STEP_SUMMARY"
+          bash ci/issue.sh close "$LABEL" "All patches apply cleanly to $REF at ${SHA:0:10}."
+          echo "All patches applied to $REF (${SHA:0:10}) in [run $GITHUB_RUN_ID]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID)." > .upstream-check.md
 
       - name: Report conflicts
-        if: failure() && steps.apply.outcome == 'failure'
+        id: report
+        if: failure() && steps.apply.outputs.conflict == 'true'
         env:
-          SHA: ${{ steps.clone.outputs.sha }}
+          REF: ${{ steps.target.outputs.ref }}
+          SHA: ${{ steps.target.outputs.sha }}
         run: |
+          run="$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID"
           {
-            echo "The patches don't apply to upstream dev at [${SHA:0:10}](https://github.com/telegramdesktop/tdesktop/commit/$SHA). The next release will likely need the same fix, so it's cheaper to fix it now."
+            echo "The patches don't apply to [$REF at ${SHA:0:10}](https://github.com/telegramdesktop/tdesktop/commit/$SHA)."
             echo
             echo '```'
             cat apply.log
             echo '```'
             echo
-            echo 'Resolve it locally against dev:'
+            echo "Reproduce in a fresh tdesktop clone at \`$SHA\` with its submodules initialized, then run \`python tele.py --tdesktop <clone> apply\`."
             echo
-            echo '```'
-            echo 'git -C ../tdesktop fetch origin dev'
-            echo 'git -C ../tdesktop checkout --detach origin/dev'
-            echo 'python tele.py apply'
-            echo '# fix what it reports, git add, git am --continue, then: python tele.py continue'
-            echo '```'
-            echo
-            echo "Run: $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID"
+            echo "[Workflow run]($run)"
           } > issue.md
-          bash ci/issue.sh open canary-conflict "Patches don't apply to upstream dev" issue.md
+          bash ci/issue.sh open "$LABEL" "Patches don't apply to upstream $REF" issue.md
+          echo "The patch conflict at $REF (${SHA:0:10}) was [reported in run $GITHUB_RUN_ID]($run). Use a manual run to check it again." > .upstream-check.md
+
+      - name: Remember the completed check
+        if: ${{ !cancelled() && (steps.clean.outcome == 'success' || steps.report.outcome == 'success') && steps.previous.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .upstream-check.md
+          key: ${{ steps.target.outputs.key }}

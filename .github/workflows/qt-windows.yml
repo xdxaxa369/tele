@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'qt-v[0-9]+.[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -23,6 +24,29 @@ jobs:
     runs-on: ubuntu-latest
     permissions: {}
     steps:
+      - name: Verify the release tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          version='^qt-v(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.([1-9][0-9]{0,9})$'
+          if [[ "$GITHUB_REF_TYPE" != tag ]] || ! [[ "$TAG" =~ $version ]]; then
+            echo "::error::Select an existing qt-vMAJOR.MINOR.PATCH.COUNTER release tag to run this workflow."
+            exit 1
+          fi
+          base=$((BASH_REMATCH[1] * 1000000 + BASH_REMATCH[2] * 1000 + BASH_REMATCH[3]))
+          if (( base == 0 || base > 4294967295 || BASH_REMATCH[4] > 4294967295 )); then
+            echo "::error::The tag version exceeds the QT updater's supported range."
+            exit 1
+          fi
+          git init --bare --quiet
+          git fetch --quiet --no-tags --depth=1 --filter=tree:0 "https://github.com/$GITHUB_REPOSITORY.git" \
+            "refs/tags/$TAG:refs/tags/$TAG"
+          commit=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          if [[ "$commit" != "$GITHUB_SHA" && "$(git rev-parse "refs/tags/$TAG")" != "$GITHUB_SHA" ]]; then
+            echo "::error::The release tag moved after this workflow was triggered."
+            exit 1
+          fi
+
       - name: Check that both build secrets are set
         shell: bash
         env:
@@ -350,6 +374,9 @@ jobs:
         env:
           QT_UPDATE_SIGNING_KEY: ${{ secrets.QT_UPDATE_SIGNING_KEY }}
         run: |
+          set -euo pipefail
+          remote=$(git ls-remote --exit-code "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$TAG" "refs/tags/$TAG^{}" | tail -1 | cut -f1)
+          [[ "$remote" == "$(git -C tele rev-parse HEAD)" ]]
           /usr/bin/python3 -I tele/ci/qt_update_sign.py sign --ci-key --tag "$TAG" \
             --archive "dist/${TAG}-win64.zip" --output dist/qt-update-win64.json
 
