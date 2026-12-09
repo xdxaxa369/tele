@@ -1,3 +1,4 @@
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -44,12 +45,63 @@ class TeleTrackingTests(unittest.TestCase):
             root = Path(temporary)
             folder = root / "patches" / "ui"
             folder.mkdir(parents=True)
-            with patch.object(tracker, "api", return_value=inventory), patch.object(tracker, "ROOT", root):
+            with patch.object(tracker, "api", return_value=inventory), patch.object(tracker, "ROOT", root), \
+                    patch.object(tracker, "raw_file") as fetch:
                 (folder.parent / "0001-feat-badge.patch").touch()
                 with self.assertRaisesRegex(ValueError, "ui/feat-badge.patch"):
                     tracker.check_missing_patches("a")
                 (folder / "0099-feat-badge.patch").touch()
-                self.assertEqual(tracker.check_missing_patches("a"), 1)
+                self.assertEqual(tracker.check_missing_patches("a"), (1, 0))
+                fetch.assert_not_called()
+
+    def check_table(self, source=b"after\n", blob=tracker.TABLE_PATCH_BLOB, present=False, extra=None):
+        folder, name = tracker.TABLE_PATCH
+        path = f"{folder}/0377-{name}"
+        inventory = {"truncated": False, "tree": [{"type": "blob", "path": path, "sha": blob}]}
+        if extra:
+            inventory["tree"].append({"type": "blob", "path": extra})
+        target = tracker.TABLE_LAYOUT
+        body = f"--- a/{target}\n+++ b/{target}\n@@ -1 +1 @@\n-before\n+after\n".encode()
+        with tempfile.TemporaryDirectory() as directory, patch.object(tracker, "ROOT", Path(directory)), \
+                patch.object(tracker, "api", return_value=inventory), \
+                patch.object(tracker, "raw_file", side_effect=[body, source]) as fetch:
+            (tracker.ROOT / "UPSTREAM").write_text("v7.5.2\n", encoding="utf-8")
+            if present:
+                local = tracker.ROOT / "patches" / path
+                local.parent.mkdir(parents=True)
+                local.touch()
+            counts = tracker.check_missing_patches("tree")
+            if present:
+                fetch.assert_not_called()
+            else:
+                self.assertEqual([call.args for call in fetch.call_args_list], [
+                    (tracker.REPO, f"git/blobs/{blob}"),
+                    ("telegramdesktop/tdesktop", f"contents/{target}?ref=v7.5.2"),
+                ])
+            return counts
+
+    def test_absorbed_patch_verified_against_upstream(self):
+        self.assertEqual(self.check_table(), (0, 1))
+
+    def test_carried_table_patch_needs_no_upstream_files(self):
+        self.assertEqual(self.check_table(present=True), (1, 0))
+
+    def test_upstream_reverted_table_fix(self):
+        with self.assertRaisesRegex(ValueError, "fix-table-cells"):
+            self.check_table(source=b"before\n")
+
+    def test_different_official_patch_blob_is_not_assumed_absorbed(self):
+        with self.assertRaisesRegex(ValueError, "fix-table-cells"):
+            self.check_table(blob="c" * 40)
+
+    def test_absorbed_fix_does_not_hide_an_unrelated_missing_patch(self):
+        with self.assertRaisesRegex(ValueError, "tdesktop/another-fix.patch$") as error:
+            self.check_table(extra="tdesktop/0399-another-fix.patch")
+        self.assertNotIn("fix-table-cells", str(error.exception))
+
+    def test_upstream_fetch_failure_propagates(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.check_table(source=subprocess.CalledProcessError(1, ["gh", "api"]))
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 from collections import Counter
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
@@ -9,6 +10,9 @@ from urllib.parse import quote
 
 REPO = "gettele/desktop"
 ROOT = Path(__file__).resolve().parents[1]
+TABLE_PATCH = ("tdesktop", "fix-table-cells-grow-to-fit-their-wrapped-text.patch")
+TABLE_PATCH_BLOB = "dc8d5b2be3138ffcf5f782e162792408c1e273c7"
+TABLE_LAYOUT = "Telegram/SourceFiles/iv/markdown/iv_markdown_article_layout_blocks.cpp"
 
 
 def api(path):
@@ -25,28 +29,58 @@ def patch_tree(ref):
     raise ValueError(f"Could not identify Tele's patch tree at {ref!r}")
 
 
-def patch_names(paths):
-    result = Counter()
-    for name in paths:
-        path = PurePosixPath(name)
-        if path.suffix == ".patch":
-            subject = re.sub(r"^\d+-", "", path.name)
-            result[(path.parent.as_posix(), subject)] += 1
-    return result
+def patch_name(name):
+    path = PurePosixPath(name)
+    return path.parent.as_posix(), re.sub(r"^\d+-", "", path.name)
+
+
+def raw_file(repository, endpoint):
+    return subprocess.check_output([
+        "gh", "api", "-H", "Accept: application/vnd.github.raw+json",
+        f"repos/{repository}/{endpoint}",
+    ])
+
+
+def upstream_contains_table_fix():
+    tag = (ROOT / "UPSTREAM").read_text(encoding="utf-8").strip()
+    if not tag:
+        raise ValueError("UPSTREAM needs a Telegram Desktop release tag")
+    patch = raw_file(REPO, f"git/blobs/{TABLE_PATCH_BLOB}")
+    source = raw_file("telegramdesktop/tdesktop", f"contents/{TABLE_LAYOUT}?ref={quote(tag, safe='')}")
+    with tempfile.TemporaryDirectory() as directory:
+        target = Path(directory) / TABLE_LAYOUT
+        target.parent.mkdir(parents=True)
+        target.write_bytes(source)
+        result = subprocess.run(
+            ["git", "apply", "--reverse", "--check", "-"], cwd=directory, input=patch, stderr=subprocess.PIPE,
+            env={**os.environ, "GIT_CEILING_DIRECTORIES": str(Path(directory).parent)},
+        )
+        if result.returncode == 1:
+            return False
+        result.check_returncode()
+        return True
 
 
 def check_missing_patches(pinned_tree):
     inventory = api(f"git/trees/{pinned_tree}?recursive=1")
     if inventory["truncated"]:
         raise ValueError("GitHub returned an incomplete Tele patch inventory")
-    expected = patch_names(row["path"] for row in inventory["tree"] if row["type"] == "blob")
+    patches = [row for row in inventory["tree"] if row["type"] == "blob" and row["path"].endswith(".patch")]
+    expected = Counter(patch_name(row["path"]) for row in patches)
     directory = ROOT / "patches"
-    actual = patch_names(path.relative_to(directory).as_posix() for path in directory.rglob("*.patch"))
+    actual = Counter(patch_name(path.relative_to(directory).as_posix()) for path in directory.rglob("*.patch"))
     if not expected:
         raise ValueError("The recorded Tele patch inventory is empty")
-    if missing := expected - actual:
+    missing = expected - actual
+    absorbed = 0
+    if missing[TABLE_PATCH] and expected[TABLE_PATCH] == 1:
+        row = next(row for row in patches if patch_name(row["path"]) == TABLE_PATCH)
+        if row.get("sha") == TABLE_PATCH_BLOB and upstream_contains_table_fix():
+            del missing[TABLE_PATCH]
+            absorbed = 1
+    if missing:
         raise ValueError("QT is missing tracked Tele patches: " + ", ".join(f"{p}/{s}" for p, s in sorted(missing)))
-    return expected.total()
+    return expected.total() - absorbed, absorbed
 
 
 def report(pin, pinned_tree, latest, stable_tree, main_tree):
@@ -65,10 +99,12 @@ def main():
     pin, pinned_tree = (ROOT / "TELE_UPSTREAM").read_text(encoding="utf-8").split()
     if not re.fullmatch(r"[0-9a-f]{40}", pinned_tree):
         raise ValueError("TELE_UPSTREAM needs the release tag and its full patches tree ID")
-    count = check_missing_patches(pinned_tree)
+    carried, absorbed = check_missing_patches(pinned_tree)
     latest = api("releases/latest")["tag_name"]
     messages, summary = report(pin, pinned_tree, latest, patch_tree(latest), patch_tree("main"))
-    summary += f"\n\nQT carries all {count} recorded Tele patch subjects."
+    summary += f"\n\nQT carries {carried} of {carried + absorbed} recorded Tele patch subjects."
+    if absorbed:
+        summary += " The wrapped-table-text fix is verified in the pinned Telegram Desktop source."
     for message in messages:
         print(f"::warning::{message}")
     print(summary)
