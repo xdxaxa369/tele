@@ -2,7 +2,15 @@
 
 every tele patch, grouped by the release that brought it, newest first. [features](features.md) has the same rows grouped by settings page. release notes and the in-app what's new are made from these rows, so their format is strict: see [the patch row](development.md#the-patch-row).
 
-all 440 patches, newest release first.
+all 443 patches, newest release first.
+
+### QT (Quantum-Tele) v7.5.2.2
+
+| # | what it does | where to toggle |
+|---|---|---|
+| [423](../patches/tdesktop/0423-fix-keep-passive-chat-activity-private-in-ghost-mode.patch) | keep hidden reads, story views and emoji taps out of delayed updates across windows, and hide secret chat typing before a profile loads | with 31 |
+| [424](../patches/tdesktop/0424-feat-hide-the-operating-system-version-in-active-ses.patch) | share only the operating system family with Telegram for all accounts on this device | QT → privacy → devices → hide OS version, off, needs a restart |
+| [425](../patches/tdesktop/0425-fix-make-decrypted-files-easy-to-save.patch) | save a decrypted attachment from its message menu or choose save as in the decrypt file dialog | with 396 |
 
 ### QT (Quantum-Tele) v7.5.2.1
 

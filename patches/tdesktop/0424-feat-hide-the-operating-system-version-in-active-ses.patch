@@ -1,0 +1,225 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 15:54:51 +0100
+Subject: [PATCH] feat: hide the operating system version in active sessions
+
+---
+ Telegram/CMakeLists.txt                       |  2 ++
+ Telegram/Resources/tele/translations/ru.json  |  3 +++
+ Telegram/Resources/tele/translations/uk.json  |  3 +++
+ Telegram/SourceFiles/main/main_account.cpp    |  5 ++--
+ .../SourceFiles/settings/settings_tele.cpp    |  6 +++++
+ Telegram/SourceFiles/tele/tele_options.cpp    | 12 +++++++++
+ Telegram/SourceFiles/tele/tele_options.h      |  2 ++
+ .../SourceFiles/tele/tele_session_details.cpp | 27 +++++++++++++++++++
+ .../SourceFiles/tele/tele_session_details.h   |  9 +++++++
+ .../SourceFiles/tele/tele_settings_io.cpp     |  1 +
+ 10 files changed, 68 insertions(+), 2 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_session_details.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_session_details.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 0492fae6337356a42af413d0e5ad97634046721a..dd10b7a5acfbfe6c7f4f33cf64bd56c0659189f8 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3581,6 +3581,8 @@ PRIVATE
+     tele/tele_send_order.h
+     tele/tele_server_notices.cpp
+     tele/tele_server_notices.h
++    tele/tele_session_details.cpp
++    tele/tele_session_details.h
+     tele/tele_settings_io.cpp
+     tele/tele_settings_io.h
+     tele/tele_settings_io_box.cpp
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index a4a16d1a77ce8a51aed3d607ec3b66459bb73897..6a5d4f6b9c079424631466fcdb138303b7ee5795 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -1,6 +1,9 @@
+ {
+ 	"language": "ru",
+ 	"strings": {
++		"Devices": "Устройства",
++		"Hide OS version": "Скрывать версию ОС",
++		"Report only the OS family to Telegram.": "Сообщать Telegram только семейство ОС.",
+ 		"Couldn’t prepare the encrypted forward.": "Не удалось подготовить зашифрованную пересылку.",
+ 		"Download the file and try forwarding again.": "Скачайте файл и попробуйте переслать его ещё раз.",
+ 		"Encrypted link with source": "Зашифрованная ссылка с источником",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index cee80a48dc37a91ee623cdecb280d123a4f522e6..7209921f0766c9f7e94dcc6cabd1ff6f20cf63cd 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -1,6 +1,9 @@
+ {
+ 	"language": "uk",
+ 	"strings": {
++		"Devices": "Пристрої",
++		"Hide OS version": "Приховувати версію ОС",
++		"Report only the OS family to Telegram.": "Повідомляти Telegram лише сімейство ОС.",
+ 		"Couldn’t prepare the encrypted forward.": "Не вдалося підготувати зашифроване пересилання.",
+ 		"Download the file and try forwarding again.": "Завантажте файл і спробуйте переслати його ще раз.",
+ 		"Encrypted link with source": "Зашифроване посилання з джерелом",
+diff --git a/Telegram/SourceFiles/main/main_account.cpp b/Telegram/SourceFiles/main/main_account.cpp
+index f19ea05ded0a3198c373a67c1f6a6f76919d876e..a4bd1b454f4ada3280543dd550179cbde2d973b6 100644
+--- a/Telegram/SourceFiles/main/main_account.cpp
++++ b/Telegram/SourceFiles/main/main_account.cpp
+@@ -24,6 +24,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "storage/serialize_common.h"
+ #include "storage/serialize_peer.h"
+ #include "storage/storage_account.h"
++#include "tele/tele_session_details.h"
+ #include "storage/storage_domain.h" // Storage::StartResult.
+ #include "tele/secret/secret_chats.h"
+ #include "tele/tele_sealed_registry_native.h"
+@@ -432,7 +433,7 @@ void Account::startMtp(std::unique_ptr<MTP::Config> config) {
+ 	auto fields = base::take(_mtpFields);
+ 	fields.config = std::move(config);
+ 	fields.deviceModel = Platform::DeviceModelPretty();
+-	fields.systemVersion = Platform::SystemVersionPretty();
++	fields.systemVersion = Tele::SessionSystemVersion();
+ 	_mtp = std::make_unique<MTP::Instance>(
+ 		MTP::Instance::Mode::Normal,
+ 		std::move(fields));
+@@ -584,7 +585,7 @@ void Account::destroyMtpKeys(MTP::AuthKeysList &&keys) {
+ 	destroyFields.config = std::make_unique<MTP::Config>(_mtp->config());
+ 	destroyFields.keys = std::move(keys);
+ 	destroyFields.deviceModel = Platform::DeviceModelPretty();
+-	destroyFields.systemVersion = Platform::SystemVersionPretty();
++	destroyFields.systemVersion = Tele::SessionSystemVersion();
+ 	_mtpForKeysDestroy = std::make_unique<MTP::Instance>(
+ 		MTP::Instance::Mode::KeysDestroyer,
+ 		std::move(destroyFields));
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index d8bf49d03595ba59e0348b376d7ba4a53b9ff05c..0190519a67caf040af61960d4d4d86a803e227ad 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -4042,6 +4042,12 @@ void FillPrivacy(SectionBuilder &builder) {
+ 	AddOptionToggle(builder, ::Tele::kOptionGhostInMenu);
+ 	AddGhostChats(builder);
+ 	AddGroupDivider(builder);
++	AddGroupTitle(builder, u"Devices"_q);
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionHideSystemVersion,
++		{ u"device"_q, u"operating system"_q, u"sessions"_q });
++	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Statistics"_q);
+ 	AddOptionToggle(
+ 		builder,
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 07d292e5f206b257def37a18d1acc0d3a1144233..6fea07186bd69b307702b177dae34c7cb6bb9113 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -7,6 +7,7 @@ namespace Tele {
+ 
+ const char kOptionHideStories[] = "tele-hide-stories";
+ const char kOptionInvisibleStories[] = "tele-invisible-stories";
++const char kOptionHideSystemVersion[] = "tele-hide-system-version";
+ const char kOptionNoReadMetrics[] = "tele-no-read-metrics";
+ const char kOptionHideBotPreviews[] = "tele-hide-bot-previews";
+ const char kOptionGhost[] = "tele-ghost";
+@@ -314,6 +315,13 @@ base::options::toggle InvisibleStoriesOption({
+ 	.description = "Reactions, replies and live stories still reveal you.",
+ });
+ 
++base::options::toggle HideSystemVersionOption({
++	.id = kOptionHideSystemVersion,
++	.name = "Hide OS version",
++	.description = "Report only the OS family to Telegram.",
++	.restartRequired = true,
++});
++
+ base::options::toggle NoReadMetricsOption({
+ 	.id = kOptionNoReadMetrics,
+ 	.name = "Don't send post reading statistics",
+@@ -2138,6 +2146,10 @@ bool WatchStoriesInvisibly() {
+ 	return InvisibleStoriesOption.value();
+ }
+ 
++bool HideSystemVersion() {
++	return HideSystemVersionOption.value();
++}
++
+ bool NoReadMetrics() {
+ 	return NoReadMetricsOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index b6b8a0a5c395be5ffb571c9dc888a3b526655945..5fa348a74dc57ede43158080d28ee4b7e4b8cba8 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -4,6 +4,7 @@ namespace Tele {
+ 
+ extern const char kOptionHideStories[];
+ extern const char kOptionInvisibleStories[];
++extern const char kOptionHideSystemVersion[];
+ extern const char kOptionNoReadMetrics[];
+ extern const char kOptionHideBotPreviews[];
+ extern const char kOptionGhost[];
+@@ -297,6 +298,7 @@ extern const char kOptionRemoveMyMessages[];
+ 
+ [[nodiscard]] bool HideStories();
+ [[nodiscard]] bool WatchStoriesInvisibly();
++[[nodiscard]] bool HideSystemVersion();
+ [[nodiscard]] bool NoReadMetrics();
+ [[nodiscard]] bool HideBotPreviews();
+ [[nodiscard]] bool GhostStories();
+diff --git a/Telegram/SourceFiles/tele/tele_session_details.cpp b/Telegram/SourceFiles/tele/tele_session_details.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..1c32241ba23468cfcc6e9890922e0b181b33970d
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_session_details.cpp
+@@ -0,0 +1,27 @@
++#include "tele/tele_session_details.h"
++
++#include "base/platform/base_platform_info.h"
++#include "tele/tele_options.h"
++
++#include <QtCore/QString>
++#include <QtCore/QSysInfo>
++
++namespace Tele {
++
++QString SessionSystemVersion() {
++	static const auto hideVersion = HideSystemVersion();
++	if (!hideVersion) {
++		return Platform::SystemVersionPretty();
++	}
++#if defined Q_OS_WIN
++	return QStringLiteral("Windows");
++#elif defined Q_OS_MACOS
++	return QStringLiteral("macOS");
++#elif defined Q_OS_LINUX
++	return QStringLiteral("Linux");
++#else
++	return QSysInfo::kernelType();
++#endif
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_session_details.h b/Telegram/SourceFiles/tele/tele_session_details.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..032352660ea2da3ecdb6ed68f1e6c1ad572502d4
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_session_details.h
+@@ -0,0 +1,9 @@
++#pragma once
++
++class QString;
++
++namespace Tele {
++
++[[nodiscard]] QString SessionSystemVersion();
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 1fe1adaed82266f2585f24f2c86147a5eda5b39e..bad77e03222a59a58e38f5242deb1e0e2a594c3f 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -112,6 +112,7 @@ struct Spec {
+ 	static const auto result = std::vector<Spec>{
+ 		Toggle(kOptionHideStories),
+ 		Toggle(kOptionInvisibleStories),
++		Toggle(kOptionHideSystemVersion),
+ 		Toggle(kOptionNoReadMetrics),
+ 		Toggle(kOptionHideBotPreviews),
+ 		Toggle(kOptionGhost),

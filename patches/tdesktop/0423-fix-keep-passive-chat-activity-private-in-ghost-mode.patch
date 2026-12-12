@@ -1,0 +1,583 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 15:26:58 +0100
+Subject: [PATCH] fix: keep passive chat activity private in ghost mode
+
+---
+ Telegram/SourceFiles/api/api_read_metrics.cpp | 24 ++++++++--
+ Telegram/SourceFiles/api/api_read_metrics.h   |  1 +
+ Telegram/SourceFiles/api/api_views.cpp        |  9 +++-
+ .../chat_helpers/emoji_interactions.cpp       |  4 +-
+ Telegram/SourceFiles/data/data_histories.cpp  | 16 ++++++-
+ .../SourceFiles/data/data_replies_list.cpp    | 23 +++++++--
+ Telegram/SourceFiles/data/data_replies_list.h |  2 +
+ .../SourceFiles/data/data_saved_sublist.cpp   |  6 ++-
+ .../SourceFiles/data/data_saved_sublist.h     |  1 +
+ Telegram/SourceFiles/data/data_stories.cpp    | 21 +++++++--
+ Telegram/SourceFiles/data/data_stories.h      |  2 +-
+ .../history_view_read_metrics_tracker.cpp     | 11 ++++-
+ .../tele/secret/secret_manager.cpp            |  8 ++--
+ Telegram/SourceFiles/tele/tele_ghost.cpp      | 47 ++++++++++++++++++-
+ Telegram/SourceFiles/tele/tele_ghost.h        |  9 +++-
+ 15 files changed, 157 insertions(+), 27 deletions(-)
+
+diff --git a/Telegram/SourceFiles/api/api_read_metrics.cpp b/Telegram/SourceFiles/api/api_read_metrics.cpp
+index eb8b05ac0260c4fdadea853246615ef9a47a7c6c..cb6ec14b60f935f099fe2d414e432829cb6dcbb3 100644
+--- a/Telegram/SourceFiles/api/api_read_metrics.cpp
++++ b/Telegram/SourceFiles/api/api_read_metrics.cpp
+@@ -13,7 +13,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "core/application.h"
+ #include "data/data_peer.h"
+ #include "tele/tele_ghost.h"
+-#include "tele/tele_options.h"
+ 
+ namespace Api {
+ namespace {
+@@ -71,12 +70,25 @@ ReadMetrics::ReadMetrics(not_null<ApiWrap*> api)
+ : _api(&api->instance())
+ , _timer([=] { send(); })
+ , _ageTimer([=] { dropAged(); }) {
++	Tele::PostReadPrivacyChanges(
++	) | rpl::on_next([=] {
++		_pending.clear();
++		for (const auto &[peer, request] : _requests) {
++			_api.request(request.id).cancel();
++		}
++		_requests.clear();
++		_timer.cancel();
++		_ageTimer.cancel();
++		if (Core::Quitting()) {
++			Core::App().quitPreventFinished();
++		}
++	}, _lifetime);
+ }
+ 
+ void ReadMetrics::add(
+ 		not_null<PeerData*> peer,
+ 		FinalizedReadMetric metric) {
+-	if (Tele::NoReadMetrics() || Tele::HideRead(peer)) {
++	if (Tele::HidePostReadMetrics(peer)) {
+ 		return;
+ 	}
+ 	_pending[peer].push_back(metric);
+@@ -159,7 +171,7 @@ void ReadMetrics::send() {
+ 			// after the wait, ahead of the ones queued since. Any other
+ 			// error drops them (a read is sent at most once), and so does
+ 			// any error at quit.
+-			if (!MTP::IsFloodError(error) || Core::Quitting()) {
++			if (!MTP::IsFloodError(error) || Core::Quitting() || Tele::HidePostReadMetrics(peer)) {
+ 				finish(peer);
+ 				return;
+ 			}
+@@ -179,6 +191,10 @@ void ReadMetrics::send() {
+ void ReadMetrics::prune() {
+ 	const auto oldest = base::unixtime::now() - kMaxEventAge;
+ 	for (auto i = _pending.begin(); i != _pending.end();) {
++		if (Tele::HidePostReadMetrics(i->first)) {
++			i = _pending.erase(i);
++			continue;
++		}
+ 		auto &list = i->second;
+ 		std::erase_if(list, [&](const FinalizedReadMetric &m) {
+ 			return (m.eventTime <= oldest);
+@@ -210,7 +226,7 @@ void ReadMetrics::dropAged() {
+ 	auto next = std::numeric_limits<TimeId>::max();
+ 	auto dropped = false;
+ 	for (auto i = _requests.begin(); i != _requests.end();) {
+-		if (i->second.expires <= now) {
++		if (i->second.expires <= now || Tele::HidePostReadMetrics(i->first)) {
+ 			_api.request(i->second.id).cancel();
+ 			i = _requests.erase(i);
+ 			dropped = true;
+diff --git a/Telegram/SourceFiles/api/api_read_metrics.h b/Telegram/SourceFiles/api/api_read_metrics.h
+index 373f9308c357c187889fb2055c1146328e3c9cdf..85d9da0b03c6e61616647bb3ffbb758804669ad6 100644
+--- a/Telegram/SourceFiles/api/api_read_metrics.h
++++ b/Telegram/SourceFiles/api/api_read_metrics.h
+@@ -112,6 +112,7 @@ private:
+ 	base::Timer _timer;
+ 	base::Timer _ageTimer;
+ 	crl::time _floodUntil = 0;
++	rpl::lifetime _lifetime;
+ 
+ };
+ 
+diff --git a/Telegram/SourceFiles/api/api_views.cpp b/Telegram/SourceFiles/api/api_views.cpp
+index 6e6ac4dd305693ee7f7d6a05191712abce631c26..689069be463a7b9bbd746b590689cd751c645074 100644
+--- a/Telegram/SourceFiles/api/api_views.cpp
++++ b/Telegram/SourceFiles/api/api_views.cpp
+@@ -14,6 +14,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "history/history.h"
+ #include "history/history_item.h"
+ #include "main/main_session.h"
++#include "tele/tele_ghost.h"
+ 
+ namespace Api {
+ namespace {
+@@ -34,6 +35,9 @@ ViewsManager::ViewsManager(not_null<ApiWrap*> api)
+ 
+ void ViewsManager::scheduleIncrement(not_null<HistoryItem*> item) {
+ 	auto peer = item->history()->peer;
++	if (Tele::HideRead(peer)) {
++		return;
++	}
+ 	auto i = _incremented.find(peer);
+ 	if (i != _incremented.cend()) {
+ 		if (i->second.contains(item->id)) {
+@@ -84,7 +88,10 @@ void ViewsManager::pollExtendedMedia(
+ 
+ void ViewsManager::viewsIncrement() {
+ 	for (auto i = _toIncrement.begin(); i != _toIncrement.cend();) {
+-		if (_incrementRequests.contains(i->first)) {
++		if (Tele::HideRead(i->first)) {
++			i = _toIncrement.erase(i);
++			continue;
++		} else if (_incrementRequests.contains(i->first)) {
+ 			++i;
+ 			continue;
+ 		}
+diff --git a/Telegram/SourceFiles/chat_helpers/emoji_interactions.cpp b/Telegram/SourceFiles/chat_helpers/emoji_interactions.cpp
+index 31172f637f4dbb865d96a7ef1af49bd49366b747..319e09a43390c8cf87f848e6417592fb8d43621a 100644
+--- a/Telegram/SourceFiles/chat_helpers/emoji_interactions.cpp
++++ b/Telegram/SourceFiles/chat_helpers/emoji_interactions.cpp
+@@ -96,7 +96,9 @@ void EmojiInteractions::startOutgoing(
+ 	if (list.empty()) {
+ 		return;
+ 	}
+-	auto &animations = _outgoing[item];
++	auto &animations = Tele::HideTyping(item->history()->peer)
++		? _autoplay[item]
++		: _outgoing[item];
+ 	if (!animations.empty() && animations.front().emoji != emoji) {
+ 		// The message was edited, forget the old emoji.
+ 		animations.clear();
+diff --git a/Telegram/SourceFiles/data/data_histories.cpp b/Telegram/SourceFiles/data/data_histories.cpp
+index 6798c9a56a72b22039535054be053ffe2af4da63..d95b1b9614d43869485c85c0118c90a7e8f8180d 100644
+--- a/Telegram/SourceFiles/data/data_histories.cpp
++++ b/Telegram/SourceFiles/data/data_histories.cpp
+@@ -215,13 +215,17 @@ void Histories::readInbox(not_null<History*> history) {
+ 		}
+ 		DEBUG_LOG(("Reading: loaded at bottom, but requesting entry."));
+ 	}
++	const auto localOnly = Tele::HideRead(history->peer);
+ 	requestDialogEntry(history, [=] {
+ 		Expects(history->lastServerMessageKnown());
+ 
+ 		const auto last = history->lastServerMessage();
+ 		DEBUG_LOG(("Reading: got entry, reading till %1."
+ 			).arg(last ? last->id.bare : 0));
+-		readInboxTill(history, last ? last->id : 0);
++		const auto tillId = last ? last->id : MsgId();
++		if (!Tele::SkipReadInbox(history, tillId, localOnly)) {
++			readInboxTill(history, tillId);
++		}
+ 	});
+ }
+ 
+@@ -332,6 +336,9 @@ void Histories::readInboxTill(
+ 		history->setInboxReadTill(tillId);
+ 		return;
+ 	}
++	if (Tele::SkipReadInbox(history, tillId)) {
++		return;
++	}
+ 	auto &state = maybeState ? *maybeState : _states[history];
+ 	state.willReadTill = tillId;
+ 	if (force || !stillUnread || !*stillUnread) {
+@@ -571,6 +578,9 @@ void Histories::changeDialogUnreadMark(
+ 		not_null<History*> history,
+ 		bool unread) {
+ 	history->setUnreadMark(unread);
++	if (!unread && Tele::HideRead(history->peer)) {
++		return;
++	}
+ 
+ 	using Flag = MTPmessages_MarkDialogUnread::Flag;
+ 	session().api().request(MTPmessages_MarkDialogUnread(
+@@ -588,6 +598,9 @@ void Histories::changeSublistUnreadMark(
+ 		return;
+ 	}
+ 	sublist->setUnreadMark(unread);
++	if (!unread && Tele::HideRead(parent)) {
++		return;
++	}
+ 
+ 	using Flag = MTPmessages_MarkDialogUnread::Flag;
+ 	session().api().request(MTPmessages_MarkDialogUnread(
+@@ -771,6 +784,7 @@ void Histories::sendReadRequest(not_null<History*> history, State &state) {
+ 
+ 	if (Tele::SkipReadInbox(history, state.willReadTill)) {
+ 		state.willReadTill = 0;
++		state.willReadWhen = 0;
+ 		return;
+ 	}
+ 	const auto tillId = state.sentReadTill = base::take(state.willReadTill);
+diff --git a/Telegram/SourceFiles/data/data_replies_list.cpp b/Telegram/SourceFiles/data/data_replies_list.cpp
+index 0940b6febd4ce86e403c94d8f90b297008e5663e..290c2fecb5b57f52bd01870269e82375f5036e23 100644
+--- a/Telegram/SourceFiles/data/data_replies_list.cpp
++++ b/Telegram/SourceFiles/data/data_replies_list.cpp
+@@ -73,6 +73,10 @@ RepliesList::RepliesList(
+ , _rootId(rootId)
+ , _creating(IsCreating(history, rootId))
+ , _readRequestTimer([=] { sendReadTillRequest(); }) {
++	Tele::DiscussionReadsHidden(_history->peer) | rpl::on_next([=] {
++		_waitForVisibleRead = true;
++		_readRequestTimer.cancel();
++	}, _lifetime);
+ 	if (_owningTopic) {
+ 		_owningTopic->destroyed(
+ 		) | rpl::on_next([=] {
+@@ -817,6 +821,7 @@ void RepliesList::setInboxReadTill(
+ 		MsgId readTillId,
+ 		std::optional<int> unreadCount) {
+ 	const auto newReadTillId = std::max(readTillId.bare, int64(1));
++	Tele::KeepThreadReadLocal(_history->peer, readTillId, _hiddenReadTill);
+ 	const auto ignore = (newReadTillId < _inboxReadTillId);
+ 	if (ignore) {
+ 		return;
+@@ -973,7 +978,13 @@ void RepliesList::readTill(
+ 				post->setCommentsInboxReadTill(now);
+ 			}
+ 		}
+-		if (!_readRequestTimer.isActive()) {
++		_waitForVisibleRead = Tele::KeepThreadReadLocal(
++			_history->peer,
++			now,
++			_hiddenReadTill);
++		if (_waitForVisibleRead) {
++			_readRequestTimer.cancel();
++		} else if (!_readRequestTimer.isActive()) {
+ 			_readRequestTimer.callOnce(fast ? 0 : kReadRequestTimeout);
+ 		} else if (fast && _readRequestTimer.remainingTime() > 0) {
+ 			_readRequestTimer.callOnce(0);
+@@ -990,14 +1001,16 @@ void RepliesList::sendReadTillRequest() {
+ 	}
+ 	const auto api = &_history->session().api();
+ 	api->request(base::take(_readRequestId)).cancel();
+-	if (Tele::HideRead(_history->peer)) {
++	const auto till = computeInboxReadTillFull();
++	if (_waitForVisibleRead
++		|| Tele::KeepThreadReadLocal(_history->peer, till, _hiddenReadTill)) {
+ 		return;
+ 	}
+ 
+ 	_readRequestId = api->request(MTPmessages_ReadDiscussion(
+ 		_history->peer->input(),
+ 		MTP_int(_rootId),
+-		MTP_int(computeInboxReadTillFull())
++		MTP_int(till)
+ 	)).done(crl::guard(this, [=] {
+ 		_readRequestId = 0;
+ 		reloadUnreadCountIfNeeded();
+@@ -1008,7 +1021,9 @@ void RepliesList::reloadUnreadCountIfNeeded() {
+ 	if (unreadCountKnown()) {
+ 		return;
+ 	} else if (inboxReadTillId() < computeInboxReadTillFull()) {
+-		_readRequestTimer.callOnce(0);
++		if (!_waitForVisibleRead && !Tele::HideRead(_history->peer)) {
++			_readRequestTimer.callOnce(0);
++		}
+ 	} else {
+ 		requestUnreadCount();
+ 	}
+diff --git a/Telegram/SourceFiles/data/data_replies_list.h b/Telegram/SourceFiles/data/data_replies_list.h
+index d0f2d4c68111695f89d77029768d735289bee46c..63ab63aaf3805e4ae903b494b6080590470f06cd 100644
+--- a/Telegram/SourceFiles/data/data_replies_list.h
++++ b/Telegram/SourceFiles/data/data_replies_list.h
+@@ -120,6 +120,8 @@ private:
+ 	std::optional<MsgId> _loadingAround;
+ 	rpl::variable<std::optional<int>> _unreadCount;
+ 	MsgId _inboxReadTillId = 0;
++	MsgId _hiddenReadTill = 0;
++	bool _waitForVisibleRead = false;
+ 	MsgId _outboxReadTillId = 0;
+ 	HistoryItem *_divider = nullptr;
+ 	bool _dividerWithComments = false;
+diff --git a/Telegram/SourceFiles/data/data_saved_sublist.cpp b/Telegram/SourceFiles/data/data_saved_sublist.cpp
+index eeb60aed6c8e492960918792b1471b2ebca07997..f3d7b26303d5cb5d5194d93e1a0093b4e747aa87 100644
+--- a/Telegram/SourceFiles/data/data_saved_sublist.cpp
++++ b/Telegram/SourceFiles/data/data_saved_sublist.cpp
+@@ -499,6 +499,7 @@ void SavedSublist::setInboxReadTill(
+ 		MsgId readTillId,
+ 		std::optional<int> unreadCount) {
+ 	const auto newReadTillId = std::max(readTillId.bare, int64(1));
++	Tele::KeepThreadReadLocal(parentChat(), readTillId, _hiddenReadTill);
+ 	const auto ignore = (newReadTillId < _inboxReadTillId);
+ 	if (ignore) {
+ 		return;
+@@ -672,11 +673,12 @@ void SavedSublist::sendReadTillRequest() {
+ 	}
+ 	const auto api = &_parent->session().api();
+ 	api->request(base::take(_readRequestId)).cancel();
+-	if (Tele::HideRead(parentChat)) {
++	const auto till = computeInboxReadTillFull();
++	if (Tele::KeepThreadReadLocal(parentChat, till, _hiddenReadTill)) {
+ 		return;
+ 	}
+ 
+-	_sentReadTill = computeInboxReadTillFull();
++	_sentReadTill = till;
+ 	_readRequestId = api->request(MTPmessages_ReadSavedHistory(
+ 		parentChat->input(),
+ 		sublistPeer()->input(),
+diff --git a/Telegram/SourceFiles/data/data_saved_sublist.h b/Telegram/SourceFiles/data/data_saved_sublist.h
+index fa95cd86dcf26b8260fd4caebfd0879def14f96a..7441904f152dbc99ae6ac2e4b8f994ebcd7b3670 100644
+--- a/Telegram/SourceFiles/data/data_saved_sublist.h
++++ b/Telegram/SourceFiles/data/data_saved_sublist.h
+@@ -176,6 +176,7 @@ private:
+ 	std::optional<MsgId> _loadingAroundRetry;
+ 	rpl::variable<std::optional<int>> _unreadCount;
+ 	MsgId _inboxReadTillId = 0;
++	MsgId _hiddenReadTill = 0;
+ 	MsgId _outboxReadTillId = 0;
+ 	Flags _flags;
+ 
+diff --git a/Telegram/SourceFiles/data/data_stories.cpp b/Telegram/SourceFiles/data/data_stories.cpp
+index 777ef20462cb81cf984c06af6fc120ce2cffce5b..b0110850cdcfe16006c2de30a2d753528967f5d7 100644
+--- a/Telegram/SourceFiles/data/data_stories.cpp
++++ b/Telegram/SourceFiles/data/data_stories.cpp
+@@ -1281,6 +1281,8 @@ void Stories::markAsRead(FullStoryId id, bool viewed) {
+ 		}
+ 	}
+ 	if (invisible) {
++		_markReadPending.remove(id.peer);
++		_incrementViewsPending.remove(id.peer);
+ 		Tele::RememberStoryRead(&_owner->session(), id);
+ 	}
+ 	if (!bumpReadTill(id.peer, id.story) || invisible) {
+@@ -1289,7 +1291,8 @@ void Stories::markAsRead(FullStoryId id, bool viewed) {
+ 	if (!_markReadPending.contains(id.peer)) {
+ 		sendMarkAsReadRequests();
+ 	}
+-	_markReadPending.emplace(id.peer);
++	auto &till = _markReadPending[id.peer];
++	till = std::max(till, id.story);
+ 	_markReadTimer.callOnce(kMarkAsReadDelay);
+ }
+ 
+@@ -1479,14 +1482,18 @@ void Stories::checkQuitPreventFinished() {
+ void Stories::sendMarkAsReadRequests() {
+ 	_markReadTimer.cancel();
+ 	for (auto i = begin(_markReadPending); i != end(_markReadPending);) {
+-		const auto peerId = *i;
++		const auto peerId = i->first;
++		if (Tele::InvisibleStories(_owner->peer(peerId))) {
++			i = _markReadPending.erase(i);
++			continue;
++		}
+ 		if (_markReadRequests.contains(peerId)) {
+ 			++i;
+ 			continue;
+ 		}
+ 		const auto j = _all.find(peerId);
+ 		if (j != end(_all)) {
+-			sendMarkAsReadRequest(j->second.peer, j->second.readTill);
++			sendMarkAsReadRequest(j->second.peer, i->second);
+ 		}
+ 		i = _markReadPending.erase(i);
+ 	}
+@@ -1501,7 +1508,13 @@ void Stories::sendIncrementViewsRequests() {
+ 		QVector<MTPint> ids;
+ 	};
+ 	auto prepared = std::vector<Prepared>();
+-	for (const auto &[peer, ids] : _incrementViewsPending) {
++	for (auto i = begin(_incrementViewsPending); i != end(_incrementViewsPending);) {
++		const auto &[peer, ids] = *i;
++		if (Tele::InvisibleStories(_owner->peer(peer))) {
++			i = _incrementViewsPending.erase(i);
++			continue;
++		}
++		++i;
+ 		if (_incrementViewsRequests.contains(peer)) {
+ 			continue;
+ 		}
+diff --git a/Telegram/SourceFiles/data/data_stories.h b/Telegram/SourceFiles/data/data_stories.h
+index e9f1aafd15bbe2fcef7d974b666898c6cdd00c59..82cf5778206a7c99633f66a73ab8f755767da48d 100644
+--- a/Telegram/SourceFiles/data/data_stories.h
++++ b/Telegram/SourceFiles/data/data_stories.h
+@@ -452,7 +452,7 @@ private:
+ 	std::unordered_map<PeerId, Albums> _albums;
+ 	rpl::event_stream<StoryAlbumIdsKey> _albumIdsChanged;
+ 
+-	base::flat_set<PeerId> _markReadPending;
++	base::flat_map<PeerId, StoryId> _markReadPending;
+ 	base::Timer _markReadTimer;
+ 	base::flat_set<PeerId> _markReadRequests;
+ 	base::flat_map<
+diff --git a/Telegram/SourceFiles/history/view/history_view_read_metrics_tracker.cpp b/Telegram/SourceFiles/history/view/history_view_read_metrics_tracker.cpp
+index 4c035ad1ce3d7badc37d834700de43b8a228b0c5..fea4acf0824c0b3c0ab0c0422282cb2fecd63e14 100644
+--- a/Telegram/SourceFiles/history/view/history_view_read_metrics_tracker.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_read_metrics_tracker.cpp
+@@ -17,6 +17,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "history/history_item.h"
+ #include "history/history_item_components.h"
+ #include "main/main_session.h"
++#include "tele/tele_ghost.h"
+ 
+ namespace HistoryView {
+ namespace {
+@@ -73,6 +74,14 @@ ReadMetricsTracker::ReadMetricsTracker(
+ 		_appActive = appActive;
+ 		refreshPaused(crl::now());
+ 	}, _lifetime);
++	Tele::PostReadPrivacyChanges(
++	) | rpl::on_next([=] {
++		_timer.cancel();
++		_tracked.clear();
++		_visible.clear();
++		_batchVisible.clear();
++		_parked.clear();
++	}, _lifetime);
+ 	_session->api().readMetrics().flushRequests(
+ 	) | rpl::on_next([=] {
+ 		finalizeAll();
+@@ -99,7 +108,7 @@ void ReadMetricsTracker::push(
+ 	const auto source = item->history()->peer->isSelf()
+ 		? std::nullopt
+ 		: ReadSource(item);
+-	if (!source) {
++	if (!source || Tele::HidePostReadMetrics(item->history()->peer, source->peer)) {
+ 		return;
+ 	}
+ 	const auto top = std::max(itemTop, _batchVisibleTop) - itemTop;
+diff --git a/Telegram/SourceFiles/tele/secret/secret_manager.cpp b/Telegram/SourceFiles/tele/secret/secret_manager.cpp
+index 51376f318ff78fe541140f1075fea69b5f12f464..8340a1ff1c7911e2b0d852b22222054eeb97bac1 100644
+--- a/Telegram/SourceFiles/tele/secret/secret_manager.cpp
++++ b/Telegram/SourceFiles/tele/secret/secret_manager.cpp
+@@ -2308,8 +2308,7 @@ void Manager::markRead(int chatId) {
+ 	}
+ 	auto dirty = (chat->unread != 0);
+ 	chat->unread = 0;
+-	const auto real = chat->binding.real;
+-	const auto ghost = real && HideRead(real);
++	const auto ghost = HideRead(_session->data().user(UserId(chat->peerUserId)));
+ 	const auto ready = (chat->state == ChatState::Ready);
+ 	if (ready && maxDate > chat->readSent && !ghost) {
+ 		chat->readSent = maxDate;
+@@ -2357,7 +2356,7 @@ void Manager::setTyping(int chatId) {
+ 	const auto chat = find(chatId);
+ 	if (!chat || chat->state != ChatState::Ready) {
+ 		return;
+-	} else if (const auto real = chat->binding.real; real && HideTyping(real)) {
++	} else if (HideTyping(_session->data().user(UserId(chat->peerUserId)))) {
+ 		return;
+ 	}
+ 	const auto now = crl::now();
+@@ -2446,8 +2445,7 @@ void Manager::startCountdown(Chat &chat, Message &message) {
+ }
+ 
+ void Manager::startViewCountdown(Chat &chat, Message &message, bool force) {
+-	const auto real = chat.binding.real;
+-	if (!force && real && HideRead(real)) {
++	if (!force && HideRead(_session->data().user(UserId(chat.peerUserId)))) {
+ 		return;
+ 	}
+ 	const auto randomId = message.randomId;
+diff --git a/Telegram/SourceFiles/tele/tele_ghost.cpp b/Telegram/SourceFiles/tele/tele_ghost.cpp
+index e7ab689c050c3011312bdf9f5e72ffa1a6cc64d0..76253a21a60ca5a5f86e0041217630a037aa9f33 100644
+--- a/Telegram/SourceFiles/tele/tele_ghost.cpp
++++ b/Telegram/SourceFiles/tele/tele_ghost.cpp
+@@ -4,6 +4,7 @@
+ #include "api/api_common.h"
+ #include "api/api_updates.h"
+ #include "apiwrap.h"
++#include "base/options.h"
+ #include "base/timer.h"
+ #include "base/unixtime.h"
+ #include "core/application.h"
+@@ -396,12 +397,39 @@ void ScheduleLateOffline(not_null<MTP::Instance*> instance) {
+ 	i->second->last.callOnce(kLastOfflineDelay);
+ }
+ 
++rpl::producer<> GhostReadChanges() {
++	return rpl::merge(
++		base::options::lookup<bool>(kOptionGhost).changes(),
++		base::options::lookup<bool>(kOptionGhostRead).changes(),
++		GhostChatsChanges());
++}
++
+ } // namespace
+ 
+ bool HideRead(not_null<PeerData*> peer) {
+ 	return GhostRead() && Ghosted(peer);
+ }
+ 
++bool HidePostReadMetrics(not_null<PeerData*> peer, PeerId source) {
++	return NoReadMetrics() || HideRead(peer)
++		|| (source && source != peer->id && HideRead(peer->owner().peer(source)));
++}
++
++rpl::producer<> PostReadPrivacyChanges() {
++	return rpl::merge(
++		base::options::lookup<bool>(kOptionNoReadMetrics).changes(),
++		GhostReadChanges());
++}
++
++rpl::producer<> DiscussionReadsHidden(not_null<PeerData*> peer) {
++	const auto group = peer->asMegagroup();
++	if (!group || group->isForum()) {
++		return rpl::complete<>();
++	}
++	return rpl::single(rpl::empty) | rpl::then(GhostReadChanges())
++		| rpl::filter([=] { return HideRead(peer); });
++}
++
+ bool HideTyping(not_null<PeerData*> peer) {
+ 	return GhostTyping() && Ghosted(peer);
+ }
+@@ -447,16 +475,31 @@ namespace {
+ 
+ } // namespace
+ 
+-bool SkipReadInbox(not_null<History*> history, MsgId tillId) {
+-	if (!HideRead(history->peer)) {
++bool SkipReadInbox(
++		not_null<History*> history,
++		MsgId tillId,
++		bool localOnly) {
++	if (!localOnly && !HideRead(history->peer)) {
+ 		return false;
+ 	}
++	history->setUnreadMark(false);
++	if (!IsServerMsgId(tillId)) {
++		return true;
++	}
+ 	crl::on_main(&history->session(), [=] {
+ 		history->inboxRead(tillId, LocalStillUnread(history, tillId));
+ 	});
+ 	return true;
+ }
+ 
++bool KeepThreadReadLocal(PeerData *peer, MsgId tillId, MsgId &hiddenTill) {
++	if (!peer || !HideRead(peer)) {
++		return hiddenTill && tillId <= hiddenTill;
++	}
++	hiddenTill = std::max(hiddenTill, tillId);
++	return true;
++}
++
+ bool HideContentsRead(not_null<HistoryItem*> item) {
+ 	if (!HideRead(item->history()->peer)) {
+ 		return false;
+diff --git a/Telegram/SourceFiles/tele/tele_ghost.h b/Telegram/SourceFiles/tele/tele_ghost.h
+index 72d0b12cb2172e7364e1b940a3e3472b98de8a7a..f2a520a3749423551a665bb7d7c6e91702397390 100644
+--- a/Telegram/SourceFiles/tele/tele_ghost.h
++++ b/Telegram/SourceFiles/tele/tele_ghost.h
+@@ -46,10 +46,17 @@ struct GhostChat {
+ };
+ 
+ [[nodiscard]] bool HideRead(not_null<PeerData*> peer);
++[[nodiscard]] bool HidePostReadMetrics(not_null<PeerData*> peer, PeerId source = {});
++[[nodiscard]] rpl::producer<> PostReadPrivacyChanges();
++[[nodiscard]] rpl::producer<> DiscussionReadsHidden(not_null<PeerData*> peer);
+ [[nodiscard]] bool HideTyping(not_null<PeerData*> peer);
+ [[nodiscard]] bool HideOnline();
+ [[nodiscard]] bool InvisibleStories(not_null<PeerData*> peer);
+-[[nodiscard]] bool SkipReadInbox(not_null<History*> history, MsgId tillId);
++[[nodiscard]] bool SkipReadInbox(
++	not_null<History*> history,
++	MsgId tillId,
++	bool localOnly = false);
++bool KeepThreadReadLocal(PeerData *peer, MsgId tillId, MsgId &hiddenTill);
+ [[nodiscard]] bool HideContentsRead(not_null<HistoryItem*> item);
+ void ApplyLocalReactionsRead(
+ 	not_null<HistoryItem*> item,

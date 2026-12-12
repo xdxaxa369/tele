@@ -1,10 +1,9 @@
-QT 7.5.2.1 for Windows x64 brings the Tele 32 patch set to Telegram Desktop 7.5.2.
+QT 7.5.2.2 for Windows x64
 
-- Open @usernames and mentions selected from Telegram’s suggestions in automatically encrypted messages.
-- Read the original message in the reply bar and in quoted replies after QT decrypts it on your device.
-- Send stickers from the picker. QT asks before sharing ordinary stickers with Telegram.
-- Forward text or a downloaded photo or file as an encrypted copy. Include source details if you want, or choose a normal Telegram forward. Set your default in **Settings → QT → Debug → Forwarding into encrypted chats**.
+- Right-click an encrypted photo or document and choose **Save decrypted file**. You can also use **Save as** in the **Decrypt file** dialog.
+- To share only your operating system family with Telegram, turn on **Settings → QT → Privacy → Devices → Hide OS version** and restart QT. This applies to every account on the device.
+- Ghost mode now suppresses delayed read receipts, story views and emoji interactions across windows. It also hides secret chat typing while a profile loads.
 
-**Already using v7.5.1.4 or later?** Open **Settings → QT → Updates → Check for updates**, then choose **Restart to update** when the release is available on the stable channel.
+**Update QT** through **Settings → QT → Updates → Check for updates**. Choose **Restart to update** when the stable release is available.
 
-**Install on Windows.** Download the ZIP under **Assets**, choose **Extract All**, then open **QT.exe**. Windows may show an unknown publisher because this build has no Authenticode signature. [Moving from the previous preview](https://github.com/xdxaxa369/tele/blob/qt/docs/encrypted-messages.md#moving-from-the-previous-preview)
+**Install on Windows** by extracting `qt-v7.5.2.2-win64.zip` and opening `QT.exe`. The update is signed by QT. Windows may show an unknown publisher because the executable has no Authenticode signature.

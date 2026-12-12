@@ -49,7 +49,7 @@ A search examines up to 2,000 loaded candidates and 8 MiB of source text, with a
 
 ## files and photos
 
-**Encrypted file** encrypts a file before uploading it as a generic `message.teleenc` document. Its original filename and body stay inside the authenticated encrypted payload. No plaintext caption or thumbnail is uploaded. Decrypt from the message's context menu and explicitly choose where to save the plaintext; it is not opened automatically.
+**Encrypted file** encrypts a file before uploading it as a generic `message.teleenc` document. Its original filename and body stay inside the authenticated encrypted payload. No plaintext caption or thumbnail is uploaded. Right-click the attachment and choose **Save decrypted file**, or choose **Decrypt file** and then **Save as**. Pick a location to save the decrypted copy.
 
 With automatic encryption enabled, the normal attachment path prepares up to four files, 16 MiB per file and 32 MiB per batch, in a background job. Files are sent individually as generic encrypted documents. Captions are sent first as separate encrypted text messages through the same formatting and multipart path, before file preparation starts. Batch delivery is not atomic; a network failure can leave a caption or incomplete message without its file. Unsupported edits, animations and special attachment options fail before uploading rather than silently sending their original content. Normal photos use fresh-PNG metadata removal and preserve aspect ratio while resizing to at most 2,000 pixels per side. **Send as document** preserves document presentation. Other file types keep their internal bytes and metadata inside encryption.
 

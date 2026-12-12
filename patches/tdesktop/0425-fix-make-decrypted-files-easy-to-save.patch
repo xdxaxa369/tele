@@ -1,0 +1,252 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 07:49:31 +0100
+Subject: [PATCH] fix: make decrypted files easy to save
+
+---
+ Telegram/SourceFiles/tele/tele_sealed.cpp     |  26 ++--
+ .../tele/tele_sealed_attachments.cpp          | 112 +++++++++++-------
+ .../tele/tele_sealed_attachments.h            |   8 +-
+ 3 files changed, 92 insertions(+), 54 deletions(-)
+
+diff --git a/Telegram/SourceFiles/tele/tele_sealed.cpp b/Telegram/SourceFiles/tele/tele_sealed.cpp
+index c78302aba0b9962e4a665142f3871080c4e9d901..4014e0ecd8dd0e8d094d325b0f1dc095a4102db6 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed.cpp
+@@ -637,17 +637,23 @@ void AddSealedMessageAction(
+ 		menu->addAction(Lower(u"Decrypt message"_q), SessionAction(controller, [=] {
+ 			DecryptMessage(controller, id);
+ 		}), &st::menuIconLock);
+-	} else if (const auto media = item->media()) {
+-		if (const auto document = media->document()) {
+-			if (document->filename() == u"message.teleenc"_q) {
+-				const auto id = item->fullId();
+-				menu->addAction(Lower(u"Decrypt file"_q), SessionAction(controller, [=] {
+-					if (const auto resolved = controller->session().data().message(id)) {
+-						ShowSealedFileOpen(controller, resolved);
+-					}
+-				}), &st::menuIconFile);
++	}
++	const auto media = item->media();
++	const auto document = media ? media->document() : nullptr;
++	if (document && document->filename() == u"message.teleenc"_q) {
++		const auto id = item->fullId();
++		const auto open = [=](SealedFileAction action) {
++			const auto resolved = controller->session().data().message(id);
++			if (resolved && resolved->media() && resolved->media()->document() == document) {
++				ShowSealedFileOpen(controller, resolved, action);
+ 			}
+-		}
++		};
++		menu->addAction(Lower(u"Decrypt file"_q), SessionAction(controller, [=] {
++			open(SealedFileAction::Decrypt);
++		}), &st::menuIconFile);
++		menu->addAction(Lower(u"Save decrypted file"_q), SessionAction(controller, [=] {
++			open(SealedFileAction::SaveAs);
++		}), &st::menuIconDownload);
+ 	}
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_attachments.cpp b/Telegram/SourceFiles/tele/tele_sealed_attachments.cpp
+index 8b5525d5441908869e2b152ba5f0db959e2d31ba..42c2a9d06014b8612b6a99b6d02ec9bbcdddda72 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_attachments.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_attachments.cpp
+@@ -14,6 +14,7 @@
+ #include "data/data_user.h"
+ #include "history/history.h"
+ #include "history/history_item.h"
++#include "history/history_item_components.h"
+ #include "main/main_session.h"
+ #include "platform/platform_file_utilities.h"
+ #include "settings/settings_common.h"
+@@ -101,6 +102,7 @@ struct OpenState {
+ 	bool active = true;
+ 	bool processing = false;
+ 	bool ownDownload = false;
++	bool choosingPath = false;
+ };
+ 
+ [[nodiscard]] std::optional<QByteArray> ReadFile(
+@@ -344,51 +346,49 @@ void SendBox(
+ 	return std::nullopt;
+ }
+ 
+-void ShowPlainFile(
++[[nodiscard]] bool WriteDecryptedFile(const QString &path, const QByteArray &bytes) {
++	auto output = QSaveFile(path);
++	return output.open(QIODevice::WriteOnly)
++		&& output.write(bytes) == bytes.size()
++		&& output.commit();
++}
++
++void SavePlainFile(
+ 		not_null<Ui::GenericBox*> box,
+-		not_null<Window::SessionController*> controller,
++		base::weak_ptr<Window::SessionController> controller,
+ 		const std::shared_ptr<OpenState> &state,
+-		not_null<Ui::FlatLabel*> label) {
+-	const auto &file = *state->plain->file;
+-	label->setText(Lower(Plural(
+-		u"Decrypted file: %1 (%2 byte)."_q,
+-		u"Decrypted file: %1 (%2 bytes)."_q,
+-		file.bytes.size()))
+-		.arg(file.name)
+-		.arg(file.bytes.size()));
+-	box->clearButtons();
+-	AddFileAction(box, Lower(u"Save decrypted file..."_q), &st::menuIconDownload, [=] {
+-		if (!state->active || !state->plain || !state->plain->file) {
+-			return;
+-		}
+-		FileDialog::GetWritePath(
+-			box.get(),
+-			Lower(u"Save decrypted file"_q),
+-			FileDialog::AllFilesFilter(),
+-			state->plain->file->name,
+-			crl::guard(box, [=](QString &&path) {
+-				if (path.isEmpty() || !state->active || !state->plain) {
+-					return;
+-				}
+-				auto output = QSaveFile(path);
+-				const auto &bytes = state->plain->file->bytes;
+-				if (!output.open(QIODevice::WriteOnly)
+-					|| output.write(bytes) != bytes.size()
+-					|| !output.commit()) {
+-					controller->showToast(Lower(u"The decrypted file could not be saved."_q));
+-					return;
+-				}
+-				Platform::File::PostprocessDownloaded(path);
+-				controller->showToast(Lower(u"Decrypted file saved."_q));
+-			}));
+-	});
+-	box->addButton(rpl::single(Lower(u"Close"_q)), [=] { box->closeBox(); });
++		Fn<bool()> current) {
++	if (state->choosingPath || !current() || !state->plain || !state->plain->file) {
++		return;
++	}
++	state->choosingPath = true;
++	FileDialog::GetWritePath(
++		box.get(),
++		Lower(u"Save decrypted file"_q),
++		FileDialog::AllFilesFilter(),
++		state->plain->file->name,
++		crl::guard(box, [=](QString &&path) {
++			state->choosingPath = false;
++			const auto window = controller.get();
++			if (path.isEmpty() || !window || !current()
++				|| !state->plain || !state->plain->file) {
++				return;
++			}
++			if (!WriteDecryptedFile(path, state->plain->file->bytes)) {
++				window->showToast(Lower(u"The decrypted file could not be saved."_q));
++				return;
++			}
++			Platform::File::PostprocessDownloaded(path);
++			window->showToast(Lower(u"Decrypted file saved."_q));
++		}),
++		crl::guard(box, [=] { state->choosingPath = false; }));
+ }
+ 
+ void OpenBox(
+ 		not_null<Ui::GenericBox*> box,
+ 		not_null<Window::SessionController*> controller,
+-		FullMsgId itemId) {
++		FullMsgId itemId,
++		SealedFileAction action) {
+ 	const auto session = &controller->session();
+ 	const auto item = session->data().message(itemId);
+ 	const auto peer = item ? item->history()->peer->asUser() : nullptr;
+@@ -396,8 +396,8 @@ void OpenBox(
+ 	box->setWidth(st::boxWideWidth);
+ 	box->setMaxHeight(st::boxMaxListHeight);
+ 	box->setTitle(rpl::single(Lower(u"Encrypted file"_q)));
+-	box->addButton(rpl::single(Lower(u"Close"_q)), [=] { box->closeBox(); });
+ 	if (!peer || !document || !SealedPeerAllowed(peer)
++		|| item->Get<HistoryMessageForwarded>() || document->filename() != u"message.teleenc"_q
+ 		|| document->size <= 0 || document->size > kCiphertextLimit
+ 		|| document->hasWebLocation() || !document->hasRemoteLocation()) {
+ 		controller->showToast(Lower(u"This encrypted file is unavailable or too large."_q));
+@@ -433,6 +433,21 @@ void OpenBox(
+ 		Lower(u"Loading the encrypted file..."_q),
+ 		st::boxLabel));
+ 	label->setBreakEverywhere(true);
++	const auto current = [=] {
++		const auto window = controllerWeak.get();
++		const auto owner = sessionWeak.get();
++		if (!state->active || !window || !owner || &window->session() != owner
++			|| SealedAutomaticEpoch() != epoch || !SealedPeerAllowed(peer)) {
++			return false;
++		}
++		const auto resolved = owner->data().message(itemId);
++		return resolved && resolved->from()->id == from && !resolved->Get<HistoryMessageForwarded>()
++			&& resolved->media() && resolved->media()->document() == document;
++	};
++	const auto choosePath = [=] { SavePlainFile(box, controllerWeak, state, current); };
++	const auto save = box->addButton(rpl::single(Lower(u"Save as"_q)), choosePath);
++	save->setDisabled(true);
++	box->addButton(rpl::single(Lower(u"Close"_q)), [=] { box->closeBox(); });
+ 	const auto clear = [=] {
+ 		if (!state->active) {
+ 			return;
+@@ -480,7 +495,7 @@ void OpenBox(
+ 			crl::on_main(weak, [=] {
+ 				const auto strong = weak.get();
+ 				const auto window = controllerWeak.get();
+-				if (!strong || !window || !state->active || SealedAutomaticEpoch() != epoch) {
++				if (!strong || !window || !current()) {
+ 					return;
+ 				}
+ 				strong->showLoading(false);
+@@ -489,7 +504,17 @@ void OpenBox(
+ 					return;
+ 				}
+ 				state->plain = result;
+-				ShowPlainFile(strong, window, state, label);
++				const auto &file = *result->file;
++				label->setText(Lower(Plural(
++					u"Decrypted file: %1 (%2 byte)."_q,
++					u"Decrypted file: %1 (%2 bytes)."_q,
++					file.bytes.size()))
++					.arg(file.name)
++					.arg(file.bytes.size()));
++				save->setDisabled(false);
++				if (action == SealedFileAction::SaveAs) {
++					choosePath();
++				}
+ 			});
+ 		});
+ 	};
+@@ -551,8 +576,9 @@ void ShowSealedFileSend(
+ 
+ void ShowSealedFileOpen(
+ 		not_null<Window::SessionController*> controller,
+-		not_null<HistoryItem*> item) {
+-	controller->show(Box(OpenBox, controller, item->fullId()));
++		not_null<HistoryItem*> item,
++		SealedFileAction action) {
++	controller->show(Box(OpenBox, controller, item->fullId(), action));
+ }
+ 
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_attachments.h b/Telegram/SourceFiles/tele/tele_sealed_attachments.h
+index f9b558af2d69fbb3fc22741c90ec81894d35a56f..90dd426b16da575be54e8b08e4d5f0a4056645ec 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_attachments.h
++++ b/Telegram/SourceFiles/tele/tele_sealed_attachments.h
+@@ -9,11 +9,17 @@ class SessionController;
+ 
+ namespace Tele {
+ 
++enum class SealedFileAction {
++	Decrypt,
++	SaveAs,
++};
++
+ void ShowSealedFileSend(
+ 	not_null<Window::SessionController*> controller,
+ 	not_null<UserData*> peer);
+ void ShowSealedFileOpen(
+ 	not_null<Window::SessionController*> controller,
+-	not_null<HistoryItem*> item);
++	not_null<HistoryItem*> item,
++	SealedFileAction action);
+ 
+ }
