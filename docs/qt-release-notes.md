@@ -1,4 +1,4 @@
-QT 7.5.3.1 for Windows x64
+QT 7.5.3.2 for Windows x64
 
 Based on Telegram Desktop 7.5.3 and Tele 33.
 
@@ -12,4 +12,4 @@ QT disables app diagnostic logs, crash reports and freeze dumps, and removes Tel
 
 **Update QT** through **Settings → QT → Updates → Check for updates**, then choose **Restart to update**.
 
-**Install on Windows** by extracting `qt-v7.5.3.1-win64.zip` and opening `QT.exe`. QT signs its update manifest. Windows may show an unknown publisher because the executable has no Authenticode signature.
+**Install on Windows** by extracting `qt-v7.5.3.2-win64.zip` and opening `QT.exe`. QT signs its update manifest. Windows may show an unknown publisher because the executable has no Authenticode signature.
