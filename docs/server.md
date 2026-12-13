@@ -1,4 +1,6 @@
-# tele server
+# Tele server
+
+**QT no longer uses this service.** The following reference describes upstream Tele. See [QT connection privacy](launch-flags.md) for current behavior.
 
 tele can pull extra account data, like checkmarks, custom verification, scam / fake marks and support marks, from an optional server (settings → tele → server). it only ever downloads one public list and never tells the server which accounts you look at. the list is hashed, so it can't just be read off as a list of accounts. tele checks it every 10 minutes, and "refresh now" fetches it right away. leave the field empty to turn it off. "clear cached data" drops the list tele saved, so the marks disappear until the next fetch.
 

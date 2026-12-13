@@ -1,9 +1,25 @@
-# launch flags
+# Connection privacy
 
-start tele with any of these to keep it off the network on its own for that launch. telegram's own connection works as usual, and your settings stay as they are.
+Open **Settings → QT → Privacy → Devices**. All three controls start off and apply to all accounts on this device.
 
-- `-noteleserver`: nothing goes to the tele server: no checkmark or other mark updates (the saved ones still show) and no crash reports.
-- `-noteleupdate`: no update checks, no downloads, no what's new.
-- `-teleoffline`: both of the above, and every other outside service is off too: calcmula, ton prices of collectibles (gram.rin.ms), the gift studio, fake upgrades and the gift grid (their parts come from api.changes.tg), view as tl doesn't open inside tele (schema.jppgr.am), and scripts installed from a link aren't checked for updates. features that only use telegram, like gif and video conversion, link previews and shots, keep working.
+| Control | Effect | When it applies |
+|---|---|---|
+| Reduce connection details | Sends a generic desktop name, OS family and app language. Omits time zone, OS version and CPU type from session initialization. | After restart |
+| Require a proxy for Telegram messages | Blocks Telegram messaging connections, including sign-in and media, unless a SOCKS5, HTTP or MTProto proxy is selected by IP address. Hostnames and automatic system proxy settings do not qualify. | After restart |
+| Hide IP in private calls | Requires a relay for one-to-one calls. Calls fail when a relay is unavailable. | New calls |
 
-the flags stay on when tele restarts itself, like after an update. on windows, add them to a shortcut after `tele.exe`; on linux, `./tele -teleoffline`; on macos, `open -a tele --args -teleoffline`. a shortcut with `-noteleserver` keeps even the very first launch away from the tele server. to turn the server off for good, empty its field in settings.
+Configure an IP-based proxy in **Settings → Advanced → Connection type** before enabling the proxy requirement. If you lose connectivity, change the selected proxy or switch off the requirement and restart.
+
+Telegram still receives the account identity, app version and language, and can observe connection timing. A proxy or call relay can see the address you connect from. The messaging proxy requirement does not route calls, updates, scripts or embedded web pages. Group calls are outside the private-call setting.
+
+## Launch flags
+
+- `-noteleupdate` disables QT update requests for this launch.
+- `-teleoffline` also disables integrated third-party services such as remote calculations and script update checks. Telegram can still connect.
+- `-noteleserver` remains accepted for compatibility. QT no longer connects to the Tele badge, notice or crash service.
+
+The flags persist across an app-initiated restart. Add them after `QT.exe` in a Windows shortcut, or run `./QT/QT -teleoffline` on Linux.
+
+## Local data
+
+QT disables its diagnostic logs, crash reports and freeze dumps. It keeps account sessions, cached chats and media, and any edit or deletion history you choose to save. Older records are left in place. Your operating system, external apps, scripts and websites can keep their own records.
