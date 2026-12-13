@@ -15,6 +15,27 @@ ROOT = Path(__file__).resolve().parents[1]
 TABLE_PATCH = ("tdesktop", "fix-table-cells-grow-to-fit-their-wrapped-text.patch")
 TABLE_PATCH_BLOB = "dc8d5b2be3138ffcf5f782e162792408c1e273c7"
 TABLE_LAYOUT = "Telegram/SourceFiles/iv/markdown/iv_markdown_article_layout_blocks.cpp"
+TELE_33_TREE = "b3278a43b852747ab917cb6772b03154b0dc7b66"
+TELE_33_EXCLUSIONS = {
+    "tdesktop/0396-feat-the-update-button-in-tele-settings-checks-and-i.patch":
+        "3e21008c7e484a4ab4b9564f00af707088ec2d24",
+    "tdesktop/0397-feat-check-for-updates-from-tele-s-channel-posts.patch":
+        "a9f4a9a4704d08356b6254544bbacefa40d15c5b",
+    "tdesktop/0400-fix-clearer-update-progress-and-a-sharp-icon-on-the-.patch":
+        "f759f4becc1b7bb0cbf4ee2a446b22fc8eb1972c",
+    "tdesktop/0409-feat-tele-tells-its-support-app-its-version-and-os.patch":
+        "ce8db6dba018e17ddcbcf18022ca82ae510bdf94",
+    "tdesktop/0410-feat-open-tele-support-from-settings.patch":
+        "8d261fb068b8cc8c209e6ff2903571d94631c94f",
+    "tdesktop/0413-feat-tele-s-mascot-in-settings-and-empty-pages.patch":
+        "f5216799c6e8fc6ee7a5a25a296a6125dc1bfc44",
+    "tdesktop/0414-feat-animated-mascot-in-what-s-new-and-about-tele.patch":
+        "0ca90b2e016f9abaf899201663b18f4514bce1b9",
+    "tdesktop/0415-feat-offline-demo-mode-for-recording-tips.patch":
+        "d99c06a78669beccfcaa94e6f830086ecad2d87d",
+    "tdesktop/0440-feat-pick-the-download-folder-and-delete-old-downloa.patch":
+        "a8ba2fabf6c904292a4581fbc94d38e4cc727ad2",
+}
 
 
 def github_api(*args):
@@ -86,6 +107,15 @@ def check_missing_patches(pinned_tree):
     if not expected:
         raise ValueError("The recorded Tele patch inventory is empty")
     missing = expected - actual
+    excluded = 0
+    if pinned_tree == TELE_33_TREE:
+        for row in patches:
+            path = row["path"]
+            subject = patch_name(path)
+            if (missing[subject] and expected[subject] == 1
+                    and path in TELE_33_EXCLUSIONS and row.get("sha") == TELE_33_EXCLUSIONS[path]):
+                del missing[subject]
+                excluded += 1
     absorbed = 0
     if missing[TABLE_PATCH] and expected[TABLE_PATCH] == 1:
         row = next(row for row in patches if patch_name(row["path"]) == TABLE_PATCH)
@@ -94,7 +124,7 @@ def check_missing_patches(pinned_tree):
             absorbed = 1
     if missing:
         raise ValueError("QT is missing tracked Tele patches: " + ", ".join(f"{p}/{s}" for p, s in sorted(missing)))
-    return expected.total() - absorbed, absorbed
+    return expected.total() - absorbed - excluded, absorbed, excluded
 
 
 def read_pin(text):
@@ -124,13 +154,16 @@ def report(pin, pinned_tree, latest, stable_tree, main_tree, reviewed_main=None,
 
 def main():
     pin, pinned_tree, reviewed_main = read_pin((ROOT / "TELE_UPSTREAM").read_text(encoding="utf-8"))
-    carried, absorbed = check_missing_patches(pinned_tree)
+    carried, absorbed, excluded = check_missing_patches(pinned_tree)
     latest = api("releases/latest")["tag_name"]
     head = api("git/ref/heads/main")["object"]["sha"]
     if not re.fullmatch(r"[0-9a-f]{40}", head):
         raise ValueError("Could not identify Tele's main commit")
     messages, summary = report(pin, pinned_tree, latest, patch_tree(latest), patch_tree(head), reviewed_main, head)
-    summary += f"\n\nQT carries {carried} of {carried + absorbed} recorded Tele patch subjects."
+    summary += f"\n\nQT carries {carried} of {carried + absorbed + excluded} recorded Tele patch subjects."
+    if excluded:
+        noun = "patch" if excluded == 1 else "patches"
+        summary += f" QT intentionally excludes {excluded} reviewed Tele 33 {noun}."
     if absorbed:
         summary += " The wrapped-table-text fix is verified in the pinned Telegram Desktop source."
     for message in messages:

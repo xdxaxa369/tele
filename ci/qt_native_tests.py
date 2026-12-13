@@ -27,11 +27,24 @@ def available_targets(source, build, pin):
     cmake = (source / "Telegram" / "CMakeLists.txt").read_text(encoding="utf-8")
     declared = set(re.findall(r"^include\(cmake/(test_\w+)\.cmake\)$", cmake, re.MULTILINE))
     targets = [target for target in TARGETS if target in declared and target in platform_targets]
-    if pin == "v7.5.2" and set(targets) != platform_targets:
-        raise ValueError("Missing 7.5.2 native test targets: " + ", ".join(sorted(platform_targets - declared)))
-    if pin == "v7.5.2" and os.name != "nt":
+    if pin in ("v7.5.2", "v7.5.3") and set(targets) != platform_targets:
+        raise ValueError(f"Missing {pin} native test targets: " + ", ".join(sorted(platform_targets - declared)))
+    if pin in ("v7.5.2", "v7.5.3") and os.name != "nt":
         targets.append("test_update_verify")
     return targets
+
+
+def check_profile(profile):
+    data = profile / "tdata"
+    if not all((data / item).is_file() for item in ("settingss", "key_datas")):
+        raise ValueError("QT did not initialize the supplied profile")
+    forbidden = {"log.txt", "test_log.txt", "debuglogs", "last_openal_log.txt", "tdata/working", "tdata/freeze",
+                 "tdata/dumps", "tdata/withdebug"}
+    for entry in profile.rglob("*"):
+        name = entry.relative_to(profile).as_posix().lower()
+        if name in forbidden or name.startswith("log_start") or name.endswith((".log", ".dmp", ".mdmp")):
+            raise ValueError("QT created a diagnostic file or directory in the fresh profile")
+    print("Fresh profile initialized without diagnostic logs or dumps.")
 
 
 def check(source, config, pin, build=None, build_only=False):
@@ -70,11 +83,16 @@ if __name__ == "__main__":
     root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser()
     parser.add_argument("source", type=Path)
-    parser.add_argument("config")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("config", nargs="?")
+    mode.add_argument("--check-profile", action="store_true", help="check a freshly launched QT profile")
     parser.add_argument("--build-dir", type=Path)
     parser.add_argument("--build-only", action="store_true", help="verify cross-compiled test executables without launching them")
     args = parser.parse_args()
     try:
-        check(args.source.resolve(), args.config, (root / "UPSTREAM").read_text().strip(), args.build_dir, args.build_only)
+        if args.check_profile:
+            check_profile(args.source.resolve())
+        else:
+            check(args.source.resolve(), args.config, (root / "UPSTREAM").read_text().strip(), args.build_dir, args.build_only)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(str(error))

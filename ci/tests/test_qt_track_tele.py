@@ -63,7 +63,7 @@ class TeleTrackingTests(unittest.TestCase):
         tree, reviewed, head = "a" * 40, "b" * 40, "c" * 40
         responses = {"releases/latest": {"tag_name": "v1"}, "git/ref/heads/main": {"object": {"sha": head}}}
         with tempfile.TemporaryDirectory() as directory, patch.object(tracker, "ROOT", Path(directory)), \
-                patch.object(tracker, "check_missing_patches", return_value=(1, 0)), \
+                patch.object(tracker, "check_missing_patches", return_value=(1, 0, 9)), \
                 patch.object(tracker, "api", side_effect=responses.__getitem__), \
                 patch.object(tracker, "patch_tree", return_value=tree) as trees, \
                 patch.dict(tracker.os.environ, {"GITHUB_STEP_SUMMARY": ""}), redirect_stdout(StringIO()) as output:
@@ -71,6 +71,9 @@ class TeleTrackingTests(unittest.TestCase):
             tracker.main()
         self.assertEqual([call.args for call in trees.call_args_list], [("v1",), (head,)])
         self.assertIn(f"/compare/{reviewed}...{head}", output.getvalue())
+        self.assertIn("carries 1 of 10", output.getvalue())
+        self.assertIn("intentionally excludes 9", output.getvalue())
+        self.assertNotIn("wrapped-table-text", output.getvalue())
 
     def test_github_transport_failure_retries_once(self):
         failed = subprocess.CompletedProcess([], 1, b"", b"error connecting to api.github.com")
@@ -109,8 +112,39 @@ class TeleTrackingTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "ui/feat-badge.patch"):
                     tracker.check_missing_patches("a")
                 (folder / "0099-feat-badge.patch").touch()
-                self.assertEqual(tracker.check_missing_patches("a"), (1, 0))
+                self.assertEqual(tracker.check_missing_patches("a"), (1, 0, 0))
                 fetch.assert_not_called()
+
+    def test_only_reviewed_tele_33_exclusions_are_accepted(self):
+        files = tracker.TELE_33_EXCLUSIONS
+        self.assertEqual({int(Path(path).name[:4]) for path in files}, {396, 397, 400, 409, 410, 413, 414, 415, 440})
+        rows = [{"type": "blob", "path": path, "sha": sha} for path, sha in files.items()]
+        rows.append({"type": "blob", "path": "tdesktop/0401-fix-kept-messages.patch"})
+        with tempfile.TemporaryDirectory() as directory, patch.object(tracker, "ROOT", Path(directory)), \
+                patch.object(tracker, "api", return_value={"truncated": False, "tree": rows}):
+            local = tracker.ROOT / "patches" / "tdesktop"
+            local.mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError, "fix-kept-messages"):
+                tracker.check_missing_patches(tracker.TELE_33_TREE)
+            (local / "0010-fix-kept-messages.patch").touch()
+            self.assertEqual(tracker.check_missing_patches(tracker.TELE_33_TREE), (1, 0, 9))
+            with self.assertRaises(ValueError):
+                tracker.check_missing_patches("a" * 40)
+            (local / Path(rows[0]["path"]).name).touch()
+            self.assertEqual(tracker.check_missing_patches(tracker.TELE_33_TREE), (2, 0, 8))
+
+    def test_changed_or_ambiguous_exclusions_fail(self):
+        path, blob = next(iter(tracker.TELE_33_EXCLUSIONS.items()))
+        row = {"type": "blob", "path": path, "sha": blob}
+        renamed = dict(row, path="tdesktop/0999-" + tracker.patch_name(path)[1])
+        for rows in ([dict(row, sha="a" * 40)], [dict(row, sha=None)], [renamed],
+                     [dict(row, path="tdesktop/0396-another.patch")], [row, renamed],
+                     [dict(row, path=path.replace("tdesktop/", "ui/"))]):
+            inventory = {"truncated": False, "tree": rows}
+            with self.subTest(rows=rows), tempfile.TemporaryDirectory() as directory, \
+                    patch.object(tracker, "ROOT", Path(directory)), patch.object(tracker, "api", return_value=inventory):
+                with self.assertRaisesRegex(ValueError, "missing tracked Tele patches"):
+                    tracker.check_missing_patches(tracker.TELE_33_TREE)
 
     def check_table(self, source=b"after\n", blob=tracker.TABLE_PATCH_BLOB, present=False, extra=None):
         folder, name = tracker.TABLE_PATCH
@@ -139,10 +173,10 @@ class TeleTrackingTests(unittest.TestCase):
             return counts
 
     def test_absorbed_patch_verified_against_upstream(self):
-        self.assertEqual(self.check_table(), (0, 1))
+        self.assertEqual(self.check_table(), (0, 1, 0))
 
     def test_carried_table_patch_needs_no_upstream_files(self):
-        self.assertEqual(self.check_table(present=True), (1, 0))
+        self.assertEqual(self.check_table(present=True), (1, 0, 0))
 
     def test_upstream_reverted_table_fix(self):
         with self.assertRaisesRegex(ValueError, "fix-table-cells"):

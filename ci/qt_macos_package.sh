@@ -67,14 +67,29 @@ finish() {
   hdiutil detach -quiet "$mount"
 }
 trap finish EXIT
-for ((i=0; i<90; i++)); do
-  kill -0 "$pid"
-  if grep -Fq 'Application Info: showing.' "$profile"/DebugLogs/log*.txt 2>/dev/null; then
-    break
-  fi
-  sleep 1
-done
-grep -Fq 'Application Info: showing.' "$profile"/DebugLogs/log*.txt
-sleep 3
+xcrun swift - "$pid" <<'SWIFT'
+import CoreGraphics
+import Darwin
+import Foundation
+
+let pid = Int32(CommandLine.arguments[1])!
+func hasWindow() -> Bool {
+    let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+    return windows.contains {
+        ($0[kCGWindowOwnerPID as String] as? Int32) == pid && ($0[kCGWindowLayer as String] as? Int) == 0
+    }
+}
+for _ in 0..<90 {
+    if kill(pid, 0) != 0 { exit(1) }
+    if hasWindow() {
+        sleep(3)
+        if hasWindow() { exit(0) }
+    }
+    sleep(1)
+}
+print("QT did not keep a window open.")
+exit(1)
+SWIFT
 kill -0 "$pid"
+python3 tele/ci/qt_native_tests.py "$profile" --check-profile
 (cd "$dist" && shasum -a 256 "$TAG-macos.zip" "$TAG-macos.dmg" > SHA256SUMS && shasum -a 256 -c SHA256SUMS)

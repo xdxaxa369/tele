@@ -84,6 +84,7 @@ jobs:
           mkdir -p "$TBUILD/Libraries"
           git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$upstream" \
             --recurse-submodules --shallow-submodules https://github.com/telegramdesktop/tdesktop.git "$TBUILD/tdesktop"
+          [[ "$(git -C "$TBUILD/tdesktop" rev-parse HEAD)" == 2ace1e894515be4cf8c9e9c69347346404effe42 ]]
           git config --global user.name "github-actions[bot]"
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
           python tele/tele.py --tdesktop "$TBUILD/tdesktop" apply
@@ -307,19 +308,28 @@ jobs:
               } | ForEach-Object FullName | Sort-Object
             }
             $before = & $outsideProfile
-            $process = Start-Process -FilePath $exe -WorkingDirectory $stage -ArgumentList '-debug','-teleoffline' -WindowStyle Hidden -PassThru
+            $process = Start-Process -FilePath $exe -WorkingDirectory $stage -ArgumentList '-debug','-teleoffline' -PassThru
             $deadline = [datetime]::UtcNow.AddSeconds(90)
             do {
               if ($process.HasExited) { throw "The application exited during startup ($($process.ExitCode))." }
-              $ready = (Test-Path "$profile/tdata" -PathType Container) -and
-                (Select-String -Path "$profile/DebugLogs/log*.txt" -Pattern 'Application Info: showing.' -SimpleMatch -Quiet -ErrorAction SilentlyContinue)
+              $process.Refresh()
+              $ready = (Test-Path "$profile/tdata/settingss" -PathType Leaf) -and
+                (Test-Path "$profile/tdata/key_datas" -PathType Leaf) -and
+                $process.MainWindowHandle -ne [IntPtr]::Zero -and
+                $process.WaitForInputIdle(1000) -and $process.Responding
               if ($ready -and (Test-QtRegistration)) { break }
               Start-Sleep -Seconds 1
             } while ([datetime]::UtcNow -lt $deadline)
-            if (!$ready) { throw 'The application did not reach its first window with the portable profile.' }
+            if (!$ready) { throw 'The application did not initialize its portable profile and message loop.' }
             if (!(Test-QtRegistration)) { throw 'The quantum-tele link registrations did not point to the packaged executable.' }
             Start-Sleep -Seconds 3
-            if ($process.HasExited) { throw 'The application exited after creating its first window.' }
+            $process.Refresh()
+            if ($process.HasExited -or $process.MainWindowHandle -eq [IntPtr]::Zero -or
+                !$process.WaitForInputIdle(1000) -or !$process.Responding) {
+              throw 'The application did not stay open and responsive.'
+            }
+            python tele/ci/qt_native_tests.py "$profile" --check-profile
+            if ($LASTEXITCODE -ne 0) { throw 'Portable profile verification failed.' }
             if (Compare-Object $before (& $outsideProfile)) { throw 'The application created files outside the portable profile in the staging directory.' }
           } finally {
             if ($process -and !$process.HasExited) {
