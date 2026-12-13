@@ -1,8 +1,8 @@
 # releases
 
-all 496 patches, newest release first. [features](features.md) groups them by settings page.
+all 497 patches, newest release first. [features](features.md) groups them by settings page.
 
-### QT (Quantum-Tele) v7.5.3.1
+### QT (Quantum-Tele) v7.5.3.2
 
 Based on Telegram Desktop 7.5.3 and Tele 33. QT keeps its signed updater and excludes Tele’s support mini-app, update prompts, mascot, demo and download tracking.
 
@@ -24,6 +24,7 @@ Earlier rows describe the original patches. QT disables their diagnostic histori
 | [471](../patches/tdesktop/0471-fix-silence-helper-and-passkey-errors-and-remove-the.patch) | silence helper and passkey diagnostics and remove the crash upload address | always on |
 | [472](../patches/tdesktop/0472-fix-keep-isolated-test-profiles-from-changing-window.patch) | keep Windows shortcuts unchanged for isolated profiles that skip URL registration | always on |
 | [473](../patches/tdesktop/0473-fix-translate-privacy-search-terms-and-update-errors.patch) | translate privacy search terms and updater errors in Russian and Ukrainian | always on |
+| [474](../patches/tdesktop/0474-fix-draw-script-and-notification-rows-on-telegram-de.patch) | draw script and notification rows with the current desktop renderer | always on |
 | [1021](../patches/Telegram/ThirdParty/tgcalls/0001-fix-keep-private-and-group-call-diagnostics-out-of-t.patch) | silence private and group call diagnostics in the call library | with 461 |
 | [1022](../patches/Telegram/ThirdParty/tgcalls/0002-feat-enforce-relay-only-ice-candidates-for-private-c.patch) | allow only relay candidates for private calls in the call library | with 469 |
 | [1023](../patches/Telegram/ThirdParty/tgcalls/0003-fix-skip-call-network-histories-when-statistics-are-.patch) | skip network history in the call library when statistics are disabled | with 461 |
