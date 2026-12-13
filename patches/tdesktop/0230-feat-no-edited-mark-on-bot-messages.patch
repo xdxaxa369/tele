@@ -1,0 +1,212 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 4 Oct 2026 13:50:15 +0300
+Subject: [PATCH] feat: no edited mark on bot messages
+
+---
+ Telegram/CMakeLists.txt                       |  2 +
+ .../history/view/history_view_message.cpp     |  4 +-
+ .../SourceFiles/settings/settings_tele.cpp    |  4 ++
+ Telegram/SourceFiles/tele/tele_bot_edited.cpp | 50 +++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_bot_edited.h   |  9 ++++
+ Telegram/SourceFiles/tele/tele_options.cpp    | 15 ++++++
+ Telegram/SourceFiles/tele/tele_options.h      |  3 ++
+ .../SourceFiles/tele/tele_settings_io.cpp     |  1 +
+ 8 files changed, 87 insertions(+), 1 deletion(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_bot_edited.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_bot_edited.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 13fd407eabf590584c0c0571678de383e39b2afa..347157dfe89126c10dde2bffc59ff58a9ad6f1c3 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -2990,6 +2990,8 @@ PRIVATE
+     tele/tele_bookmarks.h
+     tele/tele_bookmarks_box.cpp
+     tele/tele_bookmarks_box.h
++    tele/tele_bot_edited.cpp
++    tele/tele_bot_edited.h
+     tele/tele_build.cpp
+     tele/tele_build.h
+     tele/tele_bubble_badges.cpp
+diff --git a/Telegram/SourceFiles/history/view/history_view_message.cpp b/Telegram/SourceFiles/history/view/history_view_message.cpp
+index 231debde3cc0ae78c04926a128fd7d9e60a20e95..3322ca23fe01c959c402926655a08c1bd66dc0d9 100644
+--- a/Telegram/SourceFiles/history/view/history_view_message.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_message.cpp
+@@ -66,6 +66,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/painter.h"
+ #include "ui/unread_badge.h"
+ #include "window/window_session_controller.h"
++#include "tele/tele_bot_edited.h"
+ #include "tele/tele_bubble_badges.h"
+ #include "tele/tele_code_lines.h"
+ #include "tele/tele_deleted.h"
+@@ -7486,7 +7487,8 @@ void Message::refreshInfoSkipBlock(HistoryItem *textItem) {
+ TimeId Message::displayedEditDate() const {
+ 	const auto item = data();
+ 	const auto overrided = media() && media()->overrideEditedDate();
+-	if (item->hideEditedBadge() && !overrided) {
++	if ((item->hideEditedBadge() || Tele::HidesEditedMark(item))
++		&& !overrided) {
+ 		return TimeId(0);
+ 	} else if (const auto edited = displayedEditBadge()) {
+ 		return edited->date;
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index b559aca69fb78cb953e873e69165b7bc6b55a863..e81cfbe505aa13a97c672fd2176f78f53715fd5d 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3517,6 +3517,10 @@ void FillBots(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionStartParam,
+ 		{ u"deep link"_q, u"payload"_q, u"referral"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionHideBotEdited,
++		{ u"edited"_q, u"bot"_q });
+ 	AddSkip(builder);
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_bot_edited.cpp b/Telegram/SourceFiles/tele/tele_bot_edited.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..dc791a6da3a40b5e1f4beeb0b2fccfd26985e159
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_bot_edited.cpp
+@@ -0,0 +1,50 @@
++#include "tele/tele_bot_edited.h"
++
++#include "data/data_session.h"
++#include "data/data_user.h"
++#include "history/history.h"
++#include "history/history_item.h"
++#include "history/history_item_components.h"
++#include "history/view/history_view_element.h"
++#include "tele/tele_ignored.h"
++#include "tele/tele_options.h"
++
++namespace Tele {
++namespace {
++
++void RefreshViews() {
++	auto items = base::flat_set<not_null<HistoryItem*>>();
++	EnumerateViews([&](not_null<HistoryView::Element*> view) {
++		const auto item = view->data();
++		if (item->Get<HistoryMessageEdited>()) {
++			items.emplace(item);
++		}
++	});
++	for (const auto item : items) {
++		item->history()->owner().requestItemViewRefresh(item);
++	}
++}
++
++void EnsureWatching() {
++	static const auto lifetime = [] {
++		auto result = std::make_unique<rpl::lifetime>();
++		HideBotEditedChanges() | rpl::on_next([] {
++			RefreshViews();
++		}, *result);
++		return result;
++	}();
++}
++
++} // namespace
++
++bool HidesEditedMark(not_null<const HistoryItem*> item) {
++	EnsureWatching();
++	if (!HideBotEdited()) {
++		return false;
++	}
++	const auto from = item->from();
++	const auto user = from->asUser();
++	return (user && user->isBot()) || item->viaBot();
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_bot_edited.h b/Telegram/SourceFiles/tele/tele_bot_edited.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..9b3b40abb67b8f5a704e660fd0ffa76522eaae64
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_bot_edited.h
+@@ -0,0 +1,9 @@
++#pragma once
++
++class HistoryItem;
++
++namespace Tele {
++
++[[nodiscard]] bool HidesEditedMark(not_null<const HistoryItem*> item);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 5ed13defc7ff9650fefc8d48e8beadb3b5859222..dafca8ef3f6c77e54cd23810cc2d5f2231067388 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -132,6 +132,7 @@ const char kOptionDoubleEnterSend[] = "tele-double-enter-send";
+ const char kOptionInlineWithoutVia[] = "tele-inline-without-via";
+ const char kOptionInlineAsText[] = "tele-inline-as-text";
+ const char kOptionStartParam[] = "tele-start-param";
++const char kOptionHideBotEdited[] = "tele-hide-bot-edited";
+ const char kOptionNoRichPastePrompt[] = "tele-no-rich-paste-prompt";
+ const char kOptionHideGiftButton[] = "tele-hide-gift-button";
+ const char kOptionSilentByDefault[] = "tele-silent-by-default";
+@@ -986,6 +987,12 @@ base::options::toggle StartParamOption({
+ 	.description = "On the start button of a bot opened by a link.",
+ });
+ 
++base::options::toggle HideBotEditedOption({
++	.id = kOptionHideBotEdited,
++	.name = "No edited mark on bot messages",
++	.description = "Bots edit their messages to update them.",
++});
++
+ base::options::toggle NoRichPastePromptOption({
+ 	.id = kOptionNoRichPastePrompt,
+ 	.name = "No rich message prompt on paste",
+@@ -2446,6 +2453,14 @@ rpl::producer<> ShowStartParamChanges() {
+ 	return StartParamOption.changes();
+ }
+ 
++bool HideBotEdited() {
++	return HideBotEditedOption.value();
++}
++
++rpl::producer<> HideBotEditedChanges() {
++	return HideBotEditedOption.changes();
++}
++
+ bool NoRichPastePrompt() {
+ 	return NoRichPastePromptOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 954e8b054a2e7565f27614a3414ac39442b9cb92..d1c25dde212ecc6c3290370f146ee1515501bb4b 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -127,6 +127,7 @@ extern const char kOptionDoubleEnterSend[];
+ extern const char kOptionInlineWithoutVia[];
+ extern const char kOptionInlineAsText[];
+ extern const char kOptionStartParam[];
++extern const char kOptionHideBotEdited[];
+ extern const char kOptionNoRichPastePrompt[];
+ extern const char kOptionHideGiftButton[];
+ extern const char kOptionSilentByDefault[];
+@@ -399,6 +400,8 @@ void ClearMessageMenuLegacy();
+ [[nodiscard]] bool InlineAsText();
+ [[nodiscard]] bool ShowStartParam();
+ [[nodiscard]] rpl::producer<> ShowStartParamChanges();
++[[nodiscard]] bool HideBotEdited();
++[[nodiscard]] rpl::producer<> HideBotEditedChanges();
+ [[nodiscard]] bool NoRichPastePrompt();
+ [[nodiscard]] bool HideGiftButton();
+ [[nodiscard]] rpl::producer<> HideGiftButtonChanges();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 89723eeae25ec4fabc5d78835d409c8a729a6a38..0a165adfb78aa01d43869c360faaee215ffe5276 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -109,6 +109,7 @@ struct Spec {
+ 		Toggle(kOptionCopyButtonData),
+ 		Toggle(kOptionInlineAsText),
+ 		Toggle(kOptionStartParam),
++		Toggle(kOptionHideBotEdited),
+ 		Toggle(kOptionAutoUpdate),
+ 		Toggle(kOptionShowChangelog),
+ 		Toggle(kOptionGroupQuickReplies),

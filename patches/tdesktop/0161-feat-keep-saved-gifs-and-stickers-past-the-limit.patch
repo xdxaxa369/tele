@@ -1,0 +1,736 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 30 Sep 2026 07:53:37 +0300
+Subject: [PATCH] feat: keep saved gifs and stickers past the limit
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ .../SourceFiles/api/api_toggling_media.cpp    |   3 +
+ .../chat_helpers/gifs_list_widget.cpp         |  10 +-
+ .../chat_helpers/stickers_list_widget.cpp     |   6 +-
+ .../data/stickers/data_stickers.cpp           |   6 +-
+ Telegram/SourceFiles/main/main_session.cpp    |   2 +
+ .../SourceFiles/settings/settings_tele.cpp    |   4 +
+ Telegram/SourceFiles/tele/tele_options.cpp    |  15 +
+ Telegram/SourceFiles/tele/tele_options.h      |   3 +
+ Telegram/SourceFiles/tele/tele_past_limit.cpp | 431 ++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_past_limit.h   |  23 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |   1 +
+ 12 files changed, 499 insertions(+), 7 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_past_limit.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_past_limit.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index c7afc87dd09955b64055943ffdcdd5e0cf1e6b34..5b4fa3daf2e998bf3f5baf68f36d4188c0add686 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3124,6 +3124,8 @@ PRIVATE
+     tele/tele_name_badges.h
+     tele/tele_options.cpp
+     tele/tele_options.h
++    tele/tele_past_limit.cpp
++    tele/tele_past_limit.h
+     tele/tele_peer_id.cpp
+     tele/tele_peer_id.h
+     tele/tele_phones.cpp
+diff --git a/Telegram/SourceFiles/api/api_toggling_media.cpp b/Telegram/SourceFiles/api/api_toggling_media.cpp
+index cf4fb8cd27c223824ac4652d4a88d430e861de8f..e874a67eaa53b707a600aae2f288344ec2a07dd8 100644
+--- a/Telegram/SourceFiles/api/api_toggling_media.cpp
++++ b/Telegram/SourceFiles/api/api_toggling_media.cpp
+@@ -14,6 +14,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "data/data_session.h"
+ #include "main/main_session.h"
+ #include "window/window_session_controller.h"
++#include "tele/tele_past_limit.h"
+ 
+ namespace Api {
+ namespace {
+@@ -65,6 +66,8 @@ void ToggleFavedSticker(
+ 		bool faved) {
+ 	if (faved && !document->sticker()) {
+ 		return;
++	} else if (!faved && Tele::ForgetPastLimit(document)) {
++		return;
+ 	}
+ 	auto done = [=] {
+ 		document->owner().stickers().setFaved(show, document, faved);
+diff --git a/Telegram/SourceFiles/chat_helpers/gifs_list_widget.cpp b/Telegram/SourceFiles/chat_helpers/gifs_list_widget.cpp
+index bd50efcb6c96117cb62a5cb889957887ec81147e..5d0f20e41f1bef8eb3d5eb936b8b149ab5b4c14e 100644
+--- a/Telegram/SourceFiles/chat_helpers/gifs_list_widget.cpp
++++ b/Telegram/SourceFiles/chat_helpers/gifs_list_widget.cpp
+@@ -36,6 +36,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "window/window_session_controller.h"
+ #include "tele/tele_confirm_send.h"
+ #include "tele/tele_gif_video.h"
++#include "tele/tele_past_limit.h"
+ 
+ #include "styles/style_chat_helpers.h"
+ 
+@@ -61,7 +62,7 @@ void AddGifAction(
+ 	}
+ 	auto &data = document->owner();
+ 	const auto index = data.stickers().savedGifs().indexOf(document);
+-	const auto saved = (index >= 0);
++	const auto saved = (index >= 0) || Tele::IsSavedGifPastLimit(document);
+ 	const auto text = (saved
+ 		? tr::lng_context_delete_gif
+ 		: tr::lng_context_save_gif)(tr::now);
+@@ -69,6 +70,9 @@ void AddGifAction(
+ 		? *iconsOverride
+ 		: st::defaultComposeIcons;
+ 	callback(text, [=] {
++		if (saved && (Tele::ForgetPastLimit(document) || index < 0)) {
++			return;
++		}
+ 		Api::ToggleSavedGif(
+ 			show,
+ 			document,
+@@ -627,7 +631,9 @@ void GifsListWidget::refreshSavedGifs() {
+ 	if (_section == Section::Gifs) {
+ 		clearInlineRows(false);
+ 
+-		const auto &saved = session().data().stickers().savedGifs();
++		const auto &saved = Tele::SavedGifsPastLimit(
++			&session(),
++			session().data().stickers().savedGifs());
+ 		if (!saved.isEmpty()) {
+ 			const auto layouts = ranges::views::all(
+ 				saved
+diff --git a/Telegram/SourceFiles/chat_helpers/stickers_list_widget.cpp b/Telegram/SourceFiles/chat_helpers/stickers_list_widget.cpp
+index f3da1b3b17a332e9209196e511fd736c1f18474c..57db2422d2c0681b6ceaa543bcfca74eabb1bd25 100644
+--- a/Telegram/SourceFiles/chat_helpers/stickers_list_widget.cpp
++++ b/Telegram/SourceFiles/chat_helpers/stickers_list_widget.cpp
+@@ -59,6 +59,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_pin_sets.h"
+ #include "tele/tele_confirm_send.h"
+ #include "tele/tele_view_tl.h"
++#include "tele/tele_past_limit.h"
+ 
+ #include "styles/style_chat_helpers.h"
+ #include "styles/style_window.h"
+@@ -3942,12 +3943,11 @@ void StickersListWidget::refreshFavedStickers() {
+ 	}
+ 	clearSelection();
+ 	const auto &sets = session().data().stickers().sets();
+-	const auto it = sets.find(Data::Stickers::FavedSetId);
+-	if (it == sets.cend()) {
++	const auto set = Tele::FavedSetPastLimit(&session(), sets);
++	if (!set) {
+ 		return;
+ 	}
+ 	const auto skipPremium = !session().premiumPossible();
+-	const auto set = it->second.get();
+ 	const auto externalLayout = false;
+ 	const auto shortName = QString();
+ 	auto elements = PrepareStickers(set->stickers, skipPremium);
+diff --git a/Telegram/SourceFiles/data/stickers/data_stickers.cpp b/Telegram/SourceFiles/data/stickers/data_stickers.cpp
+index 9b8477d901462787ccaa2c82f33b32fb53c320b9..aaf4808bed3e82272f6c145ce2ded2a64db6bb22 100644
+--- a/Telegram/SourceFiles/data/stickers/data_stickers.cpp
++++ b/Telegram/SourceFiles/data/stickers/data_stickers.cpp
+@@ -32,6 +32,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/toast/toast.h"
+ #include "window/window_controller.h"
+ #include "window/window_session_controller.h"
++#include "tele/tele_past_limit.h"
+ 
+ #include "styles/style_chat_helpers.h"
+ 
+@@ -802,14 +803,14 @@ bool Stickers::isFaved(not_null<const DocumentData*> document) const {
+ 	const auto &sets = this->sets();
+ 	const auto it = sets.find(FavedSetId);
+ 	if (it == sets.cend()) {
+-		return false;
++		return Tele::IsFavedPastLimit(document);
+ 	}
+ 	for (const auto sticker : std::as_const(it->second->stickers)) {
+ 		if (sticker == document) {
+ 			return true;
+ 		}
+ 	}
+-	return false;
++	return Tele::IsFavedPastLimit(document);
+ }
+ 
+ void Stickers::checkFavedLimit(
+@@ -956,6 +957,7 @@ void Stickers::removeFromRecentSet(not_null<DocumentData*> document) {
+ }
+ 
+ void Stickers::setIsNotFaved(not_null<DocumentData*> document) {
++	Tele::ForgetPastLimit(document);
+ 	RemoveFromSet(setsRef(), document, FavedSetId);
+ 	session().local().writeFavedStickers();
+ 	notifyUpdated(StickersType::Stickers);
+diff --git a/Telegram/SourceFiles/main/main_session.cpp b/Telegram/SourceFiles/main/main_session.cpp
+index 0db484e2b12d1263af3921db7c2987226860906b..d0e43f5ad4ed5b5ab5ffa16925989cb6a9b2720e 100644
+--- a/Telegram/SourceFiles/main/main_session.cpp
++++ b/Telegram/SourceFiles/main/main_session.cpp
+@@ -73,6 +73,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_mute.h"
+ #include "tele/tele_no_ai.h"
+ #include "tele/tele_online_notify.h"
++#include "tele/tele_past_limit.h"
+ #include "tele/tele_protected.h"
+ #include "tele/tele_punctual_scheduled.h"
+ 
+@@ -296,6 +297,7 @@ Session::Session(
+ 	Tele::SetupNoAi(this);
+ 	Tele::SetupOnlineNotify(this);
+ 	Tele::SetupMute(this);
++	Tele::SetupMediaPastLimit(this);
+ }
+ 
+ void Session::appConfigRefreshed() {
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 3c550a8d5cb5325ad806b3b7fc23fe5c4c8dfe72..e77b709e5731c7a07a4507817e2f2278b460f78e 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -1976,6 +1976,10 @@ void FillInterface(SectionBuilder &builder) {
+ 		::Tele::kOptionEmojiPanelClick,
+ 		{ u"hover"_q, u"stickers"_q, u"gifs"_q });
+ 	AddOptionToggle(builder, ::Tele::kOptionPinSets, { u"sticker"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionMediaPastLimit,
++		{ u"favorites"_q, u"faved"_q });
+ 	AddOptionToggle(
+ 		builder,
+ 		::Tele::kOptionAttachMenuClick,
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index a018048a065f6fab0aab79bc0da883e6de5cbd52..7fa56fe8b783b9eff6894911b52c258b99202b29 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -55,6 +55,7 @@ const char kOptionNoAi[] = "tele-no-ai";
+ const char kOptionEmojiPanelClick[] = "tele-emoji-panel-click";
+ const char kOptionAttachMenuClick[] = "tele-attach-menu-click";
+ const char kOptionPinSets[] = "tele-pin-sets";
++const char kOptionMediaPastLimit[] = "tele-media-past-limit";
+ const char kOptionShowGiftIds[] = "tele-show-gift-ids";
+ const char kOptionShowRegularGiftIds[] = "tele-show-regular-gift-ids";
+ const char kOptionSeeTgButton[] = "tele-seetg-button";
+@@ -451,6 +452,12 @@ base::options::toggle PinSetsOption({
+ 	.description = "Right-click a set in the panel footer.",
+ });
+ 
++base::options::toggle MediaPastLimitOption({
++	.id = kOptionMediaPastLimit,
++	.name = "Saved GIFs and stickers past the limit",
++	.description = "Extra ones stay on this device.",
++});
++
+ base::options::toggle ShowGiftIdsOption({
+ 	.id = kOptionShowGiftIds,
+ 	.name = "IDs on collectible gifts",
+@@ -1358,6 +1365,14 @@ rpl::producer<> PinSetsChanges() {
+ 	return PinSetsOption.changes();
+ }
+ 
++bool MediaPastLimit() {
++	return MediaPastLimitOption.value();
++}
++
++rpl::producer<> MediaPastLimitChanges() {
++	return MediaPastLimitOption.changes();
++}
++
+ bool ShowGiftIds() {
+ 	return ShowGiftIdsOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 6249429716c2ed352836d337db85fdac96bb904a..34d233b9c346eef1e093dcb80d90d0d2acd42dfb 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -50,6 +50,7 @@ extern const char kOptionNoAi[];
+ extern const char kOptionEmojiPanelClick[];
+ extern const char kOptionAttachMenuClick[];
+ extern const char kOptionPinSets[];
++extern const char kOptionMediaPastLimit[];
+ extern const char kOptionShowGiftIds[];
+ extern const char kOptionShowRegularGiftIds[];
+ extern const char kOptionSeeTgButton[];
+@@ -214,6 +215,8 @@ void SetReduceMotionSaved(const QString &value);
+ [[nodiscard]] bool AttachMenuClick();
+ [[nodiscard]] bool PinSets();
+ [[nodiscard]] rpl::producer<> PinSetsChanges();
++[[nodiscard]] bool MediaPastLimit();
++[[nodiscard]] rpl::producer<> MediaPastLimitChanges();
+ [[nodiscard]] bool ShowGiftIds();
+ [[nodiscard]] bool ShowRegularGiftIds();
+ [[nodiscard]] bool SeeTgButton();
+diff --git a/Telegram/SourceFiles/tele/tele_past_limit.cpp b/Telegram/SourceFiles/tele/tele_past_limit.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..996d9e59f975c22208c2d43ac92c0f6e96dc0174
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_past_limit.cpp
+@@ -0,0 +1,431 @@
++#include "tele/tele_past_limit.h"
++
++#include "data/data_document.h"
++#include "data/data_premium_limits.h"
++#include "data/data_session.h"
++#include "data/stickers/data_stickers.h"
++#include "lang/lang_hardcoded.h"
++#include "main/main_session.h"
++#include "storage/details/storage_file_utilities.h"
++#include "storage/serialize_common.h"
++#include "storage/serialize_document.h"
++#include "storage/storage_account.h"
++#include "tele/tele_options.h"
++
++namespace Tele {
++namespace {
++
++using namespace Storage::details;
++
++constexpr auto kMagic = quint32(0x7E1E0A57);
++constexpr auto kVersion = qint32(1);
++constexpr auto kMaxDocuments = 65536;
++
++enum class Kind : uchar {
++	Gifs,
++	Faved,
++};
++constexpr auto kKinds = 2;
++
++using Documents = std::vector<not_null<DocumentData*>>;
++
++class State final : public base::has_weak_ptr {
++public:
++	explicit State(not_null<Main::Session*> session);
++	~State();
++
++	[[nodiscard]] static State *Find(not_null<Main::Session*> session);
++
++	[[nodiscard]] bool contains(
++		Kind kind,
++		not_null<const DocumentData*> document);
++	[[nodiscard]] const Data::SavedGifs &gifs(const Data::SavedGifs &saved);
++	[[nodiscard]] Data::StickersSet *faved(const Data::StickersSets &sets);
++	bool forget(not_null<DocumentData*> document);
++
++private:
++	[[nodiscard]] static base::flat_map<
++		not_null<Main::Session*>,
++		not_null<State*>> &Registry();
++
++	[[nodiscard]] QString folder() const;
++	[[nodiscard]] Documents current(Kind kind) const;
++	[[nodiscard]] int limit(Kind kind) const;
++	void load();
++	void read();
++	void write() const;
++	void check(Kind kind);
++	void notify(Kind kind) const;
++
++	const not_null<Main::Session*> _session;
++	std::array<Documents, kKinds> _seen;
++	std::array<Documents, kKinds> _extra;
++	Data::SavedGifs _gifs;
++	std::unique_ptr<Data::StickersSet> _faved;
++	bool _loaded = false;
++	rpl::lifetime _lifetime;
++
++};
++
++State::State(not_null<Main::Session*> session)
++: _session(session) {
++	Registry().emplace(session, this);
++
++	auto &stickers = session->data().stickers();
++	stickers.savedGifsUpdated(
++	) | rpl::on_next([=] {
++		check(Kind::Gifs);
++	}, _lifetime);
++
++	stickers.updated(
++		Data::StickersType::Stickers
++	) | rpl::on_next([=] {
++		check(Kind::Faved);
++	}, _lifetime);
++
++	MediaPastLimitChanges(
++	) | rpl::on_next([=] {
++		notify(Kind::Gifs);
++		notify(Kind::Faved);
++	}, _lifetime);
++}
++
++State::~State() {
++	Registry().remove(_session);
++}
++
++base::flat_map<
++		not_null<Main::Session*>,
++		not_null<State*>> &State::Registry() {
++	static auto result = base::flat_map<
++		not_null<Main::Session*>,
++		not_null<State*>>();
++	return result;
++}
++
++State *State::Find(not_null<Main::Session*> session) {
++	const auto &registry = Registry();
++	const auto i = registry.find(session);
++	return (i != end(registry)) ? i->second.get() : nullptr;
++}
++
++QString State::folder() const {
++	const auto support = _session->local().supportModePath();
++	return QFileInfo(support).absolutePath() + '/';
++}
++
++Documents State::current(Kind kind) const {
++	const auto &stickers = _session->data().stickers();
++	auto result = Documents();
++	if (kind == Kind::Gifs) {
++		const auto &saved = stickers.savedGifs();
++		result.reserve(saved.size());
++		for (const auto document : saved) {
++			result.push_back(document);
++		}
++		return result;
++	}
++	const auto &sets = stickers.sets();
++	const auto i = sets.find(Data::Stickers::FavedSetId);
++	if (i != end(sets)) {
++		const auto &list = i->second->stickers;
++		result.reserve(list.size());
++		for (const auto document : list) {
++			result.push_back(document);
++		}
++	}
++	return result;
++}
++
++int State::limit(Kind kind) const {
++	const auto limits = Data::PremiumLimits(_session);
++	return (kind == Kind::Gifs)
++		? limits.gifsCurrent()
++		: limits.stickersFavedCurrent();
++}
++
++void State::load() {
++	if (!_loaded) {
++		_loaded = true;
++		read();
++	}
++}
++
++void State::read() {
++	auto file = FileReadDescriptor();
++	const auto key = _session->local().peekLegacyLocalKey();
++	if (!key
++		|| !ReadEncryptedFile(file, u"tele_past_limit"_q, folder(), key)) {
++		return;
++	}
++	auto magic = quint32();
++	auto version = qint32();
++	auto owner = quint64();
++	file.stream >> magic >> version >> owner;
++	if (file.stream.status() != QDataStream::Ok
++		|| magic != kMagic
++		|| version != kVersion
++		|| owner != _session->uniqueId()) {
++		return;
++	}
++	auto result = std::array<Documents, kKinds>();
++	for (auto kind = 0; kind != kKinds; ++kind) {
++		auto count = quint32();
++		file.stream >> count;
++		if (file.stream.status() != QDataStream::Ok
++			|| count > kMaxDocuments) {
++			return;
++		}
++		auto &list = result[kind];
++		list.reserve(count);
++		for (auto i = quint32(); i != count; ++i) {
++			auto document = (DocumentData*)nullptr;
++			if (Kind(kind) == Kind::Gifs) {
++				document = Serialize::Document::readFromStream(
++					_session,
++					file.version,
++					file.stream);
++			} else {
++				auto setId = quint64();
++				auto accessHash = quint64();
++				auto shortName = QString();
++				file.stream >> setId >> accessHash >> shortName;
++				if (file.stream.status() != QDataStream::Ok) {
++					return;
++				}
++				document = Serialize::Document::readStickerFromStream(
++					_session,
++					file.version,
++					file.stream,
++					{ setId, accessHash, shortName });
++			}
++			if (file.stream.status() != QDataStream::Ok) {
++				return;
++			} else if (!document
++				|| ((Kind(kind) == Kind::Gifs)
++					? !document->isGifv()
++					: !document->sticker())
++				|| ranges::contains(list, not_null(document))) {
++				continue;
++			}
++			list.push_back(document);
++		}
++	}
++	_extra = std::move(result);
++}
++
++void State::write() const {
++	const auto key = _session->local().peekLegacyLocalKey();
++	if (!key) {
++		return;
++	}
++	auto size = sizeof(quint32) + sizeof(qint32) + sizeof(quint64);
++	for (auto kind = 0; kind != kKinds; ++kind) {
++		size += sizeof(quint32);
++		for (const auto document : _extra[kind]) {
++			size += Serialize::Document::sizeInStream(document);
++			if (Kind(kind) == Kind::Faved) {
++				const auto sticker = document->sticker();
++				size += sizeof(quint64) * 2 + Serialize::stringSize(
++					sticker ? sticker->set.shortName : QString());
++			}
++		}
++	}
++	auto data = EncryptedDescriptor(size);
++	data.stream
++		<< kMagic
++		<< kVersion
++		<< quint64(_session->uniqueId());
++	for (auto kind = 0; kind != kKinds; ++kind) {
++		data.stream << quint32(_extra[kind].size());
++		for (const auto document : _extra[kind]) {
++			if (Kind(kind) == Kind::Faved) {
++				const auto sticker = document->sticker();
++				const auto set = sticker
++					? sticker->set
++					: StickerSetIdentifier();
++				data.stream
++					<< quint64(set.id)
++					<< quint64(set.accessHash)
++					<< set.shortName;
++			}
++			Serialize::Document::writeToStream(data.stream, document);
++		}
++	}
++	auto file = FileWriteDescriptor(u"tele_past_limit"_q, folder());
++	file.writeEncrypted(data, key);
++}
++
++void State::check(Kind kind) {
++	auto now = current(kind);
++	auto &seen = _seen[int(kind)];
++	if (!MediaPastLimit()) {
++		seen = std::move(now);
++		return;
++	}
++	load();
++	auto &extra = _extra[int(kind)];
++	auto changed = false;
++	if (int(now.size()) >= limit(kind)) {
++		auto dropped = Documents();
++		for (const auto document : seen) {
++			if (!ranges::contains(now, document)
++				&& !ranges::contains(extra, document)) {
++				dropped.push_back(document);
++			}
++		}
++		if (!dropped.empty()) {
++			extra.insert(begin(extra), begin(dropped), end(dropped));
++			changed = true;
++		}
++	}
++	const auto kept = std::remove_if(begin(extra), end(extra), [&](
++			not_null<DocumentData*> document) {
++		return ranges::contains(now, document);
++	});
++	if (kept != end(extra)) {
++		extra.erase(kept, end(extra));
++		changed = true;
++	}
++	seen = std::move(now);
++	if (changed) {
++		write();
++		crl::on_main(this, [=] {
++			notify(kind);
++		});
++	}
++}
++
++void State::notify(Kind kind) const {
++	auto &stickers = _session->data().stickers();
++	if (kind == Kind::Gifs) {
++		stickers.notifySavedGifsUpdated();
++	} else {
++		stickers.notifyUpdated(Data::StickersType::Stickers);
++	}
++}
++
++bool State::contains(Kind kind, not_null<const DocumentData*> document) {
++	if (!MediaPastLimit()) {
++		return false;
++	}
++	load();
++	return ranges::contains(
++		_extra[int(kind)],
++		document.get(),
++		&not_null<DocumentData*>::get);
++}
++
++const Data::SavedGifs &State::gifs(const Data::SavedGifs &saved) {
++	if (!MediaPastLimit()) {
++		return saved;
++	}
++	load();
++	const auto &extra = _extra[int(Kind::Gifs)];
++	if (extra.empty()) {
++		return saved;
++	}
++	_gifs = saved;
++	for (const auto document : extra) {
++		if (!_gifs.contains(document)) {
++			_gifs.push_back(document);
++		}
++	}
++	return _gifs;
++}
++
++Data::StickersSet *State::faved(const Data::StickersSets &sets) {
++	const auto i = sets.find(Data::Stickers::FavedSetId);
++	const auto set = (i != end(sets)) ? i->second.get() : nullptr;
++	if (!MediaPastLimit()) {
++		return set;
++	}
++	load();
++	const auto &extra = _extra[int(Kind::Faved)];
++	if (extra.empty()) {
++		return set;
++	}
++	if (!_faved) {
++		_faved = std::make_unique<Data::StickersSet>(
++			&_session->data(),
++			Data::Stickers::FavedSetId,
++			uint64(0),
++			uint64(0),
++			Lang::Hard::FavedSetTitle(),
++			QString(),
++			0,
++			Data::StickersSetFlag::Special,
++			TimeId(0));
++	}
++	_faved->stickers = set ? set->stickers : Data::StickersPack();
++	for (const auto document : extra) {
++		if (!_faved->stickers.contains(document)) {
++			_faved->stickers.push_back(document);
++		}
++	}
++	_faved->count = _faved->stickers.size();
++	return _faved.get();
++}
++
++bool State::forget(not_null<DocumentData*> document) {
++	if (!MediaPastLimit()) {
++		return false;
++	}
++	load();
++	auto result = false;
++	for (auto kind = 0; kind != kKinds; ++kind) {
++		auto &seen = _seen[kind];
++		seen.erase(
++			std::remove(begin(seen), end(seen), document),
++			end(seen));
++		auto &extra = _extra[kind];
++		const auto i = ranges::find(extra, document);
++		if (i != end(extra)) {
++			extra.erase(i);
++			result = true;
++			write();
++			notify(Kind(kind));
++		}
++	}
++	return result;
++}
++
++} // namespace
++
++void SetupMediaPastLimit(not_null<Main::Session*> session) {
++	session->lifetime().make_state<State>(session);
++}
++
++const Data::SavedGifs &SavedGifsPastLimit(
++		not_null<Main::Session*> session,
++		const Data::SavedGifs &saved) {
++	const auto state = State::Find(session);
++	return state ? state->gifs(saved) : saved;
++}
++
++Data::StickersSet *FavedSetPastLimit(
++		not_null<Main::Session*> session,
++		const Data::StickersSets &sets) {
++	if (const auto state = State::Find(session)) {
++		return state->faved(sets);
++	}
++	const auto i = sets.find(Data::Stickers::FavedSetId);
++	return (i != end(sets)) ? i->second.get() : nullptr;
++}
++
++bool IsSavedGifPastLimit(not_null<const DocumentData*> document) {
++	const auto state = State::Find(&document->session());
++	return state && state->contains(Kind::Gifs, document);
++}
++
++bool IsFavedPastLimit(not_null<const DocumentData*> document) {
++	const auto state = State::Find(&document->session());
++	return state && state->contains(Kind::Faved, document);
++}
++
++bool ForgetPastLimit(not_null<DocumentData*> document) {
++	const auto state = State::Find(&document->session());
++	return state && state->forget(document);
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_past_limit.h b/Telegram/SourceFiles/tele/tele_past_limit.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..9bcb6445f35ac9e98dff74314a8c91583fa0f75e
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_past_limit.h
+@@ -0,0 +1,23 @@
++#pragma once
++
++#include "data/stickers/data_stickers_set.h"
++
++namespace Main {
++class Session;
++} // namespace Main
++
++namespace Tele {
++
++void SetupMediaPastLimit(not_null<Main::Session*> session);
++
++[[nodiscard]] const Data::SavedGifs &SavedGifsPastLimit(
++	not_null<Main::Session*> session,
++	const Data::SavedGifs &saved);
++[[nodiscard]] Data::StickersSet *FavedSetPastLimit(
++	not_null<Main::Session*> session,
++	const Data::StickersSets &sets);
++[[nodiscard]] bool IsSavedGifPastLimit(not_null<const DocumentData*> document);
++[[nodiscard]] bool IsFavedPastLimit(not_null<const DocumentData*> document);
++bool ForgetPastLimit(not_null<DocumentData*> document);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 8585ff928a2961c5bb0f7dc72a047f6cee42dbf3..985f2e8233ed7184486b35a9fb8c8f378b248644 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -132,6 +132,7 @@ struct Spec {
+ 		Toggle(kOptionEmojiPanelClick),
+ 		Toggle(kOptionAttachMenuClick),
+ 		Toggle(kOptionPinSets),
++		Toggle(kOptionMediaPastLimit),
+ 		Toggle(kOptionShowGiftIds),
+ 		Toggle(kOptionShowRegularGiftIds),
+ 		Toggle(kOptionSeeTgButton),

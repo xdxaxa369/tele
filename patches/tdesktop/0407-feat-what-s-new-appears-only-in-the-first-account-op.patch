@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Mon, 7 Dec 2026 17:25:55 +0300
+Subject: [PATCH] feat: what's new appears only in the first account opened
+ after an update
+
+---
+ Telegram/SourceFiles/tele/tele_changelog.cpp | 27 +++++++++++++++++---
+ 1 file changed, 24 insertions(+), 3 deletions(-)
+
+diff --git a/Telegram/SourceFiles/tele/tele_changelog.cpp b/Telegram/SourceFiles/tele/tele_changelog.cpp
+index ae00a002a8a2dbfc762950a794b4116af21fba43..a2c6a4cbe29ad84de74e353b6801e12b26a356dd 100644
+--- a/Telegram/SourceFiles/tele/tele_changelog.cpp
++++ b/Telegram/SourceFiles/tele/tele_changelog.cpp
+@@ -114,6 +114,7 @@ private:
+ 	std::optional<Notes> _notes;
+ 	bool _fetching = false;
+ 	bool _failed = false;
++	bool _posted = false;
+ 	rpl::lifetime _lifetime;
+ 
+ };
+@@ -482,6 +483,15 @@ void Store(Key key) {
+ 	SetChangelogAccounts(SerializeAccounts(accounts));
+ }
+ 
++void StoreAll() {
++	auto accounts = ParseAccounts(ChangelogAccounts());
++	for (const auto &[index, account] : Core::App().domain().accounts()) {
++		if (const auto session = account->maybeSession()) {
++			accounts[SessionKey(session)] = BuildNumber();
++		}
++	}
++	SetChangelogAccounts(SerializeAccounts(accounts));
++}
+ 
+ Changelog::Changelog()
+ : QObject(QCoreApplication::instance()) {
+@@ -532,7 +542,13 @@ void Changelog::start() {
+ 
+ void Changelog::activated(not_null<Main::Session*> session) {
+ 	const auto key = SessionKey(session);
+-	if (_pending.remove(key)) {
++	if (_posted) {
++		_pending.remove(key);
++		if (_started.emplace(key).second) {
++			Store(key);
++		}
++		return;
++	} else if (_pending.remove(key)) {
+ 		request(session);
+ 		return;
+ 	} else if (!_started.emplace(key).second) {
+@@ -682,10 +698,15 @@ void Changelog::post(not_null<Main::Session*> session) {
+ 	const auto key = SessionKey(session);
+ 	const auto messages = Messages(session, *_notes);
+ 	const auto add = [=] {
+-		if (!HasChangelog(session)) {
++		if (_posted) {
++			Store(key);
++			return;
++		} else if (!HasChangelog(session)) {
+ 			PostChangelog(session, messages);
+ 		}
+-		Store(key);
++		_posted = true;
++		_pending.clear();
++		StoreAll();
+ 	};
+ 	if (data->chatsListLoaded()) {
+ 		add();

@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Mon, 7 Dec 2026 04:07:47 +0300
+Subject: [PATCH] fix: chat names can't make kept deleted messages expire
+
+---
+ Telegram/SourceFiles/tele/tele_kept_store.cpp | 16 +++++++++++-----
+ 1 file changed, 11 insertions(+), 5 deletions(-)
+
+diff --git a/Telegram/SourceFiles/tele/tele_kept_store.cpp b/Telegram/SourceFiles/tele/tele_kept_store.cpp
+index 2903034324b6fcb9f81b22ff266e6b38de2628e6..9547b9d35f8f6a80e5a918927bb447f1d3c2a982 100644
+--- a/Telegram/SourceFiles/tele/tele_kept_store.cpp
++++ b/Telegram/SourceFiles/tele/tele_kept_store.cpp
+@@ -100,6 +100,7 @@ struct Entry {
+ 	int64 mediaSize = 0;
+ 	bool own = false;
+ 	bool withChat = false;
++	bool expiring = false;
+ 	qint32 appVersion = AppVersion;
+ };
+ 
+@@ -503,9 +504,10 @@ void WriteContent(QDataStream &stream, not_null<const HistoryItem*> item) {
+ 	return result;
+ }
+ 
+-[[nodiscard]] TimeId ExpiresAt(const QByteArray &blob) {
++[[nodiscard]] TimeId ExpiresAt(const Entry &entry) {
+ 	constexpr auto kSize = int(sizeof(quint32) + sizeof(qint32));
+-	if (blob.size() < kSize) {
++	const auto &blob = entry.blob;
++	if (!entry.expiring || blob.size() < kSize) {
+ 		return 0;
+ 	}
+ 	auto stream = QDataStream(blob.mid(blob.size() - kSize));
+@@ -832,7 +834,9 @@ void WritePut(
+ 	WriteKey(stream, Op::Put, kind, id);
+ 	stream
+ 		<< qint32(entry.stamp)
+-		<< quint8((entry.own ? 1 : 0) | (entry.withChat ? 2 : 0))
++		<< quint8((entry.own ? 1 : 0)
++			| (entry.withChat ? 2 : 0)
++			| (entry.expiring ? 8 : 0))
+ 		<< qint32(entry.appVersion)
+ 		<< entry.blob
+ 		<< entry.media
+@@ -1169,6 +1173,7 @@ bool Store::apply(QDataStream &stream) {
+ 			entry.stamp = stamp;
+ 			entry.own = (own & 1) != 0;
+ 			entry.withChat = (own & 2) != 0;
++			entry.expiring = (own & 8) != 0;
+ 			entry.appVersion = appVersion;
+ 			entry.mediaSize = mediaSize;
+ 			if (id.peer
+@@ -1303,7 +1308,7 @@ void Store::prune() {
+ 	auto removed = false;
+ 	const auto now = base::unixtime::now();
+ 	for (auto i = begin(_deleted); i != end(_deleted);) {
+-		const auto expires = ExpiresAt(i->second.blob);
++		const auto expires = ExpiresAt(i->second);
+ 		if (expires && expires <= now) {
+ 			i = erase(EntryKind::Deleted, i);
+ 			removed = true;
+@@ -1384,6 +1389,7 @@ void Store::storeDeleted(
+ 		.blob = SerializeDeleted(item),
+ 		.own = own,
+ 		.withChat = withChat,
++		.expiring = (item->ttlDestroyAt() != 0),
+ 	});
+ 	copyMedia(id, item);
+ 	changed();
+@@ -1564,7 +1570,7 @@ std::vector<KeptDeletedRestored> Store::restoreDeleted(
+ 		; i != end(_deleted) && i->first.peer == peer
+ 		; ++i) {
+ 		const auto &[id, entry] = *i;
+-		const auto expires = ExpiresAt(entry.blob);
++		const auto expires = ExpiresAt(entry);
+ 		if (expires && expires <= now) {
+ 			broken.push_back(id);
+ 			continue;

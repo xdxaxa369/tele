@@ -1,0 +1,116 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Mon, 7 Dec 2026 03:24:22 +0300
+Subject: [PATCH] fix: server history cleanup keeps deleted messages
+
+---
+ Telegram/SourceFiles/api/api_updates.cpp   |  5 ++++-
+ Telegram/SourceFiles/data/data_channel.cpp |  3 ++-
+ Telegram/SourceFiles/history/history.cpp   |  2 +-
+ Telegram/SourceFiles/tele/tele_deleted.cpp | 14 ++++++++++++++
+ Telegram/SourceFiles/tele/tele_deleted.h   |  3 +++
+ 5 files changed, 24 insertions(+), 3 deletions(-)
+
+diff --git a/Telegram/SourceFiles/api/api_updates.cpp b/Telegram/SourceFiles/api/api_updates.cpp
+index 6116a9b7b80dee45dca1250ed615f197dda73a67..49c9409b8aa526e38d466d6a2eac6fda168bd599 100644
+--- a/Telegram/SourceFiles/api/api_updates.cpp
++++ b/Telegram/SourceFiles/api/api_updates.cpp
+@@ -83,6 +83,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "window/window_session_controller.h"
+ #include "tele/scripting/tele_script_messages.h"
+ #include "tele/secret/secret_chats.h"
++#include "tele/tele_deleted.h"
+ #include "tele/tele_ghost.h"
+ #include "tele/tele_send_order.h"
+ 
+@@ -2795,7 +2796,9 @@ void Updates::feedUpdate(const MTPUpdate &update) {
+ 		if (const auto channel = session().data().channelLoaded(d.vchannel_id())) {
+ 			channel->setAvailableMinId(d.vavailable_min_id().v);
+ 			if (const auto history = session().data().historyLoaded(channel)) {
+-				history->clearUpTill(d.vavailable_min_id().v);
++				Tele::ClearUpTillFromServer(
++					history,
++					d.vavailable_min_id().v);
+ 			}
+ 		}
+ 	} break;
+diff --git a/Telegram/SourceFiles/data/data_channel.cpp b/Telegram/SourceFiles/data/data_channel.cpp
+index 24550a6fc0832b6fa07432d954010e9d506621a4..3f99a963d57ca206c0591f639cad57805e1c07ea 100644
+--- a/Telegram/SourceFiles/data/data_channel.cpp
++++ b/Telegram/SourceFiles/data/data_channel.cpp
+@@ -41,6 +41,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tgw/tgw_storage.h"
+ #include "tele/scripting/tele_script_peers.h"
+ #include "tele/tele_badges.h"
++#include "tele/tele_deleted.h"
+ #include "tele/tele_invisible.h"
+ #include "ui/unread_badge.h"
+ #include "window/notifications_manager.h"
+@@ -1471,7 +1472,7 @@ void ApplyChannelUpdate(
+ 	}
+ 	if (const auto history = channel->owner().historyLoaded(channel)) {
+ 		if (const auto available = update.vavailable_min_id()) {
+-			history->clearUpTill(available->v);
++			Tele::ClearUpTillFromServer(history, available->v);
+ 		}
+ 		const auto folderId = update.vfolder_id().value_or_empty();
+ 		const auto folder = folderId
+diff --git a/Telegram/SourceFiles/history/history.cpp b/Telegram/SourceFiles/history/history.cpp
+index f08276dc47339d10500f6a2b147d813e5d713f30..37a8b9cd5ba18aabf21fa5e9ad98520672d28d01 100644
+--- a/Telegram/SourceFiles/history/history.cpp
++++ b/Telegram/SourceFiles/history/history.cpp
+@@ -4594,7 +4594,7 @@ void History::clearUpTill(MsgId availableMinId) {
+ 	remove.reserve(_items.size());
+ 	for (const auto &item : _items) {
+ 		const auto itemId = item->id;
+-		if (!item->isRegular()) {
++		if (!item->isRegular() || Tele::SparedFromCleanup(item.get())) {
+ 			continue;
+ 		} else if (itemId == availableMinId) {
+ 			Tgw::DeleteMessageStorage(item.get());
+diff --git a/Telegram/SourceFiles/tele/tele_deleted.cpp b/Telegram/SourceFiles/tele/tele_deleted.cpp
+index 401dee2a1ce6fba70da8ed430b3376c7066ce3b4..53a2a43681fdc9bb1e9c1d8cc484c9284fa0e4cc 100644
+--- a/Telegram/SourceFiles/tele/tele_deleted.cpp
++++ b/Telegram/SourceFiles/tele/tele_deleted.cpp
+@@ -41,6 +41,8 @@ constexpr auto kExpiryCheckLimit = TimeId(86400);
+ 
+ using Items = base::flat_map<MsgId, not_null<HistoryItem*>>;
+ 
++auto ServerCleanups = 0;
++
+ struct Icon {
+ 	QImage image;
+ 	QRgb color = 0;
+@@ -770,6 +772,18 @@ int AddKeptToSlice(
+ 	return int(add.size());
+ }
+ 
++void ClearUpTillFromServer(not_null<History*> history, MsgId availableMinId) {
++	++ServerCleanups;
++	const auto guard = gsl::finally([] { --ServerCleanups; });
++	history->clearUpTill(availableMinId);
++}
++
++bool SparedFromCleanup(not_null<const HistoryItem*> item) {
++	return (ServerCleanups > 0)
++		&& KeepDeletedMessages()
++		&& IsKeptDeleted(item);
++}
++
+ bool RestoredFromDisk(not_null<const HistoryItem*> item) {
+ 	const auto &all = Get().restored;
+ 	const auto i = all.find(
+diff --git a/Telegram/SourceFiles/tele/tele_deleted.h b/Telegram/SourceFiles/tele/tele_deleted.h
+index 9fffe3e19164d7aa7dfc82c92a67e4c2639bf98d..8446ffe068b99675a5b089f3a2ce577236cbbf12 100644
+--- a/Telegram/SourceFiles/tele/tele_deleted.h
++++ b/Telegram/SourceFiles/tele/tele_deleted.h
+@@ -56,6 +56,9 @@ void KeepMissingFromSlice(
+ 	Fn<bool(not_null<const HistoryItem*>)> belongs);
+ [[nodiscard]] bool RestoredFromDisk(not_null<const HistoryItem*> item);
+ 
++void ClearUpTillFromServer(not_null<History*> history, MsgId availableMinId);
++[[nodiscard]] bool SparedFromCleanup(not_null<const HistoryItem*> item);
++
+ [[nodiscard]] std::vector<not_null<HistoryItem*>> KeptDeletedItems(
+ 	not_null<History*> history);
+ [[nodiscard]] int KeptDeletedCount(not_null<History*> history);

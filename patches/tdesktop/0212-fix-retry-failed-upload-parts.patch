@@ -1,0 +1,334 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 4 Oct 2026 11:52:59 +0300
+Subject: [PATCH] fix: retry failed upload parts
+
+---
+ Telegram/CMakeLists.txt                       |  2 +
+ Telegram/SourceFiles/storage/file_upload.cpp  | 79 ++++++++++++++++-
+ Telegram/SourceFiles/storage/file_upload.h    |  1 +
+ .../SourceFiles/tele/tele_upload_retry.cpp    | 56 +++++++++++++
+ Telegram/SourceFiles/tele/tele_upload_retry.h | 84 +++++++++++++++++++
+ 5 files changed, 220 insertions(+), 2 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_upload_retry.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_upload_retry.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 80ab2b1dae9a069d1f458770bee2c42de8f5cd82..16930e4a3ec22c821314f116695f5a82e3da1f9f 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3289,6 +3289,8 @@ PRIVATE
+     tele/tele_unsorted_folder.h
+     tele/tele_updater.cpp
+     tele/tele_updater.h
++    tele/tele_upload_retry.cpp
++    tele/tele_upload_retry.h
+     tele/tele_uploads.h
+     tele/tele_username_aliases.cpp
+     tele/tele_username_aliases.h
+diff --git a/Telegram/SourceFiles/storage/file_upload.cpp b/Telegram/SourceFiles/storage/file_upload.cpp
+index 8718447c6fef9823fee82463a1ee06d731386f08..16f9875ac93095c8eaf03f875d6371244391606c 100644
+--- a/Telegram/SourceFiles/storage/file_upload.cpp
++++ b/Telegram/SourceFiles/storage/file_upload.cpp
+@@ -30,7 +30,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "storage/storage_folder_archive.h"
+ #include "ui/image/image_location_factory.h"
+ #include "ui/toast/toast.h"
++#include "base/call_delayed.h"
+ #include "tele/tele_download_folders.h"
++#include "tele/tele_upload_retry.h"
+ #include "tele/tele_uploads.h"
+ 
+ #include <QtCore/QFileInfo>
+@@ -118,8 +120,11 @@ struct Uploader::Request {
+ 	int queued = 0;
+ 	uchar dcIndex = 0;
+ 	bool docPart = false;
++	ushort part = 0;
++	bool bigPart = false;
+ 	bool nonPremiumDelayed = false;
+ 	bool floodDelayed = false;
++	uchar retries = 0;
+ };
+ 
+ Uploader::Entry::Entry(
+@@ -750,6 +755,12 @@ std::optional<uchar> Uploader::chooseDcIndexForNextRequest(
+ }
+ 
+ Uploader::Entry *Uploader::chooseEntryForNextRequest() {
++	if (!_teleRetryParts.empty()) {
++		const auto itemId = _teleRetryParts.front().itemId;
++		const auto i = ranges::find(_queue, itemId, &Entry::itemId);
++		Assert(i != end(_queue));
++		return &*i;
++	}
+ 	if (::Tele::ParallelUploads()) {
+ 		return ::Tele::ChooseParallelUpload(_queue, _requests);
+ 	}
+@@ -768,6 +779,32 @@ Uploader::Entry *Uploader::chooseEntryForNextRequest() {
+ 
+ auto Uploader::sendPart(not_null<Entry*> entry, uchar dcIndex)
+ -> SendResult {
++	if (!_teleRetryParts.empty()
++		&& _teleRetryParts.front().itemId == entry->itemId) {
++		auto request = std::move(_teleRetryParts.front());
++		_teleRetryParts.erase(begin(_teleRetryParts));
++		const auto part = request.part;
++		const auto bytes = request.bytes;
++		request.dcIndex = dcIndex;
++		if (request.bigPart) {
++			sendPreparedRequest(MTPupload_SaveBigFilePart(
++				MTP_long(entry->file->id),
++				MTP_int(part),
++				MTP_int(entry->docPartsCount),
++				MTP_bytes(bytes)
++			), std::move(request));
++		} else {
++			const auto id = request.docPart
++				? entry->file->id
++				: entry->partsOfId;
++			sendPreparedRequest(MTPupload_SaveFilePart(
++				MTP_long(id),
++				MTP_int(part),
++				MTP_bytes(bytes)
++			), std::move(request));
++		}
++		return SendResult::Success;
++	}
+ 	return (entry->partsSent < entry->parts->size())
+ 		? sendSlicedPart(entry, dcIndex)
+ 		: sendDocPart(entry, dcIndex);
+@@ -817,6 +854,8 @@ auto Uploader::sendDocPart(not_null<Entry*> entry, uchar dcIndex)
+ 			.bytes = partBytes,
+ 			.dcIndex = dcIndex,
+ 			.docPart = true,
++			.part = ushort(part),
++			.bigPart = (entry->docSize > kUseBigFilesFrom),
+ 		});
+ 	};
+ 	if (entry->docSize > kUseBigFilesFrom) {
+@@ -856,6 +895,7 @@ auto Uploader::sendSlicedPart(not_null<Entry*> entry, uchar dcIndex)
+ 		.itemId = itemId,
+ 		.bytes = partBytes,
+ 		.dcIndex = dcIndex,
++		.part = ushort(index),
+ 	});
+ 	return SendResult::Success;
+ }
+@@ -938,6 +978,11 @@ void Uploader::cancelRequests(FullMsgId itemId) {
+ 		_api->request(requestId).cancel();
+ 		finishRequest(requestId);
+ 	}
++	_teleRetryParts.erase(ranges::remove(
++		_teleRetryParts,
++		itemId,
++		&Request::itemId
++	), end(_teleRetryParts));
+ }
+ 
+ void Uploader::cancelAllRequests() {
+@@ -1230,8 +1275,38 @@ void Uploader::finishFront() {
+ }
+ 
+ void Uploader::partFailed(const MTP::Error &error, mtpRequestId requestId) {
+-	const auto request = finishRequest(requestId);
+-	failed(request.itemId);
++	auto request = finishRequest(requestId);
++	const auto itemId = request.itemId;
++	const auto i = ranges::find(_queue, itemId, &Entry::itemId);
++	if (i != end(_queue)) {
++		const auto file = std::weak_ptr(i->file);
++		const auto requeue = [&](Request &&request, crl::time delay) {
++			if (!delay) {
++				_teleRetryParts.push_back(std::move(request));
++				return;
++			}
++			base::call_delayed(delay, this, [=, request = std::move(request)](
++					) mutable {
++				const auto i = ranges::find(_queue, itemId, &Entry::itemId);
++				if (i != end(_queue) && i->file == file.lock()) {
++					_teleRetryParts.push_back(std::move(request));
++					maybeSend();
++				}
++			});
++		};
++		if (::Tele::RetryUploadPart(
++				*i,
++				std::move(request),
++				error,
++				_requests,
++				_teleRetryParts,
++				requeue)) {
++			maybeSend();
++			return;
++		}
++		::Tele::UploadPartFailed(i->file->filename, error);
++	}
++	failed(itemId);
+ }
+ 
+ void Uploader::uploadVideoCover(
+diff --git a/Telegram/SourceFiles/storage/file_upload.h b/Telegram/SourceFiles/storage/file_upload.h
+index e45e970b62398384c408f3d960372b4b772f0faa..a189c3bb1d00178b3d65bc73f9ea79e17cba77f5 100644
+--- a/Telegram/SourceFiles/storage/file_upload.h
++++ b/Telegram/SourceFiles/storage/file_upload.h
+@@ -193,6 +193,7 @@ private:
+ 	PrepareQueue _archiveQueue;
+ 
+ 	base::flat_map<mtpRequestId, Request> _requests;
++	std::vector<Request> _teleRetryParts;
+ 	std::vector<int> _sentPerDcIndex;
+ 	int _activeDcIndicesCount = 0;
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_upload_retry.cpp b/Telegram/SourceFiles/tele/tele_upload_retry.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..78be2d47b5382d279dc57754774c67e2ffc5d4c1
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_upload_retry.cpp
+@@ -0,0 +1,56 @@
++#include "tele/tele_upload_retry.h"
++
++#include "mtproto/mtproto_response.h"
++#include "tele/tele_lowercase.h"
++#include "ui/toast/toast.h"
++
++#include <QtCore/QFile>
++#include <QtCore/QRegularExpression>
++
++namespace Tele {
++
++std::optional<int> MissingUploadPart(const MTP::Error &error) {
++	static const auto expression = QRegularExpression(
++		u"^FILE_PART_(\\d+)_MISSING$"_q);
++	const auto match = expression.match(error.type());
++	if (!match.hasMatch()) {
++		return std::nullopt;
++	}
++	auto ok = false;
++	const auto result = match.captured(1).toInt(&ok);
++	return ok ? std::make_optional(result) : std::nullopt;
++}
++
++crl::time UploadPartRetryDelay(int retry) {
++	return crl::time(1000) << std::clamp(retry - 1, 0, 4);
++}
++
++QByteArray ReadUploadPart(
++		const QByteArray &content,
++		const QString &path,
++		int64 offset,
++		int size) {
++	if (!content.isEmpty()) {
++		return (offset < content.size()) ? content.mid(offset, size) : QByteArray();
++	}
++	auto file = QFile(path);
++	if (path.isEmpty()
++		|| !file.open(QIODevice::ReadOnly)
++		|| !file.seek(offset)) {
++		return QByteArray();
++	}
++	return file.read(size);
++}
++
++void UploadPartFailed(const QString &name, const MTP::Error &error) {
++	LOG(("Uploader: Part of \"%1\" failed with %2 %3."
++		).arg(name
++		).arg(error.code()
++		).arg(error.type()));
++	const auto what = name.isEmpty()
++		? Lower(u"Couldn't upload the file"_q)
++		: (Lower(u"Couldn't upload"_q) + ' ' + name);
++	Ui::Toast::Show(what + u": "_q + error.type());
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_upload_retry.h b/Telegram/SourceFiles/tele/tele_upload_retry.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..b35e89fa2d9ac4eab3ab315945a16de84c050726
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_upload_retry.h
+@@ -0,0 +1,84 @@
++#pragma once
++
++namespace MTP {
++class Error;
++} // namespace MTP
++
++namespace Tele {
++
++inline constexpr auto kUploadPartRetries = 3;
++
++[[nodiscard]] std::optional<int> MissingUploadPart(const MTP::Error &error);
++[[nodiscard]] crl::time UploadPartRetryDelay(int retry);
++[[nodiscard]] QByteArray ReadUploadPart(
++	const QByteArray &content,
++	const QString &path,
++	int64 offset,
++	int size);
++void UploadPartFailed(const QString &name, const MTP::Error &error);
++
++template <
++	typename Entry,
++	typename Request,
++	typename Requests,
++	typename Pending,
++	typename Requeue>
++[[nodiscard]] bool RetryUploadPart(
++		Entry &entry,
++		Request &&request,
++		const MTP::Error &error,
++		const Requests &requests,
++		const Pending &pending,
++		Requeue &&requeue) {
++	if (++request.retries > kUploadPartRetries) {
++		return false;
++	}
++	const auto missing = MissingUploadPart(error);
++	if (!missing) {
++		const auto delay = UploadPartRetryDelay(request.retries);
++		requeue(std::move(request), delay);
++		return true;
++	}
++	const auto part = *missing;
++	const auto same = [&](const auto &other) {
++		return (other.itemId == request.itemId)
++			&& (other.docPart == request.docPart)
++			&& (int(other.part) == part);
++	};
++	const auto flying = ranges::any_of(requests, [&](const auto &pair) {
++		return same(pair.second);
++	}) || ranges::any_of(pending, same);
++	const auto sent = request.docPart
++		? int(entry.docPartsSent)
++		: int(entry.partsSent);
++	if (part != int(request.part) && part >= 0 && part < sent && !flying) {
++		auto bytes = request.docPart
++			? ReadUploadPart(
++				entry.file->content,
++				entry.file->filepath,
++				int64(part) * entry.docPartSize,
++				entry.docPartSize)
++			: entry.parts->at(part);
++		if (bytes.isEmpty()) {
++			return false;
++		}
++		if (request.docPart) {
++			++entry.docPartsWaiting;
++			entry.docSentSize -= bytes.size();
++		} else {
++			++entry.partsWaiting;
++			entry.sentSize -= bytes.size();
++		}
++		auto resent = std::remove_cvref_t<Request>();
++		resent.itemId = request.itemId;
++		resent.bytes = std::move(bytes);
++		resent.part = ushort(part);
++		resent.docPart = request.docPart;
++		resent.bigPart = request.bigPart;
++		requeue(std::move(resent), crl::time(0));
++	}
++	requeue(std::move(request), crl::time(0));
++	return true;
++}
++
++} // namespace Tele

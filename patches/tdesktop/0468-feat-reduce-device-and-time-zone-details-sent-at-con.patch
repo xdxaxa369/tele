@@ -1,0 +1,226 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 16:05:52 +0100
+Subject: [PATCH] feat: reduce device and time zone details sent at connection
+
+---
+ Telegram/Resources/tele/translations/ru.json       |  2 ++
+ Telegram/Resources/tele/translations/uk.json       |  2 ++
+ Telegram/SourceFiles/mtproto/session_private.cpp   | 14 +++++++++-----
+ Telegram/SourceFiles/settings/settings_tele.cpp    |  4 ++++
+ Telegram/SourceFiles/tele/tele_options.cpp         | 12 ++++++++++++
+ Telegram/SourceFiles/tele/tele_options.h           |  2 ++
+ Telegram/SourceFiles/tele/tele_session_details.cpp |  7 ++++++-
+ Telegram/SourceFiles/tele/tele_session_details.h   |  1 +
+ Telegram/SourceFiles/tele/tele_settings_io.cpp     |  1 +
+ 9 files changed, 39 insertions(+), 6 deletions(-)
+
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index ab431207121c1808d8ad1321bb5a7a11617b10e3..bb184956970cf583e719a166ac5629a89093381f 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -1906,6 +1906,7 @@
+ 		"Recovered from a forward in %1": "Восстановлено из пересылки в %1",
+ 		"Reddit": "Reddit",
+ 		"Redo": "Повторить",
++		"Reduce connection details": "Сократить данные подключения",
+ 		"Reduce motion": "Уменьшить анимации",
+ 		"Reduce motion saved state": "Сохранённые настройки уменьшения анимаций",
+ 		"Refresh now": "Обновить сейчас",
+@@ -2719,6 +2720,7 @@
+ 		"Uploads": "Отправка файлов",
+ 		"Upstream order": "Порядок Telegram",
+ 		"Use 1-32 letters, digits or underscores.": "От 1 до 32 букв, цифр или знаков подчёркивания.",
++		"Use a generic desktop name and the app language, and omit the time zone, OS version and CPU type.": "Передавать общее название компьютера и язык приложения без часового пояса, версии ОС и типа процессора.",
+ 		"Use a regular expression": "Использовать регулярное выражение",
+ 		"Use another link": "Использовать другую ссылку",
+ 		"Use another link…": "Использовать другую ссылку…",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index 365f69a282c998ff8b4751996d174e9c1f821f9e..b01347462d4414e55a9584804e61b67df138a17c 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -1906,6 +1906,7 @@
+ 		"Recovered from a forward in %1": "Відновлено з пересилання в %1",
+ 		"Reddit": "Reddit",
+ 		"Redo": "Повторити",
++		"Reduce connection details": "Скоротити дані підключення",
+ 		"Reduce motion": "Зменшити рух",
+ 		"Reduce motion saved state": "Збережений стан «Зменшити рух»",
+ 		"Refresh now": "Оновити зараз",
+@@ -2719,6 +2720,7 @@
+ 		"Uploads": "Надсилання файлів",
+ 		"Upstream order": "Порядок Telegram",
+ 		"Use 1-32 letters, digits or underscores.": "Використовуйте 1–32 літери, цифри або підкреслення.",
++		"Use a generic desktop name and the app language, and omit the time zone, OS version and CPU type.": "Передавати загальну назву комп’ютера й мову програми без часового поясу, версії ОС і типу процесора.",
+ 		"Use a regular expression": "Використати регулярний вираз",
+ 		"Use another link": "Використати інше посилання",
+ 		"Use another link…": "Використати інше посилання…",
+diff --git a/Telegram/SourceFiles/mtproto/session_private.cpp b/Telegram/SourceFiles/mtproto/session_private.cpp
+index 871733f80bb01c7c7265601420002de5b13d8f6b..2fb68ec7746fd37f94ab47ebf5f25b2881bb915f 100644
+--- a/Telegram/SourceFiles/mtproto/session_private.cpp
++++ b/Telegram/SourceFiles/mtproto/session_private.cpp
+@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "mtproto/session_private.h"
+ 
+ #include "core/version.h"
++#include "tele/tele_session_details.h"
+ #include "mtproto/details/mtproto_bound_key_creator.h"
+ #include "mtproto/details/mtproto_dcenter.h"
+ #include "mtproto/details/mtproto_dump_to_text.h"
+@@ -718,16 +719,19 @@ void SessionPrivate::tryToSend() {
+ 	int32 initSize = 0, initSizeInInts = 0;
+ 	if (needsLayer) {
+ 		Assert(_options != nullptr);
+-		const auto systemLangCode = _options->systemLangCode;
++		const auto reduced = Tele::ReducedSessionDetails();
++		const auto systemLangCode = reduced ? _options->cloudLangCode : _options->systemLangCode;
+ 		const auto cloudLangCode = _options->cloudLangCode;
+ 		const auto langPackName = _options->langPackName;
+ 		const auto deviceModel = (_currentDcType == DcType::Cdn)
+ 			? "n/a"
+-			: _instance->deviceModel();
++			: reduced ? u"Desktop"_q : _instance->deviceModel();
+ 		const auto systemVersion = (_currentDcType == DcType::Cdn)
+ 			? "n/a"
+ 			: _instance->systemVersion();
+-		const auto appVersion = ComputeAppVersion();
++		const auto appVersion = reduced
++			? QString::fromLatin1(AppVersionStr)
++			: ComputeAppVersion();
+ 		const auto proxyType = _options->proxy.type;
+ 		const auto mtprotoProxy = (proxyType == ProxyData::Type::Mtproto)
+ 			|| (proxyType == ProxyData::Type::Web);
+@@ -738,7 +742,7 @@ void SessionPrivate::tryToSend() {
+ 			: MTPInputClientProxy();
+ 		using Flag = MTPInitConnection<SerializedRequest>::Flag;
+ 		initWrapper = MTPInitConnection<SerializedRequest>(
+-			MTP_flags(Flag::f_params
++			MTP_flags((reduced ? Flag(0) : Flag::f_params)
+ 				| (mtprotoProxy ? Flag::f_proxy : Flag(0))),
+ 			MTP_int(ApiId),
+ 			MTP_string(deviceModel),
+@@ -748,7 +752,7 @@ void SessionPrivate::tryToSend() {
+ 			MTP_string(langPackName),
+ 			MTP_string(cloudLangCode),
+ 			clientProxyFields,
+-			MTP_jsonObject(prepareInitParams()),
++			reduced ? MTPJSONValue() : MTPJSONValue(MTP_jsonObject(prepareInitParams())),
+ 			SerializedRequest());
+ 		initSizeInInts = (tl::count_length(initWrapper) >> 2) + 2;
+ 		initSize = initSizeInInts * sizeof(mtpPrime);
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 5e27036e93055bded109c8f18556a8d226de03bf..8c8790e0a014c7278b92ec5f5ad903ee37c399b3 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -4052,6 +4052,10 @@ void FillPrivacy(SectionBuilder &builder) {
+ 	AddGhostChats(builder);
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Devices"_q);
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionReduceConnectionDetails,
++		{ u"metadata"_q, u"device"_q, u"sessions"_q, u"timezone"_q });
+ 	AddOptionToggle(
+ 		builder,
+ 		::Tele::kOptionHideSystemVersion,
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 963eb96c08fa6c863951918e1182999c32cf7109..c43a129b0f10f43fad1dcabffc2f34f74c7c456e 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -7,6 +7,7 @@ namespace Tele {
+ 
+ const char kOptionHideStories[] = "tele-hide-stories";
+ const char kOptionInvisibleStories[] = "tele-invisible-stories";
++const char kOptionReduceConnectionDetails[] = "tele-reduce-connection-details";
+ const char kOptionHideSystemVersion[] = "tele-hide-system-version";
+ const char kOptionNoReadMetrics[] = "tele-no-read-metrics";
+ const char kOptionHideBotPreviews[] = "tele-hide-bot-previews";
+@@ -328,6 +329,13 @@ base::options::toggle InvisibleStoriesOption({
+ 	.description = "Reactions, replies and live stories still reveal you.",
+ });
+ 
++base::options::toggle ReduceConnectionDetailsOption({
++	.id = kOptionReduceConnectionDetails,
++	.name = "Reduce connection details",
++	.description = "Use a generic desktop name and the app language, and omit the time zone, OS version and CPU type.",
++	.restartRequired = true,
++});
++
+ base::options::toggle HideSystemVersionOption({
+ 	.id = kOptionHideSystemVersion,
+ 	.name = "Hide OS version",
+@@ -2215,6 +2223,10 @@ bool WatchStoriesInvisibly() {
+ 	return InvisibleStoriesOption.value();
+ }
+ 
++bool ReduceConnectionDetails() {
++	return ReduceConnectionDetailsOption.value();
++}
++
+ bool HideSystemVersion() {
+ 	return HideSystemVersionOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 017e63e03e80eda84070b360719c76264af6104b..91e7e2d8bb37dee7f7848c83a699627862ef90fb 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -4,6 +4,7 @@ namespace Tele {
+ 
+ extern const char kOptionHideStories[];
+ extern const char kOptionInvisibleStories[];
++extern const char kOptionReduceConnectionDetails[];
+ extern const char kOptionHideSystemVersion[];
+ extern const char kOptionNoReadMetrics[];
+ extern const char kOptionHideBotPreviews[];
+@@ -311,6 +312,7 @@ extern const char kOptionRemoveMyMessages[];
+ 
+ [[nodiscard]] bool HideStories();
+ [[nodiscard]] bool WatchStoriesInvisibly();
++[[nodiscard]] bool ReduceConnectionDetails();
+ [[nodiscard]] bool HideSystemVersion();
+ [[nodiscard]] bool NoReadMetrics();
+ [[nodiscard]] bool HideBotPreviews();
+diff --git a/Telegram/SourceFiles/tele/tele_session_details.cpp b/Telegram/SourceFiles/tele/tele_session_details.cpp
+index 1c32241ba23468cfcc6e9890922e0b181b33970d..8c63b6ba484aeb4da7ad1a56cddd9a699b23f4d0 100644
+--- a/Telegram/SourceFiles/tele/tele_session_details.cpp
++++ b/Telegram/SourceFiles/tele/tele_session_details.cpp
+@@ -8,9 +8,14 @@
+ 
+ namespace Tele {
+ 
++bool ReducedSessionDetails() {
++	static const auto reduced = ReduceConnectionDetails();
++	return reduced;
++}
++
+ QString SessionSystemVersion() {
+ 	static const auto hideVersion = HideSystemVersion();
+-	if (!hideVersion) {
++	if (!ReducedSessionDetails() && !hideVersion) {
+ 		return Platform::SystemVersionPretty();
+ 	}
+ #if defined Q_OS_WIN
+diff --git a/Telegram/SourceFiles/tele/tele_session_details.h b/Telegram/SourceFiles/tele/tele_session_details.h
+index 032352660ea2da3ecdb6ed68f1e6c1ad572502d4..b0c11696d3326bae3cbb30870b4c5ac0022f7208 100644
+--- a/Telegram/SourceFiles/tele/tele_session_details.h
++++ b/Telegram/SourceFiles/tele/tele_session_details.h
+@@ -4,6 +4,7 @@ class QString;
+ 
+ namespace Tele {
+ 
++[[nodiscard]] bool ReducedSessionDetails();
+ [[nodiscard]] QString SessionSystemVersion();
+ 
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index eee90b936209e3057884098440bf9146132662a3..5138de4af4791cbe85fe919e1d469dd8a9599a8b 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -116,6 +116,7 @@ struct Spec {
+ 	static const auto result = std::vector<Spec>{
+ 		Toggle(kOptionHideStories),
+ 		Toggle(kOptionInvisibleStories),
++		Toggle(kOptionReduceConnectionDetails),
+ 		Toggle(kOptionHideSystemVersion),
+ 		Toggle(kOptionNoReadMetrics),
+ 		Toggle(kOptionHideBotPreviews),

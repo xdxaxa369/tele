@@ -1,0 +1,1064 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Thu, 8 Oct 2026 22:37:56 +0300
+Subject: [PATCH] feat: peek at a hidden last seen
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ .../view/history_view_top_bar_widget.cpp      |   7 +-
+ .../info/profile/info_profile_actions.cpp     |   6 +
+ Telegram/SourceFiles/main/main_session.cpp    |   2 +
+ .../SourceFiles/settings/settings_tele.cpp    |   4 +
+ .../SourceFiles/tele/tele_menu_registry.cpp   |  29 +-
+ Telegram/SourceFiles/tele/tele_options.cpp    |  12 +
+ Telegram/SourceFiles/tele/tele_options.h      |   2 +
+ Telegram/SourceFiles/tele/tele_peek.cpp       | 705 ++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_peek.h         |  28 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |   1 +
+ .../SourceFiles/window/window_peer_menu.cpp   |   3 +
+ 12 files changed, 794 insertions(+), 7 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_peek.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_peek.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index bcff4a331154dfb4d3f94d998ddae91fdcf40c31..e9105c7dfdf0ca1acaa5f5e74851f1830bd653b8 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3247,6 +3247,8 @@ PRIVATE
+     tele/tele_options.h
+     tele/tele_past_limit.cpp
+     tele/tele_past_limit.h
++    tele/tele_peek.cpp
++    tele/tele_peek.h
+     tele/tele_peer_id.cpp
+     tele/tele_peer_id.h
+     tele/tele_phones.cpp
+diff --git a/Telegram/SourceFiles/history/view/history_view_top_bar_widget.cpp b/Telegram/SourceFiles/history/view/history_view_top_bar_widget.cpp
+index 3cc4cac1e509a397fde771663cb4595ac99a3056..f0d02b851f035c25f525eaf847ea0dc9922069f5 100644
+--- a/Telegram/SourceFiles/history/view/history_view_top_bar_widget.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_top_bar_widget.cpp
+@@ -69,6 +69,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_calls.h"
+ #include "tele/tele_invisible.h"
+ #include "tele/tele_onlines.h"
++#include "tele/tele_peek.h"
+ #include "tele/tele_phones.h"
+ 
+ #include "styles/style_chat.h"
+@@ -948,6 +949,7 @@ void TopBarWidget::setActiveChat(
+ 		_titleNameVersion = 0;
+ 		_emojiInteractionSeen = nullptr;
+ 		_activeChatLifetime.destroy();
++		Tele::PeekChatOpened(_activeChat.key.peer());
+ 		if (const auto peer = _activeChat.key.peer()) {
+ 			session().changes().peerFlagsValue(
+ 				peer,
+@@ -1981,7 +1983,10 @@ void TopBarWidget::updateOnlineDisplay() {
+ 			text = QString::fromUtf8("\xe2\x9a\xa0\xef\xb8\x8f check info");
+ 			titlePeerTextOnline = false;
+ 		} else {
+-			text = Data::OnlineText(user, now);
++			text = Tele::WithPeekedStatus(
++				user,
++				Data::OnlineText(user, now),
++				now);
+ 			titlePeerTextOnline = Data::OnlineTextActive(user, now);
+ 		}
+ 	} else if (const auto chat = peer->asChat()) {
+diff --git a/Telegram/SourceFiles/info/profile/info_profile_actions.cpp b/Telegram/SourceFiles/info/profile/info_profile_actions.cpp
+index 5feff63cbc50e4e8ebc1c9944d7e00fd65d49143..5b2cf294ea837e773b47ab3c0ba11a7af83f0c80 100644
+--- a/Telegram/SourceFiles/info/profile/info_profile_actions.cpp
++++ b/Telegram/SourceFiles/info/profile/info_profile_actions.cpp
+@@ -85,6 +85,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_name_badges.h"
+ #include "tele/tele_options.h"
++#include "tele/tele_peek.h"
+ #include "tele/tele_peer_id.h"
+ #include "tele/tele_phones.h"
+ #include "tele/tele_username_aliases.h"
+@@ -1652,6 +1653,11 @@ BlockPart DetailsFiller::makeInfo() {
+ 				user->session().supportHelper().infoTextValue(user));
+ 		}
+ 
++		addInfoOneLine(
++			Tele::Lower(u"Peeked status"_q),
++			Tele::PeekedStatusValue(user),
++			QString());
++
+ 		const auto phoneLine = addInfoOneLine(
+ 			tr::lng_info_mobile_label(),
+ 			Tele::ProfilePhoneValue(
+diff --git a/Telegram/SourceFiles/main/main_session.cpp b/Telegram/SourceFiles/main/main_session.cpp
+index fce9d240b4933b5100694c1c61e08b4ac15352f4..72fef03b83a7fe3ca268a917a0731cc7a8877659 100644
+--- a/Telegram/SourceFiles/main/main_session.cpp
++++ b/Telegram/SourceFiles/main/main_session.cpp
+@@ -76,6 +76,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_notices.h"
+ #include "tele/tele_online_notify.h"
+ #include "tele/tele_past_limit.h"
++#include "tele/tele_peek.h"
+ #include "tele/tele_protected.h"
+ #include "tele/tele_punctual_scheduled.h"
+ #include "tele/tele_send_order.h"
+@@ -299,6 +300,7 @@ Session::Session(
+ 	Tele::SetupBookmarks(this);
+ 	Tele::SetupNoAi(this);
+ 	Tele::SetupOnlineNotify(this);
++	Tele::SetupPeekLastSeen(this);
+ 	Tele::SetupNotices(this);
+ 	Tele::SetupMute(this);
+ 	Tele::SetupMediaPastLimit(this);
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index e34acd184c6aeef434da54c8bce870f84c3d50e8..f975b66b378190a06b3316a5d48d98f7b09a1e38 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3703,6 +3703,10 @@ void FillProfiles(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionHidePhoneInProfile,
+ 		{ u"mobile"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionPeekLastSeen,
++		{ u"last seen"_q, u"online"_q, u"status"_q, u"privacy"_q });
+ 	AddOptionToggle(builder, ::Tele::kOptionNftPurchasePrice);
+ 	AddLocalNames(builder);
+ 	AddOptionToggle(
+diff --git a/Telegram/SourceFiles/tele/tele_menu_registry.cpp b/Telegram/SourceFiles/tele/tele_menu_registry.cpp
+index 4b4094b2c981108a643085126d8692c481bcccb1..0f8f5b3eb4a4f8628529000471b2dee3ebe214b8 100644
+--- a/Telegram/SourceFiles/tele/tele_menu_registry.cpp
++++ b/Telegram/SourceFiles/tele/tele_menu_registry.cpp
+@@ -236,6 +236,17 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 	};
+ }
+ 
++[[nodiscard]] MenuItemInfo PeekLastSeenItem() {
++	return {
++		.key = u"peek_last_seen"_q,
++		.phrases = { P([](int) {
++			return Lower(u"Peek last seen"_q);
++		}, st::menuIconWhenOnline) },
++		.contexts = kPrivate,
++		.gate = kOptionPeekLastSeen,
++	};
++}
++
+ [[nodiscard]] MenuItemInfo ViewTlItem(uint32 contexts = 0) {
+ 	return {
+ 		.key = u"view_as_tl"_q,
+@@ -832,6 +843,7 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 				st::menuIconMute),
+ 		}, .contexts = kUsers | kChats, .gate = kOptionSilentPerChat },
+ 		OnlineNotifyItem(),
++		PeekLastSeenItem(),
+ 		{ .key = u"create_topic"_q, .phrases = {
+ 			P([](int) { return tr::lng_forum_create_topic(tr::now); },
+ 				st::menuIconDiscussion),
+@@ -931,7 +943,7 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 		InspectorItem(),
+ 	};
+ 	result.defaults = u""
+-		"mute,silent,online_notify,ghost,|,"
++		"mute,silent,online_notify,peek_last_seen,ghost,|,"
+ 		"info,create_topic,view_as_topics,jump_first,bookmarks,deleted,"
+ 		"pinned_bar,discussion,direct_messages,translate,|,"
+ 		"[For me#forme:alias,local_name,hidden_words,background,"
+@@ -942,7 +954,8 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 		"[Tools#tools:view_as_tl,mtp_inspector]"_q;
+ 	result.upstream = u""
+ 		"mute,|,"
+-		"ghost,silent,online_notify,create_topic,info,jump_first,bookmarks,"
++		"ghost,silent,online_notify,peek_last_seen,create_topic,info,"
++		"jump_first,bookmarks,"
+ 		"pinned_bar,manage_topic,alias,local_name,hidden_words,"
+ 		"view_as_topics,manage,story_archive,support_info,boost,"
+ 		"create_poll,create_todo,theme,background,download_folder,"
+@@ -954,7 +967,7 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 		"info,manage,manage_topic,|,"
+ 		"clear_history,delete_chat,leave,delete_topic"_q;
+ 	result.power = u""
+-		"mute,silent,online_notify,ghost,|,"
++		"mute,silent,online_notify,peek_last_seen,ghost,|,"
+ 		"info,create_topic,view_as_topics,jump_first,bookmarks,deleted,"
+ 		"pinned_bar,discussion,direct_messages,translate,|,"
+ 		"alias,local_name,hidden_words,background,download_folder,|,"
+@@ -1143,6 +1156,7 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 		BackgroundItem(),
+ 		DownloadFolderItem(),
+ 		OnlineNotifyItem(),
++		PeekLastSeenItem(),
+ 		PinnedBarItem(),
+ 		{ .key = u"bot_to_group"_q, .phrases = {
+ 			P([](int) { return tr::lng_profile_invite_to_group(tr::now); },
+@@ -1233,7 +1247,8 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 		"ttl,|,"
+ 		"add_contact,share_contact,edit_contact,send_gift,bot_to_group,"
+ 		"add_members,|,"
+-		"online_notify,pinned_bar,[For me#forme:alias,local_name,"
++		"online_notify,peek_last_seen,pinned_bar,[For me#forme:alias,"
++		"local_name,"
+ 		"hidden_words,background,download_folder],|,"
+ 		"manage,statistics,boosts,earn,story_archive,personal_channel,"
+ 		"add_to_folder,export,no_forwards,discussion,direct_messages,"
+@@ -1244,7 +1259,8 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 		"ttl,|,"
+ 		"support_info,add_contact,share_contact,edit_contact,alias,"
+ 		"local_name,hidden_words,background,download_folder,"
+-		"online_notify,pinned_bar,bot_to_group,add_members,send_gift,"
++		"online_notify,peek_last_seen,pinned_bar,bot_to_group,add_members,"
++		"send_gift,"
+ 		"statistics,boosts,earn,story_archive,manage,personal_channel,"
+ 		"topic_link,manage_topic,close_topic,discussion,direct_messages,"
+ 		"export,no_forwards,add_to_folder,block,ban,report,leave,"
+@@ -1257,7 +1273,8 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 		"ttl,|,"
+ 		"add_contact,share_contact,edit_contact,send_gift,bot_to_group,"
+ 		"add_members,|,"
+-		"online_notify,pinned_bar,alias,local_name,hidden_words,"
++		"online_notify,peek_last_seen,pinned_bar,alias,local_name,"
++		"hidden_words,"
+ 		"background,download_folder,|,"
+ 		"manage,statistics,boosts,earn,story_archive,personal_channel,"
+ 		"add_to_folder,export,no_forwards,discussion,direct_messages,"
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 55af3064e443680af48653819134a455008a4d78..f3521830aa879acb46d6947b41f94c74e182723d 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -158,6 +158,7 @@ const char kOptionHideBirthdays[] = "tele-hide-birthdays";
+ const char kOptionSilentByDefault[] = "tele-silent-by-default";
+ const char kOptionSilentPerChat[] = "tele-silent-per-chat";
+ const char kOptionOnlineNotify[] = "tele-online-notify";
++const char kOptionPeekLastSeen[] = "tele-peek-last-seen";
+ const char kOptionNotices[] = "tele-notices";
+ const char kOptionNoticesLimits[] = "tele-notices-limits";
+ const char kOptionNoticesLogLimits[] = "tele-notices-log-limits";
+@@ -1176,6 +1177,13 @@ base::options::toggle OnlineNotifyOption({
+ 	.name = "Notify when people come online",
+ });
+ 
++base::options::toggle PeekLastSeenOption({
++	.id = kOptionPeekLastSeen,
++	.name = "Peek at hidden last seen",
++	.description = "Briefly shows them your last seen to read theirs, "
++		"then undoes it.",
++});
++
+ base::options::toggle NoticesOption({
+ 	.id = kOptionNotices,
+ 	.name = "Notification centre",
+@@ -2875,6 +2883,10 @@ bool OnlineNotify() {
+ 	return OnlineNotifyOption.value();
+ }
+ 
++bool PeekLastSeen() {
++	return PeekLastSeenOption.value();
++}
++
+ bool NoticesCentre() {
+ 	return NoticesOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 89d5191a8f65ea1609f94be8a7c31bde7bc59f98..9d87b39ac2340511c4568368627faac78f89cfd9 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -153,6 +153,7 @@ extern const char kOptionHideBirthdays[];
+ extern const char kOptionSilentByDefault[];
+ extern const char kOptionSilentPerChat[];
+ extern const char kOptionOnlineNotify[];
++extern const char kOptionPeekLastSeen[];
+ extern const char kOptionNotices[];
+ extern const char kOptionNoticesLimits[];
+ extern const char kOptionNoticesLogLimits[];
+@@ -470,6 +471,7 @@ void ClearMessageMenuLegacy();
+ [[nodiscard]] bool SilentPerChat();
+ [[nodiscard]] rpl::producer<> SilentPerChatChanges();
+ [[nodiscard]] bool OnlineNotify();
++[[nodiscard]] bool PeekLastSeen();
+ [[nodiscard]] bool NoticesCentre();
+ [[nodiscard]] rpl::producer<bool> NoticesCentreValue();
+ [[nodiscard]] bool NoticesLimits();
+diff --git a/Telegram/SourceFiles/tele/tele_peek.cpp b/Telegram/SourceFiles/tele/tele_peek.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..0c717bd7b27db0eec90cd858aca8c8cce20bdccc
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_peek.cpp
+@@ -0,0 +1,705 @@
++#include "tele/tele_peek.h"
++
++#include "api/api_user_privacy.h"
++#include "apiwrap.h"
++#include "base/call_delayed.h"
++#include "base/unixtime.h"
++#include "base/weak_ptr.h"
++#include "data/data_changes.h"
++#include "data/data_lastseen_status.h"
++#include "data/data_peer.h"
++#include "data/data_session.h"
++#include "data/data_user.h"
++#include "lang/lang_keys.h"
++#include "main/main_session.h"
++#include "mtproto/sender.h"
++#include "storage/details/storage_file_utilities.h"
++#include "storage/serialize_common.h"
++#include "storage/storage_account.h"
++#include "tele/tele_changelog_chat.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_notices.h"
++#include "tele/tele_options.h"
++#include "ui/widgets/menu/menu_add_action_callback.h"
++#include "window/window_session_controller.h"
++#include "styles/style_menu_icons.h"
++
++#include <QtCore/QFile>
++#include <QtCore/QFileInfo>
++#include <QtCore/QLocale>
++
++namespace Tele {
++namespace {
++
++using namespace Storage::details;
++
++constexpr auto kMagic = quint32(0x7E1E9EE0);
++constexpr auto kVersion = qint32(1);
++constexpr auto kMaxSaved = 4 * 1024 * 1024;
++constexpr auto kFetchAttempts = 4;
++constexpr auto kFetchDelay = crl::time(700);
++constexpr auto kRestoreAttempts = 5;
++constexpr auto kRestoreDelay = crl::time(2000);
++constexpr auto kArmDelay = crl::time(5000);
++
++using Rules = QVector<MTPInputPrivacyRule>;
++
++struct Peeked {
++	TimeId seen = 0;
++	TimeId onlineTill = 0;
++	Data::LastseenStatus armedStatus;
++	uint64 serial = 0;
++	bool armed = false;
++	bool shownInProfile = false;
++	bool shownInChat = false;
++};
++
++[[nodiscard]] MTPInputPrivacyKey Key() {
++	return MTP_inputPrivacyKeyStatusTimestamp();
++}
++
++[[nodiscard]] uint64 InputUserId(const MTPInputUser &user) {
++	return (user.type() == mtpc_inputUser)
++		? uint64(user.c_inputUser().vuser_id().v)
++		: 0;
++}
++
++[[nodiscard]] std::optional<QVector<MTPInputUser>> InputUsers(
++		not_null<Main::Session*> session,
++		const MTPVector<MTPlong> &ids) {
++	auto result = QVector<MTPInputUser>();
++	result.reserve(ids.v.size());
++	for (const auto &id : ids.v) {
++		const auto user = session->data().userLoaded(UserId(id.v));
++		if (!user || (!user->accessHash() && !user->isSelf())) {
++			return std::nullopt;
++		}
++		result.push_back(user->inputUser());
++	}
++	return result;
++}
++
++[[nodiscard]] std::optional<Rules> ToInput(
++		not_null<Main::Session*> session,
++		const QVector<MTPPrivacyRule> &rules) {
++	auto result = Rules();
++	result.reserve(rules.size());
++	auto ok = true;
++	for (const auto &rule : rules) {
++		rule.match([&](const MTPDprivacyValueAllowContacts &) {
++			result.push_back(MTP_inputPrivacyValueAllowContacts());
++		}, [&](const MTPDprivacyValueAllowAll &) {
++			result.push_back(MTP_inputPrivacyValueAllowAll());
++		}, [&](const MTPDprivacyValueAllowUsers &data) {
++			if (const auto users = InputUsers(session, data.vusers())) {
++				result.push_back(MTP_inputPrivacyValueAllowUsers(
++					MTP_vector<MTPInputUser>(*users)));
++			} else {
++				ok = false;
++			}
++		}, [&](const MTPDprivacyValueDisallowContacts &) {
++			result.push_back(MTP_inputPrivacyValueDisallowContacts());
++		}, [&](const MTPDprivacyValueDisallowAll &) {
++			result.push_back(MTP_inputPrivacyValueDisallowAll());
++		}, [&](const MTPDprivacyValueDisallowUsers &data) {
++			if (const auto users = InputUsers(session, data.vusers())) {
++				result.push_back(MTP_inputPrivacyValueDisallowUsers(
++					MTP_vector<MTPInputUser>(*users)));
++			} else {
++				ok = false;
++			}
++		}, [&](const MTPDprivacyValueAllowChatParticipants &data) {
++			result.push_back(
++				MTP_inputPrivacyValueAllowChatParticipants(data.vchats()));
++		}, [&](const MTPDprivacyValueDisallowChatParticipants &data) {
++			result.push_back(
++				MTP_inputPrivacyValueDisallowChatParticipants(data.vchats()));
++		}, [&](const MTPDprivacyValueAllowCloseFriends &) {
++			result.push_back(MTP_inputPrivacyValueAllowCloseFriends());
++		}, [&](const MTPDprivacyValueAllowPremium &) {
++			result.push_back(MTP_inputPrivacyValueAllowPremium());
++		}, [&](const MTPDprivacyValueAllowBots &) {
++			result.push_back(MTP_inputPrivacyValueAllowBots());
++		}, [&](const MTPDprivacyValueDisallowBots &) {
++			result.push_back(MTP_inputPrivacyValueDisallowBots());
++		});
++	}
++	return ok ? std::make_optional(std::move(result)) : std::nullopt;
++}
++
++[[nodiscard]] std::optional<Rules> WithAllowed(
++		const Rules &original,
++		not_null<UserData*> user) {
++	const auto id = peerToUser(user->id).bare;
++	auto allowed = QVector<MTPInputUser>{ user->inputUser() };
++	auto rest = Rules();
++	auto alreadyAllowed = false;
++	auto disallowed = false;
++	for (const auto &rule : original) {
++		switch (rule.type()) {
++		case mtpc_inputPrivacyValueAllowUsers: {
++			const auto &users = rule.c_inputPrivacyValueAllowUsers().vusers();
++			for (const auto &entry : users.v) {
++				if (InputUserId(entry) == id) {
++					alreadyAllowed = true;
++				} else {
++					allowed.push_back(entry);
++				}
++			}
++		} break;
++		case mtpc_inputPrivacyValueDisallowUsers: {
++			const auto &users
++				= rule.c_inputPrivacyValueDisallowUsers().vusers();
++			auto left = QVector<MTPInputUser>();
++			for (const auto &entry : users.v) {
++				if (InputUserId(entry) == id) {
++					disallowed = true;
++				} else {
++					left.push_back(entry);
++				}
++			}
++			if (!left.isEmpty()) {
++				rest.push_back(MTP_inputPrivacyValueDisallowUsers(
++					MTP_vector<MTPInputUser>(left)));
++			}
++		} break;
++		default:
++			rest.push_back(rule);
++			break;
++		}
++	}
++	if (alreadyAllowed && !disallowed) {
++		return std::nullopt;
++	}
++	auto result = Rules();
++	result.reserve(rest.size() + 1);
++	result.push_back(MTP_inputPrivacyValueAllowUsers(
++		MTP_vector<MTPInputUser>(allowed)));
++	for (const auto &rule : rest) {
++		result.push_back(rule);
++	}
++	return result;
++}
++
++[[nodiscard]] QByteArray SerializeRules(const Rules &rules) {
++	auto buffer = mtpBuffer();
++	MTPVector<MTPInputPrivacyRule>(
++		MTP_vector<MTPInputPrivacyRule>(rules)).write(buffer);
++	return QByteArray(
++		reinterpret_cast<const char*>(buffer.constData()),
++		buffer.size() * sizeof(mtpPrime));
++}
++
++[[nodiscard]] std::optional<Rules> DeserializeRules(
++		const QByteArray &bytes) {
++	if (bytes.isEmpty() || (bytes.size() % sizeof(mtpPrime))) {
++		return std::nullopt;
++	}
++	auto from = reinterpret_cast<const mtpPrime*>(bytes.constData());
++	const auto end = from + (bytes.size() / sizeof(mtpPrime));
++	auto result = MTPVector<MTPInputPrivacyRule>();
++	if (!result.read(from, end) || from != end) {
++		return std::nullopt;
++	}
++	return result.v;
++}
++
++[[nodiscard]] QString Phrase(const Peeked &peeked, TimeId now) {
++	if (peeked.onlineTill > now) {
++		return tr::lng_status_online(tr::now);
++	}
++	const auto seen = base::unixtime::parse(peeked.seen);
++	const auto today = base::unixtime::parse(now);
++	const auto locale = QLocale();
++	const auto time = locale.toString(seen.time(), QLocale::ShortFormat);
++	if (seen.date() == today.date()) {
++		return tr::lng_status_lastseen_today(tr::now, lt_time, time);
++	} else if (seen.date().addDays(1) == today.date()) {
++		return tr::lng_status_lastseen_yesterday(tr::now, lt_time, time);
++	}
++	return tr::lng_status_lastseen_date_time(
++		tr::now,
++		lt_date,
++		locale.toString(seen.date(), QLocale::ShortFormat),
++		lt_time,
++		time);
++}
++
++[[nodiscard]] UserData *Peekable(PeerData *peer) {
++	const auto user = peer ? peer->asUser() : nullptr;
++	if (!user
++		|| user->isSelf()
++		|| user->isBot()
++		|| user->isServiceUser()
++		|| user->isInaccessible()
++		|| IsChangelogPeer(user)
++		|| user->session().premium()) {
++		return nullptr;
++	}
++	return user;
++}
++
++[[nodiscard]] bool StatusHidden(not_null<UserData*> user) {
++	const auto &lastseen = user->lastseen();
++	return lastseen.isHidden()
++		&& !lastseen.isOnline(base::unixtime::now());
++}
++
++[[nodiscard]] bool HiddenByMe(not_null<UserData*> user) {
++	return StatusHidden(user) && user->lastseen().isHiddenByMe();
++}
++
++class State final : public base::has_weak_ptr {
++public:
++	explicit State(not_null<Main::Session*> session);
++	~State();
++
++	[[nodiscard]] static State *Find(not_null<Main::Session*> session);
++	[[nodiscard]] static not_null<State*> For(
++		not_null<Main::Session*> session);
++
++	void peek(not_null<UserData*> user);
++	[[nodiscard]] const Peeked *lookup(not_null<UserData*> user) const;
++	void markShown(not_null<UserData*> user, bool profile);
++	void opened(not_null<UserData*> user, bool profile);
++
++private:
++	[[nodiscard]] static base::flat_map<
++		not_null<Main::Session*>,
++		not_null<State*>> &Registry();
++
++	[[nodiscard]] QString folder() const;
++	[[nodiscard]] bool save(const Rules &rules) const;
++	[[nodiscard]] std::optional<Rules> load() const;
++	void clearSaved() const;
++
++	void begin(not_null<UserData*> user, const Rules &original);
++	void fetch(
++		not_null<UserData*> user,
++		int attempt,
++		Fn<void(std::optional<Peeked>)> done);
++	void restore(Rules rules, int attempt, Fn<void(bool)> done);
++	void finish(not_null<UserData*> user, std::optional<Peeked> result);
++	void store(not_null<UserData*> user, Peeked peeked);
++	void forget(not_null<UserData*> user);
++	void statusChanged(not_null<PeerData*> peer);
++	void toast(const QString &text) const;
++
++	const not_null<Main::Session*> _session;
++	MTP::Sender _api;
++	base::flat_map<UserId, Peeked> _peeked;
++	uint64 _serial = 0;
++	bool _busy = false;
++	rpl::lifetime _lifetime;
++
++};
++
++State::State(not_null<Main::Session*> session)
++: _session(session)
++, _api(&session->mtp()) {
++	Registry().emplace(session, this);
++
++	_session->changes().peerUpdates(
++		Data::PeerUpdate::Flag::OnlineStatus
++	) | rpl::on_next([=](const Data::PeerUpdate &update) {
++		statusChanged(update.peer);
++	}, _lifetime);
++
++	if (auto saved = load()) {
++		_busy = true;
++		crl::on_main(this, [=, rules = std::move(*saved)] {
++			restore(rules, 0, [=](bool restored) {
++				_busy = false;
++				if (!restored) {
++					toast(Lower(u"Couldn't restore your last seen privacy, "
++						"tele tries again on the next start"_q));
++				}
++			});
++		});
++	}
++}
++
++State::~State() {
++	Registry().remove(_session);
++}
++
++base::flat_map<
++		not_null<Main::Session*>,
++		not_null<State*>> &State::Registry() {
++	static auto result = base::flat_map<
++		not_null<Main::Session*>,
++		not_null<State*>>();
++	return result;
++}
++
++State *State::Find(not_null<Main::Session*> session) {
++	const auto &registry = Registry();
++	const auto i = registry.find(session);
++	return (i != end(registry)) ? i->second.get() : nullptr;
++}
++
++not_null<State*> State::For(not_null<Main::Session*> session) {
++	if (const auto result = Find(session)) {
++		return result;
++	}
++	return session->lifetime().make_state<State>(session);
++}
++
++QString State::folder() const {
++	const auto support = _session->local().supportModePath();
++	return QFileInfo(support).absolutePath() + '/';
++}
++
++bool State::save(const Rules &rules) const {
++	const auto key = _session->local().peekLegacyLocalKey();
++	if (!key) {
++		return false;
++	}
++	const auto bytes = SerializeRules(rules);
++	const auto size = sizeof(quint32)
++		+ sizeof(qint32)
++		+ sizeof(quint64)
++		+ Serialize::bytearraySize(bytes);
++	auto data = EncryptedDescriptor(size);
++	data.stream
++		<< kMagic
++		<< kVersion
++		<< quint64(_session->uniqueId())
++		<< bytes;
++	auto file = FileWriteDescriptor(u"tele_peek"_q, folder(), true);
++	file.writeEncrypted(data, key);
++	return true;
++}
++
++std::optional<Rules> State::load() const {
++	auto file = FileReadDescriptor();
++	const auto key = _session->local().peekLegacyLocalKey();
++	if (!key || !ReadEncryptedFile(file, u"tele_peek"_q, folder(), key)) {
++		return std::nullopt;
++	}
++	auto magic = quint32();
++	auto version = qint32();
++	auto owner = quint64();
++	auto bytes = QByteArray();
++	file.stream >> magic >> version >> owner;
++	if (file.stream.status() != QDataStream::Ok
++		|| magic != kMagic
++		|| version != kVersion
++		|| owner != _session->uniqueId()) {
++		clearSaved();
++		return std::nullopt;
++	}
++	file.stream >> bytes;
++	auto result = (file.stream.status() == QDataStream::Ok
++		&& bytes.size() <= kMaxSaved)
++		? DeserializeRules(bytes)
++		: std::nullopt;
++	if (!result) {
++		clearSaved();
++	}
++	return result;
++}
++
++void State::clearSaved() const {
++	const auto base = folder() + u"tele_peek"_q;
++	QFile::remove(base + '0');
++	QFile::remove(base + '1');
++	QFile::remove(base + 's');
++}
++
++void State::toast(const QString &text) const {
++	if (const auto window = _session->tryResolveWindow()) {
++		ShowTeleToast(window, text);
++	}
++}
++
++void State::peek(not_null<UserData*> user) {
++	if (!HiddenByMe(user)) {
++		toast(Lower(u"Your privacy doesn't hide their last seen"_q));
++		return;
++	} else if (_busy) {
++		toast(Lower(u"Already peeking, wait a moment"_q));
++		return;
++	}
++	_busy = true;
++	if (auto saved = load()) {
++		restore(std::move(*saved), 0, [=](bool restored) {
++			_busy = false;
++			if (restored) {
++				peek(user);
++			} else {
++				toast(Lower(u"Couldn't restore your last seen privacy, "
++					"tele tries again on the next start"_q));
++			}
++		});
++		return;
++	}
++	_api.request(MTPaccount_GetPrivacy(
++		Key()
++	)).done([=](const MTPaccount_PrivacyRules &result) {
++		auto original = std::optional<Rules>();
++		result.match([&](const MTPDaccount_privacyRules &data) {
++			_session->data().processUsers(data.vusers());
++			_session->data().processChats(data.vchats());
++			original = ToInput(_session, data.vrules().v);
++		});
++		if (!original) {
++			_busy = false;
++			toast(Lower(u"Couldn't read your last seen privacy"_q));
++			return;
++		}
++		begin(user, *original);
++	}).fail([=] {
++		_busy = false;
++		toast(Lower(u"Couldn't read your last seen privacy"_q));
++	}).send();
++}
++
++void State::begin(not_null<UserData*> user, const Rules &original) {
++	const auto modified = WithAllowed(original, user);
++	if (!modified) {
++		fetch(user, kFetchAttempts - 1, [=](std::optional<Peeked> result) {
++			finish(user, result);
++		});
++		return;
++	}
++	if (!save(original)) {
++		_busy = false;
++		toast(Lower(u"Couldn't save your privacy rules, nothing changed"_q));
++		return;
++	}
++	_api.request(MTPaccount_SetPrivacy(
++		Key(),
++		MTP_vector<MTPInputPrivacyRule>(*modified)
++	)).done([=] {
++		fetch(user, 0, [=](std::optional<Peeked> result) {
++			restore(original, 0, [=](bool restored) {
++				if (!restored) {
++					toast(Lower(u"Couldn't restore your last seen privacy, "
++						"tele tries again on the next start"_q));
++				}
++				finish(user, result);
++			});
++		});
++	}).fail([=] {
++		clearSaved();
++		_busy = false;
++		toast(Lower(u"Couldn't change your last seen privacy"_q));
++	}).send();
++}
++
++void State::fetch(
++		not_null<UserData*> user,
++		int attempt,
++		Fn<void(std::optional<Peeked>)> done) {
++	const auto id = peerToUser(user->id);
++	_api.request(MTPusers_GetUsers(
++		MTP_vector<MTPInputUser>(1, user->inputUser())
++	)).done([=](const MTPVector<MTPUser> &result) {
++		auto found = std::optional<Peeked>();
++		const auto now = base::unixtime::now();
++		for (const auto &entry : result.v) {
++			entry.match([&](const MTPDuser &data) {
++				const auto status = data.vstatus();
++				if (UserId(data.vid()) != id || !status) {
++					return;
++				}
++				status->match([&](const MTPDuserStatusOnline &online) {
++					found = Peeked{
++						.seen = now,
++						.onlineTill = online.vexpires().v,
++					};
++				}, [&](const MTPDuserStatusOffline &offline) {
++					found = Peeked{ .seen = offline.vwas_online().v };
++				}, [](const auto &) {
++				});
++			}, [](const MTPDuserEmpty &) {
++			});
++		}
++		if (found || attempt + 1 >= kFetchAttempts) {
++			done(found);
++			return;
++		}
++		base::call_delayed(kFetchDelay, this, [=] {
++			fetch(user, attempt + 1, done);
++		});
++	}).fail([=] {
++		done(std::nullopt);
++	}).send();
++}
++
++void State::restore(Rules rules, int attempt, Fn<void(bool)> done) {
++	_api.request(MTPaccount_SetPrivacy(
++		Key(),
++		MTP_vector<MTPInputPrivacyRule>(rules)
++	)).done([=] {
++		clearSaved();
++		_session->api().userPrivacy().reload(
++			Api::UserPrivacy::Key::LastSeen);
++		done(true);
++	}).fail([=] {
++		if (attempt + 1 >= kRestoreAttempts) {
++			done(false);
++			return;
++		}
++		base::call_delayed(kRestoreDelay, this, [=] {
++			restore(rules, attempt + 1, done);
++		});
++	}).send();
++}
++
++void State::finish(
++		not_null<UserData*> user,
++		std::optional<Peeked> result) {
++	_busy = false;
++	if (!result) {
++		toast(Lower(u"They hide their last seen from you"_q));
++		return;
++	}
++	store(user, *result);
++	toast(Lower(u"Peeked: "_q) + Phrase(*result, base::unixtime::now()));
++}
++
++void State::store(not_null<UserData*> user, Peeked peeked) {
++	const auto id = peerToUser(user->id);
++	const auto serial = peeked.serial = ++_serial;
++	_peeked[id] = peeked;
++	_session->changes().peerUpdated(
++		user,
++		Data::PeerUpdate::Flag::OnlineStatus);
++	base::call_delayed(kArmDelay, this, [=] {
++		const auto i = _peeked.find(id);
++		if (i != end(_peeked) && i->second.serial == serial) {
++			i->second.armedStatus = user->lastseen();
++			i->second.armed = true;
++		}
++	});
++	const auto now = base::unixtime::now();
++	if (peeked.onlineTill > now) {
++		const auto delay = (peeked.onlineTill - now + 1) * crl::time(1000);
++		base::call_delayed(delay, this, [=] {
++			const auto i = _peeked.find(id);
++			if (i != end(_peeked) && i->second.serial == serial) {
++				_session->changes().peerUpdated(
++					user,
++					Data::PeerUpdate::Flag::OnlineStatus);
++			}
++		});
++	}
++}
++
++void State::forget(not_null<UserData*> user) {
++	if (_peeked.remove(peerToUser(user->id))) {
++		_session->changes().peerUpdated(
++			user,
++			Data::PeerUpdate::Flag::OnlineStatus);
++	}
++}
++
++void State::statusChanged(not_null<PeerData*> peer) {
++	const auto user = peer->asUser();
++	if (!user) {
++		return;
++	}
++	const auto i = _peeked.find(peerToUser(user->id));
++	if (i == end(_peeked)
++		|| !i->second.armed
++		|| i->second.armedStatus == user->lastseen()) {
++		return;
++	}
++	forget(user);
++}
++
++const Peeked *State::lookup(not_null<UserData*> user) const {
++	const auto i = _peeked.find(peerToUser(user->id));
++	return (i != end(_peeked)) ? &i->second : nullptr;
++}
++
++void State::markShown(not_null<UserData*> user, bool profile) {
++	const auto i = _peeked.find(peerToUser(user->id));
++	if (i != end(_peeked)) {
++		(profile ? i->second.shownInProfile : i->second.shownInChat) = true;
++	}
++}
++
++void State::opened(not_null<UserData*> user, bool profile) {
++	const auto i = _peeked.find(peerToUser(user->id));
++	if (i != end(_peeked)
++		&& (profile ? i->second.shownInProfile : i->second.shownInChat)) {
++		forget(user);
++	}
++}
++
++[[nodiscard]] std::optional<QString> PeekedText(
++		not_null<UserData*> user,
++		TimeId now) {
++	if (!PeekLastSeen() || !StatusHidden(user)) {
++		return std::nullopt;
++	}
++	const auto state = State::Find(&user->session());
++	const auto peeked = state ? state->lookup(user) : nullptr;
++	return peeked ? std::make_optional(Phrase(*peeked, now)) : std::nullopt;
++}
++
++} // namespace
++
++void SetupPeekLastSeen(not_null<Main::Session*> session) {
++	State::For(session);
++}
++
++void AddPeekLastSeenAction(
++		PeerData *peer,
++		const Ui::Menu::MenuCallback &addAction) {
++	const auto user = Peekable(peer);
++	if (!user || !PeekLastSeen() || !HiddenByMe(user)) {
++		return;
++	}
++	addAction(Lower(u"Peek last seen"_q), [=] {
++		State::For(&user->session())->peek(user);
++	}, &st::menuIconWhenOnline);
++}
++
++rpl::producer<TextWithEntities> PeekedStatusValue(not_null<PeerData*> peer) {
++	const auto user = Peekable(peer);
++	if (!user) {
++		return rpl::single(TextWithEntities());
++	}
++	if (const auto state = State::Find(&user->session())) {
++		state->opened(user, true);
++	}
++	return user->session().changes().peerFlagsValue(
++		user,
++		Data::PeerUpdate::Flag::OnlineStatus
++	) | rpl::map([=] {
++		const auto text = PeekedText(user, base::unixtime::now());
++		if (!text) {
++			return TextWithEntities();
++		}
++		State::For(&user->session())->markShown(user, true);
++		return TextWithEntities{ *text };
++	});
++}
++
++QString WithPeekedStatus(
++		not_null<UserData*> user,
++		const QString &status,
++		TimeId now) {
++	const auto text = PeekedText(user, now);
++	if (!text) {
++		return status;
++	}
++	State::For(&user->session())->markShown(user, false);
++	return status + u" \u00B7 "_q + Lower(u"Peeked: "_q) + *text;
++}
++
++void PeekChatOpened(PeerData *peer) {
++	const auto user = peer ? peer->asUser() : nullptr;
++	if (!user) {
++		return;
++	}
++	if (const auto state = State::Find(&user->session())) {
++		state->opened(user, false);
++	}
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_peek.h b/Telegram/SourceFiles/tele/tele_peek.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..0468022984fd87c9b50c83859080ec67900206dd
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_peek.h
+@@ -0,0 +1,28 @@
++#pragma once
++
++class PeerData;
++class UserData;
++
++namespace Main {
++class Session;
++} // namespace Main
++
++namespace Ui::Menu {
++struct MenuCallback;
++} // namespace Ui::Menu
++
++namespace Tele {
++
++void SetupPeekLastSeen(not_null<Main::Session*> session);
++void AddPeekLastSeenAction(
++	PeerData *peer,
++	const Ui::Menu::MenuCallback &addAction);
++[[nodiscard]] rpl::producer<TextWithEntities> PeekedStatusValue(
++	not_null<PeerData*> peer);
++[[nodiscard]] QString WithPeekedStatus(
++	not_null<UserData*> user,
++	const QString &status,
++	TimeId now);
++void PeekChatOpened(PeerData *peer);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 7bad191dd27d76a0ed95b1f99c8a4d544cce1abc..fd9ee9b8255dfe202c6b4bc38b0c54828a67d847 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -235,6 +235,7 @@ struct Spec {
+ 		Toggle(kOptionSilentByDefault),
+ 		Toggle(kOptionSilentPerChat),
+ 		Toggle(kOptionOnlineNotify),
++		Toggle(kOptionPeekLastSeen),
+ 		Toggle(kOptionNotices),
+ 		Toggle(kOptionNoticesLimits),
+ 		Toggle(kOptionNoticesLogLimits),
+diff --git a/Telegram/SourceFiles/window/window_peer_menu.cpp b/Telegram/SourceFiles/window/window_peer_menu.cpp
+index 6a5d6e7d3e48a7e0d84395e438a4900ab0106e71..65b6e6761e551b1fa5d2c2b0a6379789bf232304 100644
+--- a/Telegram/SourceFiles/window/window_peer_menu.cpp
++++ b/Telegram/SourceFiles/window/window_peer_menu.cpp
+@@ -147,6 +147,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_menu_apply.h"
+ #include "tele/tele_mtp_inspector.h"
+ #include "tele/tele_online_notify.h"
++#include "tele/tele_peek.h"
+ #include "tele/tele_show_pinned.h"
+ #include "tele/tele_silent.h"
+ #include "tele/tele_unsorted_folder.h"
+@@ -2023,6 +2024,7 @@ void Filler::fillHistoryActions() {
+ 	Tele::AddGhostChatAction(_peer, _addAction);
+ 	Tele::AddSilentChatAction(_peer, _addAction);
+ 	Tele::AddOnlineNotifyAction(_peer, _addAction);
++	Tele::AddPeekLastSeenAction(_peer, _addAction);
+ 	addCreateTopic();
+ 	addInfo();
+ 	Tele::AddJumpToFirstAction(_controller, _thread, _addAction);
+@@ -2067,6 +2069,7 @@ void Filler::fillProfileActions() {
+ 	Tele::AddChatBackgroundAction(_controller, _peer, _addAction);
+ 	Tele::AddDownloadFolderAction(_controller, _peer, _addAction);
+ 	Tele::AddOnlineNotifyAction(_peer, _addAction);
++	Tele::AddPeekLastSeenAction(_peer, _addAction);
+ 	Tele::AddPinnedBarAction(_controller, _thread, _addAction);
+ 	addBotToGroup();
+ 	addNewMembers();

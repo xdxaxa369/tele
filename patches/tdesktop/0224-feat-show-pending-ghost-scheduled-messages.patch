@@ -1,0 +1,906 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 4 Oct 2026 12:25:16 +0300
+Subject: [PATCH] feat: show pending ghost-scheduled messages
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ .../history/history_inner_widget.cpp          |   4 +
+ .../view/history_view_context_menu.cpp        |   2 +
+ .../SourceFiles/settings/settings_tele.cpp    |   9 +-
+ Telegram/SourceFiles/tele/tele_ghost.cpp      |  10 +-
+ .../SourceFiles/tele/tele_ghost_pending.cpp   | 621 ++++++++++++++++++
+ .../SourceFiles/tele/tele_ghost_pending.h     |  17 +
+ .../SourceFiles/tele/tele_menu_registry.cpp   |  14 +-
+ Telegram/SourceFiles/tele/tele_options.cpp    |  18 +
+ Telegram/SourceFiles/tele/tele_options.h      |   3 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |   1 +
+ 11 files changed, 696 insertions(+), 5 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_ghost_pending.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_ghost_pending.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index aa6908ac17a6d2055c4ef615941d2c3b2d33a4b3..168292568ae6464241534df8e8f36d531eeee426 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3129,6 +3129,8 @@ PRIVATE
+     tele/tele_gifts.h
+     tele/tele_ghost.cpp
+     tele/tele_ghost.h
++    tele/tele_ghost_pending.cpp
++    tele/tele_ghost_pending.h
+     tele/tele_hidden_words.cpp
+     tele/tele_hidden_words.h
+     tele/tele_ignored.cpp
+diff --git a/Telegram/SourceFiles/history/history_inner_widget.cpp b/Telegram/SourceFiles/history/history_inner_widget.cpp
+index 0f051f6fb56672a1f1641478559b0caa2790ab91..2e17ac219dce905e14c4c4c6f97f7f03270182c5 100644
+--- a/Telegram/SourceFiles/history/history_inner_widget.cpp
++++ b/Telegram/SourceFiles/history/history_inner_widget.cpp
+@@ -140,6 +140,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_edit_history.h"
+ #include "tele/tele_failed_sends.h"
+ #include "tele/tele_ghost.h"
++#include "tele/tele_ghost_pending.h"
+ #include "tele/tele_gif_video.h"
+ #include "tele/tele_ignored.h"
+ #include "tele/tele_secret_media.h"
+@@ -4018,6 +4019,9 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
+ 	Tele::AddSendHeldNowAction(
+ 		_menu.get(),
+ 		(isUponSelected != -2) ? _dragStateItem : nullptr);
++	Tele::AddGhostPendingActions(
++		_menu.get(),
++		(isUponSelected != -2) ? _dragStateItem : nullptr);
+ 	Tele::InsertMessageTools(
+ 		_menu.get(),
+ 		controller->uiShow(),
+diff --git a/Telegram/SourceFiles/history/view/history_view_context_menu.cpp b/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
+index 449f5c5617edbcce1f97a8e4cb08fa22d83c5baa..eb93168cd262c92614bf6b289ee2d7576c09c255 100644
+--- a/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
+@@ -130,6 +130,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_message_menu.h"
+ #include "tele/tele_menu_apply.h"
+ #include "tele/tele_ghost.h"
++#include "tele/tele_ghost_pending.h"
+ #include "tele/tele_protected.h"
+ #include "tele/tele_read_log.h"
+ #include "tele/tele_rich_quote.h"
+@@ -2134,6 +2135,7 @@ base::unique_qptr<Ui::PopupMenu> FillContextMenu(
+ 	Tele::AddRetryFailedActions(result.get(), item);
+ 	Tele::AddResendAsGifAction(result.get(), list->controller(), item);
+ 	Tele::AddSendHeldNowAction(result.get(), item);
++	Tele::AddGhostPendingActions(result.get(), item);
+ 	Tele::InsertMessageTools(
+ 		result.get(),
+ 		list->controller()->uiShow(),
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 03155840b43d2a92cf03e4277fc5ddf9e2dfc783..2613203acc9758ef03719dc5387fd2addbd66398 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3321,7 +3321,14 @@ void FillPrivacy(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionGhostSchedule,
+ 		{},
+-		{ GhostSwitches() });
++		{ GhostSwitches() },
++		[&] {
++			AddOptionToggle(
++				builder,
++				::Tele::kOptionGhostSchedulePending,
++				{ u"pending"_q, u"send now"_q, u"cancel"_q },
++				::Tele::kOptionGhostSchedule);
++		});
+ 	AddOptionToggle(builder, ::Tele::kOptionGhostStories, {}, {
+ 		::Tele::kOptionGhost,
+ 		Off(::Tele::kOptionHideStories),
+diff --git a/Telegram/SourceFiles/tele/tele_ghost.cpp b/Telegram/SourceFiles/tele/tele_ghost.cpp
+index 46a91c99f24150c04ee8ea65495b936ca1990caf..d557bed783d2690131062d88c80f5e027058dcf8 100644
+--- a/Telegram/SourceFiles/tele/tele_ghost.cpp
++++ b/Telegram/SourceFiles/tele/tele_ghost.cpp
+@@ -22,6 +22,7 @@
+ #include "main/main_domain.h"
+ #include "main/main_session.h"
+ #include "settings/settings_common.h"
++#include "tele/tele_ghost_pending.h"
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_menu_apply.h"
+ #include "tele/tele_options.h"
+@@ -457,6 +458,7 @@ void OfflineAfterSend(not_null<Main::Session*> session) {
+ void ApplyGhostSchedule(Api::SendAction &action, const QString &caption) {
+ 	if (CanGhostSchedule(action, caption)) {
+ 		action.options.scheduled = base::unixtime::now() + ScheduleDelay();
++		MarkGhostScheduled(action.history, action.options.scheduled);
+ 	}
+ }
+ 
+@@ -490,10 +492,16 @@ void RefreshGhostSchedule(
+ 	if (!options.scheduled || !GhostSchedule() || !Ghosted(peer)) {
+ 		return;
+ 	}
+-	const auto earliest = base::unixtime::now() + ScheduleDelay();
++	const auto now = base::unixtime::now();
++	const auto earliest = now + ScheduleDelay();
+ 	if (options.scheduled < earliest) {
+ 		options.scheduled = earliest;
+ 	}
++	if (options.scheduled <= now + kScheduleProxyDelay) {
++		MarkGhostScheduled(
++			peer->owner().history(peer),
++			options.scheduled);
++	}
+ }
+ 
+ void AddMarkReadAction(not_null<Ui::PopupMenu*> menu, HistoryItem *item) {
+diff --git a/Telegram/SourceFiles/tele/tele_ghost_pending.cpp b/Telegram/SourceFiles/tele/tele_ghost_pending.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..43f3327f73b1c7e34ada704ed96a2ac8b1bb9ae5
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_ghost_pending.cpp
+@@ -0,0 +1,621 @@
++#include "tele/tele_ghost_pending.h"
++
++#include "apiwrap.h"
++#include "base/random.h"
++#include "base/timer.h"
++#include "base/unixtime.h"
++#include "base/weak_ptr.h"
++#include "data/components/scheduled_messages.h"
++#include "data/data_changes.h"
++#include "data/data_histories.h"
++#include "data/data_media_types.h"
++#include "data/data_messages.h"
++#include "data/data_peer.h"
++#include "data/data_session.h"
++#include "data/data_web_page.h"
++#include "history/history.h"
++#include "history/history_item.h"
++#include "history/history_item_components.h"
++#include "lang/lang_keys.h"
++#include "main/main_session.h"
++#include "tele/tele_ghost.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_options.h"
++#include "ui/widgets/popup_menu.h"
++#include "styles/style_menu_icons.h"
++
++namespace Tele {
++namespace {
++
++constexpr auto kMarkLifetime = TimeId(600);
++constexpr auto kHandoverTimeout = crl::time(10000);
++constexpr auto kHandoverCheck = crl::time(500);
++
++struct Entry {
++	not_null<HistoryItem*> scheduled;
++	FullMsgId fake;
++	MsgId sentId = 0;
++	bool cancel = false;
++};
++
++struct Handover {
++	FullMsgId fake;
++	FullMsgId real;
++	crl::time till = 0;
++};
++
++[[nodiscard]] bool Same(
++		not_null<HistoryItem*> scheduled,
++		not_null<HistoryItem*> item) {
++	const auto a = scheduled->media();
++	const auto b = item->media();
++	return (scheduled->originalText().text == item->originalText().text)
++		&& (!a == !b)
++		&& (!a
++			|| ((a->photo() == b->photo())
++				&& (a->document() == b->document())));
++}
++
++[[nodiscard]] MTPMessageMedia WebPageMedia(not_null<Data::Media*> media) {
++	using PageFlag = MTPDmessageMediaWebPage::Flag;
++	using PendingFlag = MTPDwebPagePending::Flag;
++	const auto page = media->webpage();
++	const auto flags = media->webpageFlags();
++	return MTP_messageMediaWebPage(
++		MTP_flags(PageFlag()
++			| ((flags & MediaWebPageFlag::Manual)
++				? PageFlag::f_manual
++				: PageFlag())
++			| ((flags & MediaWebPageFlag::ForceLargeMedia)
++				? PageFlag::f_force_large_media
++				: PageFlag())
++			| ((flags & MediaWebPageFlag::ForceSmallMedia)
++				? PageFlag::f_force_small_media
++				: PageFlag())),
++		MTP_webPagePending(
++			MTP_flags(PendingFlag::f_url),
++			MTP_long(page->id),
++			MTP_string(page->url),
++			MTP_int(page->pendingTill)));
++}
++
++class Pending final : public base::has_weak_ptr {
++public:
++	explicit Pending(not_null<Main::Session*> session);
++
++	void mark(not_null<History*> history, TimeId date);
++	[[nodiscard]] std::vector<not_null<HistoryItem*>> group(
++		FullMsgId fake) const;
++	void sendNow(FullMsgId fake);
++	void cancel(FullMsgId fake);
++
++private:
++	[[nodiscard]] Entry *find(not_null<const HistoryItem*> scheduled);
++	[[nodiscard]] Entry *findByFake(FullMsgId fake);
++	[[nodiscard]] uint64 fakeGroup(MessageGroupId id);
++	void queue(not_null<History*> history);
++	void refresh(not_null<History*> history);
++	void create(not_null<HistoryItem*> scheduled);
++	void destroyFake(FullMsgId id);
++	void clear();
++	void removed(not_null<const HistoryItem*> item);
++	void aboutToDestroy(const std::vector<not_null<HistoryItem*>> &items);
++	void added(not_null<HistoryItem*> item);
++	void syncFailed();
++	void processCancels();
++	void checkHandovers();
++
++	const not_null<Main::Session*> _session;
++	base::flat_map<not_null<History*>, base::flat_set<TimeId>> _marks;
++	std::vector<Entry> _entries;
++	std::vector<Handover> _handovers;
++	base::flat_map<uint64, uint64> _groups;
++	base::flat_set<not_null<History*>> _queued;
++	base::Timer _timer;
++	bool _cleared = false;
++	rpl::lifetime _lifetime;
++
++};
++
++Pending::Pending(not_null<Main::Session*> session)
++: _session(session)
++, _timer([=] { checkHandovers(); }) {
++	const auto owner = &session->data();
++
++	session->scheduledMessages().allUpdates(
++	) | rpl::on_next([=](not_null<History*> history) {
++		queue(history);
++	}, _lifetime);
++
++	owner->sentFromScheduled(
++	) | rpl::on_next([=](const Data::SentFromScheduled &value) {
++		if (const auto entry = find(value.item)) {
++			entry->sentId = value.sentId;
++		}
++	}, _lifetime);
++
++	owner->itemRemoved(
++	) | rpl::on_next([=](not_null<const HistoryItem*> item) {
++		removed(item);
++	}, _lifetime);
++
++	owner->itemsAboutToBeDestroyed(
++	) | rpl::on_next([=](const std::vector<not_null<HistoryItem*>> &items) {
++		aboutToDestroy(items);
++	}, _lifetime);
++
++	owner->newItemAdded(
++	) | rpl::on_next([=](not_null<HistoryItem*> item) {
++		added(item);
++	}, _lifetime);
++
++	session->changes().historyUpdates(
++		Data::HistoryUpdate::Flag::ClientSideMessages
++	) | rpl::filter([=] {
++		return !_entries.empty();
++	}) | rpl::on_next([=] {
++		crl::on_main(this, [=] { syncFailed(); });
++	}, _lifetime);
++
++	owner->sessionDataAboutToBeCleared(
++	) | rpl::on_next([=] {
++		_cleared = true;
++		_timer.cancel();
++		_entries.clear();
++		_handovers.clear();
++		_marks.clear();
++		_queued.clear();
++	}, _lifetime);
++
++	GhostSchedulePendingChanges(
++	) | rpl::on_next([=](bool enabled) {
++		if (!enabled) {
++			clear();
++			return;
++		}
++		for (const auto &[history, dates] : _marks) {
++			queue(history);
++		}
++	}, _lifetime);
++}
++
++void Pending::mark(not_null<History*> history, TimeId date) {
++	if (_cleared) {
++		return;
++	}
++	const auto old = base::unixtime::now() - kMarkLifetime;
++	for (auto i = begin(_marks); i != end(_marks);) {
++		auto &dates = i->second;
++		dates.erase(begin(dates), dates.lower_bound(old));
++		if (dates.empty()) {
++			i = _marks.erase(i);
++		} else {
++			++i;
++		}
++	}
++	_marks[history].emplace(date);
++}
++
++Entry *Pending::find(not_null<const HistoryItem*> scheduled) {
++	const auto i = ranges::find_if(_entries, [&](const Entry &entry) {
++		return (entry.scheduled.get() == scheduled.get());
++	});
++	return (i != end(_entries)) ? &*i : nullptr;
++}
++
++Entry *Pending::findByFake(FullMsgId fake) {
++	if (!fake) {
++		return nullptr;
++	}
++	const auto i = ranges::find(_entries, fake, &Entry::fake);
++	return (i != end(_entries)) ? &*i : nullptr;
++}
++
++std::vector<not_null<HistoryItem*>> Pending::group(FullMsgId fake) const {
++	if (!fake) {
++		return {};
++	}
++	const auto i = ranges::find(_entries, fake, &Entry::fake);
++	if (i == end(_entries)) {
++		return {};
++	}
++	const auto groupId = i->scheduled->groupId();
++	auto result = std::vector<not_null<HistoryItem*>>();
++	for (const auto &entry : _entries) {
++		if (entry.fake
++			&& ((entry.scheduled == i->scheduled)
++				|| (groupId && entry.scheduled->groupId() == groupId))) {
++			result.push_back(entry.scheduled);
++		}
++	}
++	return result;
++}
++
++uint64 Pending::fakeGroup(MessageGroupId id) {
++	if (!id) {
++		return 0;
++	}
++	auto &result = _groups[id.raw()];
++	if (!result) {
++		result = base::RandomValue<uint64>();
++	}
++	return result;
++}
++
++void Pending::queue(not_null<History*> history) {
++	if (_cleared || !_queued.emplace(history).second) {
++		return;
++	}
++	crl::on_main(this, [=] {
++		_queued.remove(history);
++		refresh(history);
++	});
++}
++
++void Pending::refresh(not_null<History*> history) {
++	if (_cleared || !GhostSchedulePending()) {
++		return;
++	}
++	const auto i = _marks.find(history);
++	if (i != end(_marks)) {
++		const auto dates = i->second;
++		const auto &owner = _session->data();
++		const auto list = _session->scheduledMessages().list(history);
++		for (const auto &id : list.ids) {
++			const auto item = owner.message(id);
++			if (item
++				&& item->out()
++				&& dates.contains(item->date())
++				&& !find(item)) {
++				create(item);
++			}
++		}
++	}
++	syncFailed();
++	processCancels();
++}
++
++void Pending::create(not_null<HistoryItem*> scheduled) {
++	const auto history = scheduled->history();
++	const auto from = scheduled->from();
++	const auto replyTo = scheduled->replyTo();
++	const auto media = scheduled->media();
++	const auto forwarded = scheduled->Has<HistoryMessageForwarded>();
++	auto flags = MessageFlags(MessageFlag::BeingSent);
++	if (scheduled->out()) {
++		flags |= MessageFlag::Outgoing;
++	}
++	if (from != history->peer) {
++		flags |= MessageFlag::HasFromId;
++	}
++	if (scheduled->isPost()) {
++		flags |= MessageFlag::Post;
++	}
++	if (scheduled->invertMedia()) {
++		flags |= MessageFlag::InvertMedia;
++	}
++	if (replyTo) {
++		flags |= MessageFlag::HasReplyInfo;
++	}
++	auto fields = HistoryItemCommonFields{
++		.id = _session->data().nextLocalMessageId(),
++		.flags = flags,
++		.from = from->id,
++		.replyTo = replyTo,
++		.date = base::unixtime::now(),
++		.groupedId = fakeGroup(scheduled->groupId()),
++		.ignoreForwardFrom = !forwarded,
++		.mediaSpoiler = (media && media->hasSpoiler()),
++	};
++	const auto &text = scheduled->originalText();
++	const auto fake = [&]() -> not_null<HistoryItem*> {
++		if (forwarded) {
++			return history->addNewLocalMessage(std::move(fields), scheduled);
++		} else if (!media) {
++			return history->addNewLocalMessage(
++				std::move(fields),
++				text,
++				MTP_messageMediaEmpty());
++		} else if (media->webpage()) {
++			return history->addNewLocalMessage(
++				std::move(fields),
++				text,
++				WebPageMedia(media));
++		} else if (const auto photo = media->photo()) {
++			return history->addNewLocalMessage(
++				std::move(fields),
++				photo,
++				text);
++		} else if (const auto document = media->document()) {
++			return history->addNewLocalMessage(
++				std::move(fields),
++				document,
++				text);
++		}
++		return history->addNewLocalMessage(std::move(fields), scheduled);
++	}();
++	_entries.push_back({ .scheduled = scheduled, .fake = fake->fullId() });
++	if (scheduled->hasFailed() && fake->isSending()) {
++		fake->sendFailed();
++	}
++}
++
++void Pending::destroyFake(FullMsgId id) {
++	const auto fake = id ? _session->data().message(id) : nullptr;
++	if (!fake) {
++		return;
++	}
++	const auto history = fake->history();
++	const auto wasLast = (history->lastMessage() == fake);
++	const auto wasInChats = (history->chatListMessage() == fake);
++	fake->destroy();
++	if (wasLast || wasInChats) {
++		history->requestChatListMessage();
++	}
++}
++
++void Pending::clear() {
++	auto fakes = std::vector<FullMsgId>();
++	for (auto &entry : _entries) {
++		if (entry.fake) {
++			fakes.push_back(base::take(entry.fake));
++		}
++	}
++	for (const auto &handover : base::take(_handovers)) {
++		fakes.push_back(handover.fake);
++	}
++	_entries.clear();
++	_groups.clear();
++	_timer.cancel();
++	for (const auto &id : fakes) {
++		destroyFake(id);
++	}
++}
++
++void Pending::removed(not_null<const HistoryItem*> item) {
++	if (_entries.empty() && _handovers.empty()) {
++		return;
++	}
++	const auto id = item->fullId();
++	if (const auto entry = findByFake(id)) {
++		entry->fake = FullMsgId();
++	}
++	_handovers.erase(
++		ranges::remove(_handovers, id, &Handover::fake),
++		end(_handovers));
++	const auto i = ranges::find_if(_entries, [&](const Entry &entry) {
++		return (entry.scheduled.get() == item.get());
++	});
++	if (i == end(_entries)) {
++		return;
++	}
++	const auto entry = *i;
++	_entries.erase(i);
++	if (_entries.empty()) {
++		_groups.clear();
++	}
++	if (!entry.fake) {
++		return;
++	}
++	const auto history = item->history();
++	if (entry.sentId) {
++		_handovers.push_back({
++			.fake = entry.fake,
++			.real = FullMsgId(history->peer->id, entry.sentId),
++			.till = crl::now() + kHandoverTimeout,
++		});
++		if (!_timer.isActive()) {
++			_timer.callEach(kHandoverCheck);
++		}
++	} else {
++		_handovers.push_back({ .fake = entry.fake });
++		queue(history);
++	}
++	crl::on_main(this, [=] { checkHandovers(); });
++}
++
++void Pending::aboutToDestroy(
++		const std::vector<not_null<HistoryItem*>> &items) {
++	if (_entries.empty()) {
++		return;
++	}
++	auto cancelled = false;
++	for (const auto &item : items) {
++		if (const auto entry = findByFake(item->fullId())) {
++			entry->fake = FullMsgId();
++			entry->cancel = true;
++			cancelled = true;
++		}
++	}
++	if (cancelled) {
++		crl::on_main(this, [=] { processCancels(); });
++	}
++}
++
++void Pending::added(not_null<HistoryItem*> item) {
++	if (_entries.empty() && _handovers.empty()) {
++		return;
++	}
++	const auto id = item->fullId();
++	auto ready = std::vector<FullMsgId>();
++	for (auto i = begin(_handovers); i != end(_handovers);) {
++		if (i->real == id) {
++			ready.push_back(i->fake);
++			i = _handovers.erase(i);
++		} else {
++			++i;
++		}
++	}
++	if (item->isFromScheduled() && item->isRegular()) {
++		for (auto &entry : _entries) {
++			if (entry.fake
++				&& !entry.sentId
++				&& entry.scheduled->history() == item->history()
++				&& Same(entry.scheduled, item)) {
++				ready.push_back(base::take(entry.fake));
++				break;
++			}
++		}
++	}
++	if (!ready.empty()) {
++		crl::on_main(this, [=] {
++			for (const auto &fake : ready) {
++				destroyFake(fake);
++			}
++		});
++	}
++}
++
++void Pending::syncFailed() {
++	const auto &owner = _session->data();
++	for (const auto &entry : _entries) {
++		if (!entry.fake || !entry.scheduled->hasFailed()) {
++			continue;
++		} else if (const auto fake = owner.message(entry.fake)) {
++			if (fake->isSending()) {
++				fake->sendFailed();
++			}
++		}
++	}
++}
++
++void Pending::processCancels() {
++	auto ids = MessageIdsList();
++	for (auto &entry : _entries) {
++		const auto item = entry.scheduled;
++		if (!entry.cancel || (item->isSending() && !item->isUploading())) {
++			continue;
++		}
++		entry.cancel = false;
++		ids.push_back(item->fullId());
++	}
++	if (!ids.empty()) {
++		_session->data().histories().deleteMessages(ids, true);
++	}
++}
++
++void Pending::checkHandovers() {
++	const auto now = crl::now();
++	const auto &owner = _session->data();
++	auto ready = std::vector<FullMsgId>();
++	for (auto i = begin(_handovers); i != end(_handovers);) {
++		if (!i->real || i->till <= now || owner.message(i->real)) {
++			ready.push_back(i->fake);
++			i = _handovers.erase(i);
++		} else {
++			++i;
++		}
++	}
++	if (_handovers.empty()) {
++		_timer.cancel();
++	}
++	for (const auto &fake : ready) {
++		destroyFake(fake);
++	}
++}
++
++void Pending::sendNow(FullMsgId fake) {
++	const auto list = group(fake);
++	if (list.empty()) {
++		return;
++	}
++	auto ids = QVector<MTPint>();
++	for (const auto &item : list) {
++		if (!item->allowsSendNow()) {
++			return;
++		}
++		ids.push_back(MTP_int(_session->scheduledMessages().lookupId(item)));
++	}
++	const auto session = _session;
++	const auto peer = list.front()->history()->peer;
++	session->api().request(MTPmessages_SendScheduledMessages(
++		peer->input(),
++		MTP_vector<MTPint>(ids)
++	)).done([=](const MTPUpdates &result) {
++		session->api().applyUpdates(result);
++		OfflineAfterSend(session);
++	}).fail([=](const MTP::Error &error) {
++		session->api().sendMessageFail(error, peer);
++	}).send();
++}
++
++void Pending::cancel(FullMsgId fake) {
++	for (const auto &item : group(fake)) {
++		if (const auto entry = find(item)) {
++			const auto id = base::take(entry->fake);
++			entry->cancel = true;
++			destroyFake(id);
++		}
++	}
++	processCancels();
++}
++
++[[nodiscard]] auto Sessions()
++-> base::flat_map<not_null<Main::Session*>, std::unique_ptr<Pending>> & {
++	static auto result = base::flat_map<
++		not_null<Main::Session*>,
++		std::unique_ptr<Pending>>();
++	return result;
++}
++
++[[nodiscard]] Pending *Lookup(not_null<Main::Session*> session) {
++	const auto &sessions = Sessions();
++	const auto i = sessions.find(session);
++	return (i != end(sessions)) ? i->second.get() : nullptr;
++}
++
++[[nodiscard]] not_null<Pending*> Resolve(not_null<Main::Session*> session) {
++	auto &sessions = Sessions();
++	auto i = sessions.find(session);
++	if (i == end(sessions)) {
++		i = sessions.emplace(
++			session,
++			std::make_unique<Pending>(session)).first;
++		session->lifetime().add([=] {
++			Sessions().remove(session);
++		});
++	}
++	return i->second.get();
++}
++
++} // namespace
++
++void MarkGhostScheduled(not_null<History*> history, TimeId date) {
++	Resolve(&history->session())->mark(history, date);
++}
++
++void AddGhostPendingActions(
++		not_null<Ui::PopupMenu*> menu,
++		HistoryItem *item) {
++	if (!item || !GhostSchedulePending()) {
++		return;
++	}
++	const auto pending = Lookup(&item->history()->session());
++	if (!pending) {
++		return;
++	}
++	const auto list = pending->group(item->fullId());
++	if (list.empty()) {
++		return;
++	}
++	const auto id = item->fullId();
++	const auto weak = base::make_weak(pending);
++	const auto ready = ranges::all_of(list, [](
++			not_null<HistoryItem*> scheduled) {
++		return scheduled->allowsSendNow();
++	});
++	if (ready) {
++		menu->addAction(tr::lng_context_send_now_msg(tr::now), [=] {
++			if (const auto strong = weak.get()) {
++				strong->sendNow(id);
++			}
++		}, &st::menuIconSend);
++	}
++	menu->addAction(Lower(u"Cancel sending"_q), [=] {
++		if (const auto strong = weak.get()) {
++			strong->cancel(id);
++		}
++	}, &st::menuIconCancel);
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_ghost_pending.h b/Telegram/SourceFiles/tele/tele_ghost_pending.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..49f20d673a00a51c0108262b4c42e94cad7fe4bf
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_ghost_pending.h
+@@ -0,0 +1,17 @@
++#pragma once
++
++class History;
++class HistoryItem;
++
++namespace Ui {
++class PopupMenu;
++} // namespace Ui
++
++namespace Tele {
++
++void MarkGhostScheduled(not_null<History*> history, TimeId date);
++void AddGhostPendingActions(
++	not_null<Ui::PopupMenu*> menu,
++	HistoryItem *item);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_menu_registry.cpp b/Telegram/SourceFiles/tele/tele_menu_registry.cpp
+index d41a3f3c981390e3ebfda01222e7798776aa7702..3762709890abd8a154610e598b26179ca6119096 100644
+--- a/Telegram/SourceFiles/tele/tele_menu_registry.cpp
++++ b/Telegram/SourceFiles/tele/tele_menu_registry.cpp
+@@ -602,6 +602,11 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 			P([](int) { return tr::lng_context_send_now_selected(tr::now); },
+ 				st::menuIconSend),
+ 		}, .contexts = kOwn | kMedia | kSelection },
++		{ .key = u"ghost_cancel"_q, .phrases = {
++			P([](int) { return Lower(u"Cancel sending"_q); },
++				st::menuIconCancel),
++		}, .contexts = kOwn | kMedia | kPost,
++			.gate = kOptionGhostSchedulePending },
+ 		{ .key = u"edit_caption"_q, .phrases = {
+ 			P([](int) {
+ 				return tr::lng_context_upload_edit_caption(tr::now);
+@@ -717,7 +722,8 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 	};
+ 	result.defaults = u""
+ 		"reactions,"
+-		"reply,go_to_message,edit,forward,pin,send_now,reschedule,|,"
++		"reply,go_to_message,edit,forward,pin,send_now,ghost_cancel,"
++		"reschedule,|,"
+ 		"save_as,copy_image,show_in_folder,sticker_set,fave_sticker,"
+ 		"attached_stickers,send_as_gif,open_gif,save_gif,save_sound,"
+ 		"cancel_download,edit_caption,cancel_upload,download_selected,"
+@@ -746,7 +752,8 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 		"copy_phone,send_gift,copy_text,translate,copy_link,"
+ 		"open_uncleaned,open_username,alias_copy,alias_open,alias_delete,"
+ 		"copy_button_data,copy_message_link,"
+-		"forward,add_offer,send_now,edit_caption,cancel_upload,delete,"
++		"forward,add_offer,send_now,ghost_cancel,edit_caption,cancel_upload,"
++		"delete,"
+ 		"download_selected,save_html,report,block_user,select,"
+ 		"select_up_to,clear_selection,reschedule,|,"
+ 		"info.packs,info.restriction,info.read,info.forwarded,info.edited,"
+@@ -763,7 +770,8 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 		"info.read,info.forwarded,info.edited"_q;
+ 	result.power = u""
+ 		"reactions,"
+-		"reply,go_to_message,edit,forward,pin,send_now,reschedule,|,"
++		"reply,go_to_message,edit,forward,pin,send_now,ghost_cancel,"
++		"reschedule,|,"
+ 		"save_as,copy_image,show_in_folder,sticker_set,fave_sticker,"
+ 		"attached_stickers,send_as_gif,open_gif,save_gif,save_sound,"
+ 		"cancel_download,edit_caption,cancel_upload,download_selected,"
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index ea12ad762e63880ee8633f0872a703ad57bf31fd..c387e0768d1391a91621dd27825b8eca4020a60d 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -14,6 +14,7 @@ const char kOptionGhostReadOnReply[] = "tele-ghost-read-on-reply";
+ const char kOptionGhostTyping[] = "tele-ghost-typing";
+ const char kOptionGhostOnline[] = "tele-ghost-online";
+ const char kOptionGhostSchedule[] = "tele-ghost-schedule";
++const char kOptionGhostSchedulePending[] = "tele-ghost-schedule-pending";
+ const char kOptionGhostStories[] = "tele-ghost-stories";
+ const char kOptionGhostChats[] = "tele-ghost-chats";
+ const char kOptionButtonPayloads[] = "tele-button-payloads";
+@@ -267,6 +268,12 @@ base::options::toggle GhostScheduleOption({
+ 	.description = "You stay offline, messages arrive a few seconds late.",
+ });
+ 
++base::options::toggle GhostSchedulePendingOption({
++	.id = kOptionGhostSchedulePending,
++	.name = "Show waiting messages in the chat",
++	.description = "Right-click one to send it now or cancel it.",
++});
++
+ base::options::toggle GhostStoriesOption({
+ 	.id = kOptionGhostStories,
+ 	.name = "Don't mark stories as viewed",
+@@ -1513,6 +1520,17 @@ bool GhostSchedule() {
+ 	return GhostScheduleOption.value();
+ }
+ 
++bool GhostSchedulePending() {
++	return GhostSchedulePendingOption.value();
++}
++
++rpl::producer<bool> GhostSchedulePendingChanges() {
++	return GhostSchedulePendingOption.changes(
++	) | rpl::map([] {
++		return GhostSchedulePendingOption.value();
++	});
++}
++
+ void SetGhostChats(const QString &value) {
+ 	GhostChatsOption.set(value);
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 9662353eab08894f6c05801cf02ee8a4ee3bbc62..75053c5ad5d7b0d7d476301680433ea76ca93267 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -10,6 +10,7 @@ extern const char kOptionGhostReadOnReply[];
+ extern const char kOptionGhostTyping[];
+ extern const char kOptionGhostOnline[];
+ extern const char kOptionGhostSchedule[];
++extern const char kOptionGhostSchedulePending[];
+ extern const char kOptionGhostStories[];
+ extern const char kOptionGhostChats[];
+ extern const char kOptionButtonPayloads[];
+@@ -213,6 +214,8 @@ void SetGhost(bool enabled);
+ [[nodiscard]] bool GhostOnline();
+ [[nodiscard]] rpl::producer<> GhostOnlineChanges();
+ [[nodiscard]] bool GhostSchedule();
++[[nodiscard]] bool GhostSchedulePending();
++[[nodiscard]] rpl::producer<bool> GhostSchedulePendingChanges();
+ void SetGhostChats(const QString &value);
+ [[nodiscard]] rpl::producer<QString> GhostChatsValue();
+ [[nodiscard]] bool ButtonPayloads();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index f84c013a815fe74737c3390ecf64328036fbb341..edaa1bad175b397ac315c51da45471a4e55cc6cd 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -103,6 +103,7 @@ struct Spec {
+ 		Toggle(kOptionGhostTyping),
+ 		Toggle(kOptionGhostOnline),
+ 		Toggle(kOptionGhostSchedule),
++		Toggle(kOptionGhostSchedulePending),
+ 		Toggle(kOptionGhostStories),
+ 		Toggle(kOptionButtonPayloads),
+ 		Toggle(kOptionCopyButtonData),

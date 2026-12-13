@@ -1,0 +1,174 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Fri, 11 Dec 2026 14:41:54 +0300
+Subject: [PATCH] feat: remember where shorter media stopped
+
+---
+ Telegram/Resources/tele/translations/ru.json     |  2 ++
+ Telegram/Resources/tele/translations/uk.json     |  2 ++
+ .../media/player/media_player_instance.cpp       |  6 +++++-
+ Telegram/SourceFiles/settings/settings_tele.cpp  |  4 ++++
+ Telegram/SourceFiles/tele/tele_options.cpp       | 16 ++++++++++++++++
+ Telegram/SourceFiles/tele/tele_options.h         |  2 ++
+ Telegram/SourceFiles/tele/tele_settings_io.cpp   |  1 +
+ 7 files changed, 32 insertions(+), 1 deletion(-)
+
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index 5532ac4d85a45f2f8b3501768e3003872317854e..3d4f061c1254ba8092be3f5c149e797ab2844927 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -1763,6 +1763,7 @@
+ 		"Release notes of tele, only on this device.": "Списки изменений tele, только на этом устройстве.",
+ 		"Reload": "Перезагрузить",
+ 		"Remember read times": "Запоминать время прочтения",
++		"Remember where shorter media stopped": "Запоминать место остановки в коротких медиа",
+ 		"Remembered from the messages, typing, reads and reactions tele sees.": "Запоминается по сообщениям, набору текста, прочтениям и реакциям, которые видит tele.",
+ 		"Remove": "Удалить",
+ 		"Remove %1 gifts from sale?": {
+@@ -2485,6 +2486,7 @@
+ 		"Video messages": "Видеосообщения",
+ 		"Video stickers can be up to 3 seconds": "Видеостикеры могут длиться до 3 секунд",
+ 		"Videos": "Видео",
++		"Videos, music and voice messages over 10 seconds resume where you left off.": "Видео, музыка и голосовые длиннее 10 секунд продолжаются с места остановки.",
+ 		"View as TL": "Открыть как TL",
+ 		"View info": "Информация",
+ 		"View replies": "Посмотреть ответы",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index 4bb233c2f97b5d0dfceceb30730bd04805a14850..913888f80298acc871b0416b41450b646ccb8148 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -1763,6 +1763,7 @@
+ 		"Release notes of tele, only on this device.": "Списки змін tele, лише на цьому пристрої.",
+ 		"Reload": "Перезавантажити",
+ 		"Remember read times": "Запам'ятовувати час прочитання",
++		"Remember where shorter media stopped": "Запам’ятовувати місце зупинки в коротких медіа",
+ 		"Remembered from the messages, typing, reads and reactions tele sees.": "Запам'ятовується за повідомленнями, набором тексту, прочитаннями та реакціями, які бачить tele.",
+ 		"Remove": "Видалити",
+ 		"Remove %1 gifts from sale?": {
+@@ -2485,6 +2486,7 @@
+ 		"Video messages": "Відеоповідомлення",
+ 		"Video stickers can be up to 3 seconds": "Відеостікери можуть тривати до 3 секунд",
+ 		"Videos": "Відео",
++		"Videos, music and voice messages over 10 seconds resume where you left off.": "Відео, музика й голосові довші за 10 секунд продовжуються з місця зупинки.",
+ 		"View as TL": "Переглянути як TL",
+ 		"View info": "Інформація",
+ 		"View replies": "Переглянути відповіді",
+diff --git a/Telegram/SourceFiles/media/player/media_player_instance.cpp b/Telegram/SourceFiles/media/player/media_player_instance.cpp
+index a4903fbd9ed9908156fcbb91224c44de34acb34f..efdbb574acbe0feae6a72b192e4d940108dfded6 100644
+--- a/Telegram/SourceFiles/media/player/media_player_instance.cpp
++++ b/Telegram/SourceFiles/media/player/media_player_instance.cpp
+@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "media/player/media_player_instance.h"
+ 
+ #include "base/options.h"
++#include "tele/tele_options.h"
+ #include "base/power_save_blocker.h"
+ #include "base/random.h"
+ #include "calls/calls_instance.h"
+@@ -55,6 +56,7 @@ constexpr auto kRememberShuffledOrderItems = 16;
+ 
+ constexpr auto kMinLengthForSavePositionVideo = TimeId(60); // 1 minute.
+ constexpr auto kMinLengthForSavePositionMusic = 20 * TimeId(60); // 20.
++constexpr auto kMinLengthForSavePositionShort = TimeId(10);
+ 
+ base::options::toggle OptionDisableAutoplayNext({
+ 	.id = kOptionDisableAutoplayNext,
+@@ -127,7 +129,9 @@ void finish(not_null<Audio::Instance*> instance) {
+ void SaveLastPlaybackPosition(
+ 		not_null<DocumentData*> document,
+ 		const TrackState &state) {
+-	const auto limit = document->isVideoFile()
++	const auto limit = Tele::ShortMediaPosition()
++		? kMinLengthForSavePositionShort
++		: document->isVideoFile()
+ 		? kMinLengthForSavePositionVideo
+ 		: kMinLengthForSavePositionMusic;
+ 	const auto time = (state.position == kTimeUnknown
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 018065df4068f6c43b9d873bcb338bb4907aee98..e145c176bab72614f02c819d9b1f7e7efb0e21b2 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3067,6 +3067,10 @@ void FillInterface(SectionBuilder &builder) {
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Playback"_q);
+ 	AddPlaybackVolumes(builder);
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionShortMediaPosition,
++		{ u"resume"_q, u"position"_q, u"voice"_q });
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Chat list"_q);
+ 	AddOptionToggle(builder, ::Tele::kOptionHideAllChats);
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 9cbcdac08b85ae80a1379f845d80877f5bbdfd4c..da5d6eab7af24e7c1c746c6b65109c4513e93713 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -124,6 +124,7 @@ const char kOptionShowDc[] = "tele-show-dc";
+ const char kOptionMergeIdDc[] = "tele-merge-id-dc";
+ const char kOptionMediaUploadDate[] = "tele-media-upload-date";
+ const char kOptionMessageIdMenu[] = "tele-message-id-menu";
++const char kOptionShortMediaPosition[] = "tele-short-media-position";
+ const char kOptionHideIgnored[] = "tele-hide-ignored";
+ const char kOptionMuteIgnored[] = "tele-mute-ignored";
+ const char kOptionIgnoreInMenu[] = "tele-ignore-in-menu";
+@@ -1062,6 +1063,14 @@ base::options::option<QString> HiddenWordsOption({
+ 	.name = "Hidden words",
+ });
+ 
++base::options::toggle ShortMediaPositionOption({
++	.id = kOptionShortMediaPosition,
++	.name = "Remember where shorter media stopped",
++	.description = "Videos, music and voice messages over 10 seconds resume where you left off.",
++});
++
++});
++
+ base::options::toggle MessageSecondsOption({
+ 	.id = kOptionMessageSeconds,
+ 	.name = "Show seconds in message times",
+@@ -3117,6 +3126,13 @@ rpl::producer<QString> HiddenWordsValue() {
+ 	});
+ }
+ 
++bool ShortMediaPosition() {
++	return ShortMediaPositionOption.value();
++}
++
++	});
++}
++
+ bool MessageSeconds() {
+ 	return MessageSecondsOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 70d2f3fe95b4b772cf2a83b38dd3832e24a6c9be..d6263b6e90df6038de4dde36bbd60ea0e0f415cf 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -125,6 +125,7 @@ extern const char kOptionIgnoreInMenu[];
+ extern const char kOptionIgnoredUsers[];
+ extern const char kOptionHiddenWords[];
+ extern const char kOptionMessageSeconds[];
++extern const char kOptionShortMediaPosition[];
+ extern const char kOptionEditHistory[];
+ extern const char kOptionEditHistoryPersist[];
+ extern const char kOptionReadLog[];
+@@ -486,6 +487,7 @@ void SetIgnoredList(const QString &value);
+ [[nodiscard]] QString HiddenWords();
+ void SetHiddenWords(const QString &value);
+ [[nodiscard]] rpl::producer<QString> HiddenWordsValue();
++[[nodiscard]] bool ShortMediaPosition();
+ [[nodiscard]] bool MessageSeconds();
+ [[nodiscard]] rpl::producer<bool> MessageSecondsValue();
+ [[nodiscard]] bool EditHistory();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 650faa7400ba1a702934f8e17d16c1e41d68ba6b..66ceae7d1a8b1f3c40bcf2c7b4e044a0385eb46d 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -242,6 +242,7 @@ struct Spec {
+ 		Toggle(kOptionMuteIgnored),
+ 		Toggle(kOptionIgnoreInMenu),
+ 		Toggle(kOptionMessageSeconds),
++		Toggle(kOptionShortMediaPosition),
+ 		Toggle(kOptionEditHistory),
+ 		Toggle(kOptionEditHistoryPersist),
+ 		Toggle(kOptionReadLog),

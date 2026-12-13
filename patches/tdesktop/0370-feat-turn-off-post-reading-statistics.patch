@@ -1,0 +1,180 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sat, 5 Dec 2026 17:03:52 +0300
+Subject: [PATCH] feat: turn off post reading statistics
+
+---
+ Telegram/Resources/tele/translations/ru.json    |  3 +++
+ Telegram/Resources/tele/translations/uk.json    |  3 +++
+ Telegram/SourceFiles/api/api_read_metrics.cpp   |  5 +++++
+ Telegram/SourceFiles/settings/settings_tele.cpp |  6 ++++++
+ Telegram/SourceFiles/tele/tele_options.cpp      | 12 ++++++++++++
+ Telegram/SourceFiles/tele/tele_options.h        |  2 ++
+ Telegram/SourceFiles/tele/tele_settings_io.cpp  |  1 +
+ 7 files changed, 32 insertions(+)
+
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index 9090ec90f36bb38c301ffedb178346cad6955dcd..985a09bd2eeb83c481634732676e46f40e4e0d93 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -988,6 +988,7 @@
+ 		"Don't count this account": "Не учитывать непрочитанные этого аккаунта",
+ 		"Don't go online": "Не появляться в сети",
+ 		"Don't mark stories as viewed": "Не отмечать истории просмотренными",
++		"Don't send post reading statistics": "Не отправлять статистику чтения постов",
+ 		"Don't send read receipts": "Не отправлять отметки о прочтении",
+ 		"Don't send typing": "Не отправлять статус набора",
+ 		"Done ": "Done ",
+@@ -2077,6 +2078,7 @@
+ 		"Starting": "Запускается",
+ 		"Static userpics in chats and profiles": "Статичные аватары в чатах и профилях",
+ 		"Static userpics in the chat list": "Статичные аватары в списке чатов",
++		"Statistics": "Статистика",
+ 		"Stays in the main menu": "Остаётся в главном меню",
+ 		"Steam": "Steam",
+ 		"Sticker": "Стикер",
+@@ -2142,6 +2144,7 @@
+ 		"Telegram backup keeps only secret words; save your key yourself.": "Резервная копия Telegram хранит только секретные слова; сохраните ключ сами.",
+ 		"Telegram didn't accept this TGS file": "Telegram не принял этот файл TGS",
+ 		"Telegram didn't accept this WebM file": "Telegram не принял этот файл WebM",
++		"Telegram records how long you look at each channel post, forwarded ones included.": "Telegram записывает, сколько вы смотрите на каждый пост канала, включая пересланные.",
+ 		"Telegram.lnk": "Telegram.lnk",
+ 		"Template": "Шаблон",
+ 		"Test a link": "Проверить ссылку",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index 3b563b8335048b83eb31955f0248f6c32d3b3b1d..ef288735a70ace5369eea67799172d0b02113641 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -988,6 +988,7 @@
+ 		"Don't count this account": "Не враховувати цей акаунт",
+ 		"Don't go online": "Не з'являтися в мережі",
+ 		"Don't mark stories as viewed": "Не позначати історії переглянутими",
++		"Don't send post reading statistics": "Не надсилати статистику читання постів",
+ 		"Don't send read receipts": "Не надсилати позначки про прочитання",
+ 		"Don't send typing": "Не надсилати статус «друкує»",
+ 		"Done ": "Done ",
+@@ -2077,6 +2078,7 @@
+ 		"Starting": "Запускається",
+ 		"Static userpics in chats and profiles": "Статичні аватари в чатах і профілях",
+ 		"Static userpics in the chat list": "Статичні аватари в списку чатів",
++		"Statistics": "Статистика",
+ 		"Stays in the main menu": "Лишається в головному меню",
+ 		"Steam": "Steam",
+ 		"Sticker": "Стікер",
+@@ -2142,6 +2144,7 @@
+ 		"Telegram backup keeps only secret words; save your key yourself.": "Резервна копія Telegram зберігає лише секретні слова; збережіть ключ самі.",
+ 		"Telegram didn't accept this TGS file": "Telegram не прийняв цей файл TGS",
+ 		"Telegram didn't accept this WebM file": "Telegram не прийняв цей файл WebM",
++		"Telegram records how long you look at each channel post, forwarded ones included.": "Telegram записує, скільки ви дивитеся на кожен пост каналу, зокрема пересланий.",
+ 		"Telegram.lnk": "Telegram.lnk",
+ 		"Template": "Шаблон",
+ 		"Test a link": "Перевірити посилання",
+diff --git a/Telegram/SourceFiles/api/api_read_metrics.cpp b/Telegram/SourceFiles/api/api_read_metrics.cpp
+index abdcb01f9ec993ee30f30e306b12e6f5ae073fec..eb8b05ac0260c4fdadea853246615ef9a47a7c6c 100644
+--- a/Telegram/SourceFiles/api/api_read_metrics.cpp
++++ b/Telegram/SourceFiles/api/api_read_metrics.cpp
+@@ -12,6 +12,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "base/unixtime.h"
+ #include "core/application.h"
+ #include "data/data_peer.h"
++#include "tele/tele_ghost.h"
++#include "tele/tele_options.h"
+ 
+ namespace Api {
+ namespace {
+@@ -74,6 +76,9 @@ ReadMetrics::ReadMetrics(not_null<ApiWrap*> api)
+ void ReadMetrics::add(
+ 		not_null<PeerData*> peer,
+ 		FinalizedReadMetric metric) {
++	if (Tele::NoReadMetrics() || Tele::HideRead(peer)) {
++		return;
++	}
+ 	_pending[peer].push_back(metric);
+ 	if (!_timer.isActive()) {
+ 		_timer.callOnce(kSendTimeout);
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index f1ae2bd04128cf097a7be90bfd1cfe8e746e8421..8b0d980104c7acbe3d7c429ab0198a323e182669 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3972,6 +3972,12 @@ void FillPrivacy(SectionBuilder &builder) {
+ 	AddOptionToggle(builder, ::Tele::kOptionGhostInMenu);
+ 	AddGhostChats(builder);
+ 	AddGroupDivider(builder);
++	AddGroupTitle(builder, u"Statistics"_q);
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionNoReadMetrics,
++		{ u"metrics"_q, u"analytics"_q, u"views"_q });
++	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Stories"_q);
+ 	AddOptionToggle(
+ 		builder,
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 8d622986abc151137c33b72d8e9e4b8f30e55228..d3026a4a25256599f2119c80d9719b46c7fe7f4c 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -7,6 +7,7 @@ namespace Tele {
+ 
+ const char kOptionHideStories[] = "tele-hide-stories";
+ const char kOptionInvisibleStories[] = "tele-invisible-stories";
++const char kOptionNoReadMetrics[] = "tele-no-read-metrics";
+ const char kOptionHideBotPreviews[] = "tele-hide-bot-previews";
+ const char kOptionGhost[] = "tele-ghost";
+ const char kOptionGhostInMenu[] = "tele-ghost-in-menu";
+@@ -306,6 +307,13 @@ base::options::toggle InvisibleStoriesOption({
+ 	.description = "Reactions, replies and live stories still reveal you.",
+ });
+ 
++base::options::toggle NoReadMetricsOption({
++	.id = kOptionNoReadMetrics,
++	.name = "Don't send post reading statistics",
++	.description = "Telegram records how long you look at each channel post, "
++		"forwarded ones included.",
++});
++
+ base::options::toggle HideBotPreviewsOption({
+ 	.id = kOptionHideBotPreviews,
+ 	.name = "Hide bot previews",
+@@ -2076,6 +2084,10 @@ bool WatchStoriesInvisibly() {
+ 	return InvisibleStoriesOption.value();
+ }
+ 
++bool NoReadMetrics() {
++	return NoReadMetricsOption.value();
++}
++
+ bool HideBotPreviews() {
+ 	return HideBotPreviewsOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index bee0826584943df157e8766572a7dd521d9a9898..c68e6aebfc16747edca99f058ace2a5d2fea5ffc 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -4,6 +4,7 @@ namespace Tele {
+ 
+ extern const char kOptionHideStories[];
+ extern const char kOptionInvisibleStories[];
++extern const char kOptionNoReadMetrics[];
+ extern const char kOptionHideBotPreviews[];
+ extern const char kOptionGhost[];
+ extern const char kOptionGhostRead[];
+@@ -289,6 +290,7 @@ extern const char kOptionRemoveMyMessages[];
+ 
+ [[nodiscard]] bool HideStories();
+ [[nodiscard]] bool WatchStoriesInvisibly();
++[[nodiscard]] bool NoReadMetrics();
+ [[nodiscard]] bool HideBotPreviews();
+ [[nodiscard]] bool GhostStories();
+ [[nodiscard]] rpl::producer<> InvisibleStoriesChanges();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 401ddff3694daf7feac3fc3d5a8a0481c62a57d7..ea9560b954fcdfd1730219e7fb5da719105e11d8 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -112,6 +112,7 @@ struct Spec {
+ 	static const auto result = std::vector<Spec>{
+ 		Toggle(kOptionHideStories),
+ 		Toggle(kOptionInvisibleStories),
++		Toggle(kOptionNoReadMetrics),
+ 		Toggle(kOptionHideBotPreviews),
+ 		Toggle(kOptionGhost),
+ 		Toggle(kOptionGhostInMenu),

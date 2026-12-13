@@ -1,0 +1,155 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 6 Dec 2026 05:07:31 +0300
+Subject: [PATCH] feat: ask a question opens the tele support bot, tele updates
+ opens its channel
+
+---
+ Telegram/CMakeLists.txt                       |  2 ++
+ Telegram/Resources/tele/translations/ru.json  |  1 +
+ Telegram/Resources/tele/translations/uk.json  |  1 +
+ .../settings/sections/settings_main.cpp       |  9 ++++-
+ Telegram/SourceFiles/tele/tele_help_links.cpp | 35 +++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_help_links.h   | 13 +++++++
+ 6 files changed, 60 insertions(+), 1 deletion(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_help_links.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_help_links.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 3bdf34fcc1079cd72f52fbd83b2986d5bcbdbce4..28fb8c8a977f19a84758eb1f49772c222f15bb1c 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3276,6 +3276,8 @@ PRIVATE
+     tele/tele_ghost_preview.h
+     tele/tele_ghost_pending.cpp
+     tele/tele_ghost_pending.h
++    tele/tele_help_links.cpp
++    tele/tele_help_links.h
+     tele/tele_hidden_words.cpp
+     tele/tele_hidden_words.h
+     tele/tele_ignored.cpp
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index 59b1fa8443fd59650ecb5262fcd4e9ae77477036..930acce8d05f5043a583f1260fd33f8815e49e7b 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -2861,6 +2861,7 @@
+ 		"tele %1": "tele %1",
+ 		"tele %1 is out": "Вышел tele %1",
+ 		"tele %1, %2": "tele %1, %2",
++		"tele Updates": "Обновления tele",
+ 		"tele couldn't start the download": "tele не удалось начать загрузку",
+ 		"tele crash report": "отчёт о сбое tele",
+ 		"tele crash report (*.telegramcrash)": "отчёт о сбое tele (*.telegramcrash)",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index 17ea1a6533a5bf11e87a21c5f43550ebc8896a6b..d11f104800332f583e0721748d041ea4a93640ad 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -2861,6 +2861,7 @@
+ 		"tele %1": "tele %1",
+ 		"tele %1 is out": "Вийшов tele %1",
+ 		"tele %1, %2": "tele %1, %2",
++		"tele Updates": "Оновлення tele",
+ 		"tele couldn't start the download": "tele не вдалося почати завантаження",
+ 		"tele crash report": "звіт про збій tele",
+ 		"tele crash report (*.telegramcrash)": "звіт про збій tele (*.telegramcrash)",
+diff --git a/Telegram/SourceFiles/settings/sections/settings_main.cpp b/Telegram/SourceFiles/settings/sections/settings_main.cpp
+index 053add4d7edd89644e8ab81d7f3b9aa052458066..e57cd9c57a0ce25bac30b2cb18b92f75e2721274 100644
+--- a/Telegram/SourceFiles/settings/sections/settings_main.cpp
++++ b/Telegram/SourceFiles/settings/sections/settings_main.cpp
+@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "settings/sections/settings_main.h"
+ 
+ #include "tele/tele_account_badges.h"
++#include "tele/tele_help_links.h"
+ #include "tele/tele_options.h"
+ #include "tele/tele_streamer_mode.h"
+ #include "api/api_cloud_password.h"
+@@ -645,7 +646,7 @@ void BuildHelpSection(SectionBuilder &builder) {
+ 
+ 	builder.addButton({
+ 		.id = u"main/features"_q,
+-		.title = tr::lng_settings_features(),
++		.title = Tele::UpdatesChannelTitle(),
+ 		.icon = { &st::menuIconEmojiObjects },
+ 		.onClick = [=] { OpenFeatures(controller); },
+ 		.keywords = { u"tips"_q, u"tutorial"_q },
+@@ -1236,6 +1237,9 @@ void OpenFaq(base::weak_ptr<Window::SessionController> weak) {
+ }
+ 
+ void OpenFeatures(base::weak_ptr<Window::SessionController> weak) {
++	if (Tele::OpenUpdatesChannel(weak)) {
++		return;
++	}
+ 	HiddenUrlClickHandler::OpenTranslated(
+ 		tr::lng_telegram_features_url,
+ 		QVariant::fromValue(ClickHandlerContext{
+@@ -1244,6 +1248,9 @@ void OpenFeatures(base::weak_ptr<Window::SessionController> weak) {
+ }
+ 
+ void OpenAskQuestionConfirm(not_null<Window::SessionController*> window) {
++	if (Tele::OpenSupportBot(window)) {
++		return;
++	}
+ 	const auto requestId = std::make_shared<mtpRequestId>();
+ 	const auto sure = [=](Fn<void()> close) {
+ 		if (*requestId) {
+diff --git a/Telegram/SourceFiles/tele/tele_help_links.cpp b/Telegram/SourceFiles/tele/tele_help_links.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..42532ecf5e510fd49f92994e3cdfede61a085a48
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_help_links.cpp
+@@ -0,0 +1,35 @@
++#include "tele/tele_help_links.h"
++
++#include "core/click_handler_types.h"
++#include "tele/tele_lowercase.h"
++#include "ui/basic_click_handlers.h"
++#include "window/window_session_controller.h"
++
++namespace Tele {
++namespace {
++
++void OpenInSession(
++		base::weak_ptr<Window::SessionController> weak,
++		const QString &url) {
++	UrlClickHandler::Open(url, QVariant::fromValue(ClickHandlerContext{
++		.sessionWindow = weak,
++	}));
++}
++
++} // namespace
++
++bool OpenSupportBot(not_null<Window::SessionController*> window) {
++	OpenInSession(base::make_weak(window), u"https://t.me/teleAppSupportBot"_q);
++	return true;
++}
++
++bool OpenUpdatesChannel(base::weak_ptr<Window::SessionController> weak) {
++	OpenInSession(weak, u"https://t.me/teleAppUpdates"_q);
++	return true;
++}
++
++rpl::producer<QString> UpdatesChannelTitle() {
++	return rpl::single(Lower(u"tele Updates"_q));
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_help_links.h b/Telegram/SourceFiles/tele/tele_help_links.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..1b8e85ca4354b945ccb0e5e0f2277d2f96193e7e
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_help_links.h
+@@ -0,0 +1,13 @@
++#pragma once
++
++namespace Window {
++class SessionController;
++} // namespace Window
++
++namespace Tele {
++
++bool OpenSupportBot(not_null<Window::SessionController*> window);
++bool OpenUpdatesChannel(base::weak_ptr<Window::SessionController> weak);
++[[nodiscard]] rpl::producer<QString> UpdatesChannelTitle();
++
++} // namespace Tele

@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 7 Oct 2026 18:54:31 +0300
+Subject: [PATCH] feat: compress photos less
+
+---
+ Telegram/SourceFiles/settings/settings_tele.cpp   |  4 ++++
+ Telegram/SourceFiles/storage/localimageloader.cpp |  3 ++-
+ Telegram/SourceFiles/tele/tele_options.cpp        | 11 +++++++++++
+ Telegram/SourceFiles/tele/tele_options.h          |  2 ++
+ Telegram/SourceFiles/tele/tele_send_files.cpp     |  4 ++++
+ Telegram/SourceFiles/tele/tele_send_files.h       |  1 +
+ Telegram/SourceFiles/tele/tele_settings_io.cpp    |  1 +
+ 7 files changed, 25 insertions(+), 1 deletion(-)
+
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 5511d57a7b5446b8f88a959924aa6b33352797a2..a9d543d5163829decaf94e6bc2a72468ebdf1ebd 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3160,6 +3160,10 @@ void FillSending(SectionBuilder &builder) {
+ 	AddGroupTitle(builder, u"Uploads"_q);
+ 	AddOptionToggle(builder, ::Tele::kOptionParallelUploads);
+ 	AddOptionToggle(builder, ::Tele::kOptionHdPhotos);
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionPhotoQuality,
++		{ u"jpeg"_q, u"compression"_q, u"quality"_q });
+ 	AddOptionToggle(
+ 		builder,
+ 		::Tele::kOptionGifVideo,
+diff --git a/Telegram/SourceFiles/storage/localimageloader.cpp b/Telegram/SourceFiles/storage/localimageloader.cpp
+index 5eb5deb85a4c0bef4e2ec5fd421ee2d008dfa68a..6d0731ced7b1f7b610f13d5cb4664dbc41600d05 100644
+--- a/Telegram/SourceFiles/storage/localimageloader.cpp
++++ b/Telegram/SourceFiles/storage/localimageloader.cpp
+@@ -41,6 +41,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/image/image_prepare.h"
+ #include "window/themes/window_theme_preview.h"
+ #include "tele/tele_gif_video.h"
++#include "tele/tele_send_files.h"
+ #include "tele/tele_sticker_truth.h"
+ 
+ #include <QtCore/QBuffer>
+@@ -200,7 +201,7 @@ struct PreparedFileThumbnail {
+ 	auto result = QByteArray();
+ 	QBuffer buffer(&result);
+ 	QImageWriter writer(&buffer, "JPEG");
+-	writer.setQuality(87);
++	writer.setQuality(Tele::PhotoJpegQuality(87));
+ 	writer.setProgressiveScanWrite(true);
+ 	writer.write(full);
+ 	buffer.close();
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index df1c71eaaf31307771665212a5ced5b00533e225..854a7b5bb77069a119e2daf551dd4d6cf87188b0 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -161,6 +161,7 @@ const char kOptionConfirmGifs[] = "tele-confirm-gifs";
+ const char kOptionConfirmVoice[] = "tele-confirm-voice";
+ const char kOptionPunctualScheduled[] = "tele-punctual-scheduled";
+ const char kOptionHdPhotos[] = "tele-hd-photos";
++const char kOptionPhotoQuality[] = "tele-photo-quality";
+ const char kOptionGifVideo[] = "tele-gif-video";
+ const char kOptionSilentVideoAs[] = "tele-silent-video-as";
+ const char kOptionAudioVoice[] = "tele-audio-voice";
+@@ -1185,6 +1186,12 @@ base::options::toggle HdPhotosOption({
+ 	.defaultValue = true,
+ });
+ 
++base::options::toggle PhotoQualityOption({
++	.id = kOptionPhotoQuality,
++	.name = "Compress photos less",
++	.description = "JPEG quality 94 instead of 87, for slightly bigger files.",
++});
++
+ base::options::toggle GifVideoOption({
+ 	.id = kOptionGifVideo,
+ 	.name = "Send GIFs as videos and videos as GIFs",
+@@ -2731,6 +2738,10 @@ bool HdPhotos() {
+ 	return HdPhotosOption.value();
+ }
+ 
++bool PhotoQuality() {
++	return PhotoQualityOption.value();
++}
++
+ bool GifVideo() {
+ 	return GifVideoOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index a0c219b048c45a97dd39caf124eef31c1045d17d..df574a22796932275b1aa2add6885493bea7877d 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -156,6 +156,7 @@ extern const char kOptionConfirmGifs[];
+ extern const char kOptionConfirmVoice[];
+ extern const char kOptionPunctualScheduled[];
+ extern const char kOptionHdPhotos[];
++extern const char kOptionPhotoQuality[];
+ extern const char kOptionGifVideo[];
+ extern const char kOptionSilentVideoAs[];
+ extern const char kOptionAudioVoice[];
+@@ -451,6 +452,7 @@ void ClearMessageMenuLegacy();
+ [[nodiscard]] bool ConfirmVoice();
+ [[nodiscard]] bool PunctualScheduled();
+ [[nodiscard]] bool HdPhotos();
++[[nodiscard]] bool PhotoQuality();
+ [[nodiscard]] bool GifVideo();
+ [[nodiscard]] QString SilentVideoAs();
+ void SetSilentVideoAs(const QString &value);
+diff --git a/Telegram/SourceFiles/tele/tele_send_files.cpp b/Telegram/SourceFiles/tele/tele_send_files.cpp
+index f7ee7fa9e3370aa747194686980a93eb9a7d02ac..8dd69134af79aabd1f6eb3f6dbf619236f27b1ec 100644
+--- a/Telegram/SourceFiles/tele/tele_send_files.cpp
++++ b/Telegram/SourceFiles/tele/tele_send_files.cpp
+@@ -211,4 +211,8 @@ void SendVenue(Api::SendAction action, MTPInputMedia venue) {
+ 	api->finishForwarding(action);
+ }
+ 
++int PhotoJpegQuality(int quality) {
++	return PhotoQuality() ? 94 : quality;
++}
++
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_send_files.h b/Telegram/SourceFiles/tele/tele_send_files.h
+index 824e3676e2ae02f96ffc56afb631f9dde59148d9..400b1d0826e214cbfec2f43db8a903436fab4069 100644
+--- a/Telegram/SourceFiles/tele/tele_send_files.h
++++ b/Telegram/SourceFiles/tele/tele_send_files.h
+@@ -32,5 +32,6 @@ void ShowSendFilesBox(
+ 
+ [[nodiscard]] Ui::SendFilesWay DefaultSendFilesWay();
+ void SendVenue(Api::SendAction action, MTPInputMedia venue);
++[[nodiscard]] int PhotoJpegQuality(int quality);
+ 
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 072b0865d49ecd34b2c563c1ef2b8f6771f41f8a..f283ca4b214e2ebe92f4eafc16d1ffe1d34fcdd1 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -238,6 +238,7 @@ struct Spec {
+ 		Toggle(kOptionConfirmVoice),
+ 		Toggle(kOptionPunctualScheduled),
+ 		Toggle(kOptionHdPhotos),
++		Toggle(kOptionPhotoQuality),
+ 		Toggle(kOptionGifVideo),
+ 		Toggle(kOptionAudioVoice),
+ 		Toggle(kOptionDownloadsPerChat),

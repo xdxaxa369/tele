@@ -1,0 +1,1884 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 4 Oct 2026 20:42:07 +0300
+Subject: [PATCH] feat: open anyone's gifts in the gift grid
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ .../peer_gifts/info_peer_gifts_widget.cpp     |   6 +
+ .../tele/tele_gift_collection_link.cpp        |  21 +-
+ Telegram/SourceFiles/tele/tele_gift_grid.cpp  | 694 ++++++++++++++++--
+ Telegram/SourceFiles/tele/tele_gift_grid.h    |   4 +
+ .../SourceFiles/tele/tele_gift_grid_cell.cpp  |  23 +
+ .../SourceFiles/tele/tele_gift_grid_cell.h    |   3 +
+ .../tele/tele_gift_grid_editor.cpp            |  17 +-
+ .../tele/tele_gift_grid_import.cpp            | 383 ++++++++++
+ .../SourceFiles/tele/tele_gift_grid_import.h  |  66 ++
+ .../tele/tele_gift_studio_store.cpp           |   2 +-
+ Telegram/SourceFiles/tele/tele_options.cpp    |   2 +
+ 12 files changed, 1128 insertions(+), 95 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_gift_grid_import.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_gift_grid_import.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index f94ecd4b0375351a2fd9a59299c252a78f2b0943..0e362b468c6e2c43da4fb1b5ee67787b8bc2cae6 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3097,6 +3097,8 @@ PRIVATE
+     tele/tele_gift_grid_editor.h
+     tele/tele_gift_grid_export.cpp
+     tele/tele_gift_grid_export.h
++    tele/tele_gift_grid_import.cpp
++    tele/tele_gift_grid_import.h
+     tele/tele_gift_quantity.cpp
+     tele/tele_gift_quantity.h
+     tele/tele_gift_roll_number.cpp
+diff --git a/Telegram/SourceFiles/info/peer_gifts/info_peer_gifts_widget.cpp b/Telegram/SourceFiles/info/peer_gifts/info_peer_gifts_widget.cpp
+index faa6d956ad0a8e5e4ae037c1b13c66d79a5aee31..fa85efa2b47e8c7c50593c0f6888d3f77d4286c4 100644
+--- a/Telegram/SourceFiles/info/peer_gifts/info_peer_gifts_widget.cpp
++++ b/Telegram/SourceFiles/info/peer_gifts/info_peer_gifts_widget.cpp
+@@ -29,6 +29,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "mtproto/sender.h"
+ #include "settings/settings_credits_graphics.h"
+ #include "tele/tele_gift_collection_link.h"
++#include "tele/tele_gift_grid_import.h"
+ #include "tele/tele_gift_search.h"
+ #include "tele/tele_list_dates.h"
+ #include "ui/boxes/confirm_box.h"
+@@ -1150,6 +1151,7 @@ void InnerWidget::showMenuForCollection(int id) {
+ 		editCollectionGifts(id);
+ 	}, &st::menuIconGiftPremium);
+ 	Tele::AddCollectionCopyLink(addAction, _window, _peer, id);
++	Tele::AddCollectionToGiftGrid(addAction, _window, _peer, id);
+ 	if (const auto username = _peer->username(); !username.isEmpty()) {
+ 		addAction(tr::lng_gift_collection_share(tr::now), [=] {
+ 			shareCollectionLink(username, id);
+@@ -1929,6 +1931,10 @@ void InnerWidget::restoreState(not_null<Memento*> memento) {
+ 
+ void InnerWidget::fillMenu(const Ui::Menu::MenuCallback &addAction) {
+ 	Tele::FillGiftSelectionMenu(this, addAction);
++	if (!_addingToCollectionId) {
++		const auto now = _descriptor.current();
++		Tele::AddOpenInGiftGrid(addAction, _window, _peer, now);
++	}
+ 	if (_teleDates) {
+ 		_teleDates->fillMenu(addAction);
+ 	}
+diff --git a/Telegram/SourceFiles/tele/tele_gift_collection_link.cpp b/Telegram/SourceFiles/tele/tele_gift_collection_link.cpp
+index a9130d4bee2e557d021f39573eaf7862c0d86226..5a18de6cbccb486df5c5319738c82127420dbfad 100644
+--- a/Telegram/SourceFiles/tele/tele_gift_collection_link.cpp
++++ b/Telegram/SourceFiles/tele/tele_gift_collection_link.cpp
+@@ -4,6 +4,7 @@
+ #include "data/data_peer.h"
+ #include "lang/lang_keys.h"
+ #include "main/main_session.h"
++#include "tele/tele_gift_grid_import.h"
+ #include "tele/tele_notices.h"
+ #include "ui/text/text_entity.h"
+ #include "ui/widgets/menu/menu_add_action_callback.h"
+@@ -62,18 +63,22 @@ void ShowCollectionLinkMenu(
+ 	if (menu || !ok || peer->canManageGifts()) {
+ 		return;
+ 	}
+-	const auto url = CollectionLink(peer, collectionId);
+-	if (url.isEmpty()) {
+-		return;
+-	}
+ 	menu = base::make_unique_q<Ui::PopupMenu>(
+ 		parent,
+ 		st::popupMenuWithIcons);
+ 	const auto addAction = Ui::Menu::CreateAddActionCallback(menu);
+-	AddCollectionCopyLink(addAction, window, peer, collectionId);
+-	addAction(tr::lng_gift_collection_share(tr::now), [=] {
+-		FastShareLink(window, url);
+-	}, &st::menuIconShare);
++	const auto url = CollectionLink(peer, collectionId);
++	if (!url.isEmpty()) {
++		AddCollectionCopyLink(addAction, window, peer, collectionId);
++		addAction(tr::lng_gift_collection_share(tr::now), [=] {
++			FastShareLink(window, url);
++		}, &st::menuIconShare);
++	}
++	AddCollectionToGiftGrid(addAction, window, peer, collectionId);
++	if (menu->empty()) {
++		menu = nullptr;
++		return;
++	}
+ 	menu->popup(QCursor::pos());
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_gift_grid.cpp b/Telegram/SourceFiles/tele/tele_gift_grid.cpp
+index fe8a1382ec856f81948c7f3187251ffe7fe12cde..c82dd16305b563d9ab008f6daa4fba9977d49118 100644
+--- a/Telegram/SourceFiles/tele/tele_gift_grid.cpp
++++ b/Telegram/SourceFiles/tele/tele_gift_grid.cpp
+@@ -18,10 +18,12 @@
+ #include "tele/tele_notices.h"
+ #include "ui/layers/generic_box.h"
+ #include "ui/painter.h"
++#include "ui/ui_utility.h"
+ #include "ui/vertical_list.h"
+ #include "ui/widgets/buttons.h"
+ #include "ui/widgets/checkbox.h"
+ #include "ui/widgets/discrete_sliders.h"
++#include "ui/widgets/fields/input_field.h"
+ #include "ui/widgets/labels.h"
+ #include "ui/widgets/popup_menu.h"
+ #include "ui/wrap/slide_wrap.h"
+@@ -49,33 +51,72 @@ namespace {
+ using namespace GiftGrid;
+ using GiftStudio::SavedGrid;
+ 
+-constexpr auto kMaxRows = 50;
++constexpr auto kMaxRows = 2000;
++constexpr auto kMaxExportRows = 50;
++constexpr auto kSelectionRows = 4;
++constexpr auto kInitialRows = 12;
+ constexpr auto kDefaultScale = 2;
+ constexpr auto kScales = std::array{ 1, 2, 3, 4 };
++constexpr auto kDimOpacity = 0.65;
++constexpr auto kUnselectedBarOpacity = 0.35;
++constexpr auto kGutterSkip = 20;
+ 
+ enum class Background {
+ 	Transparent,
+ 	Profile,
+ };
+ 
+-[[nodiscard]] QJsonArray SerializeCells(const std::vector<Cell> &cells) {
++struct Packing {
++	std::vector<int> slots;
++	int count = 0;
++	int gifts = 0;
++	int total = 0;
++};
++
++struct GridData {
++	std::vector<Cell> cells;
++	std::vector<char> selected;
++};
++
++[[nodiscard]] QString GiftsText(int count) {
++	return (count == 1)
++		? Lower(u"1 gift"_q)
++		: Lower(u"%1 gifts"_q).arg(count);
++}
++
++[[nodiscard]] QJsonArray SerializeGrid(
++		const std::vector<Cell> &cells,
++		const std::vector<char> &selected) {
+ 	auto result = QJsonArray();
+-	for (const auto &cell : cells) {
+-		result.append(SerializeCell(cell));
++	for (auto i = 0; i != int(cells.size()); ++i) {
++		auto object = SerializeCell(cells[i]);
++		const auto row = i / kColumns;
++		if (!(i % kColumns)
++			&& row < int(selected.size())
++			&& !selected[row]) {
++			object.insert(u"unselected"_q, true);
++		}
++		result.append(object);
+ 	}
+ 	return result;
+ }
+ 
+-[[nodiscard]] std::vector<Cell> ParseCells(const QJsonArray &array) {
+-	auto result = std::vector<Cell>();
++[[nodiscard]] GridData ParseGrid(const QJsonArray &array) {
++	auto result = GridData();
+ 	for (const auto &value : array) {
+-		result.push_back(ParseCell(value.toObject()));
++		const auto object = value.toObject();
++		if (!(result.cells.size() % kColumns)) {
++			result.selected.push_back(
++				object.value(u"unselected"_q).toBool() ? 0 : 1);
++		}
++		result.cells.push_back(ParseCell(object));
+ 	}
+ 	const auto rows = std::clamp(
+-		(int(result.size()) + kColumns - 1) / kColumns,
++		(int(result.cells.size()) + kColumns - 1) / kColumns,
+ 		1,
+ 		kMaxRows);
+-	result.resize(rows * kColumns);
++	result.cells.resize(rows * kColumns);
++	result.selected.resize(rows, 1);
+ 	return result;
+ }
+ 
+@@ -123,22 +164,32 @@ class GridWidget final : public Ui::RpWidget {
+ public:
+ 	GridWidget(QWidget *parent, std::shared_ptr<Library> library);
+ 
+-	void setCells(std::vector<Cell> cells);
++	void setCells(std::vector<Cell> cells, std::vector<char> selected = {});
+ 	[[nodiscard]] std::vector<Cell> cells() const;
++	[[nodiscard]] const std::vector<char> &selected() const;
+ 	[[nodiscard]] const Cell &cell(int index) const;
+ 	[[nodiscard]] int count() const;
+ 	[[nodiscard]] int rows() const;
++	[[nodiscard]] int usedRows() const;
++	[[nodiscard]] int selectedRows() const;
+ 	[[nodiscard]] bool rowEmpty(int row) const;
++	[[nodiscard]] bool rowSelected(int row) const;
+ 	void setCell(int index, Cell cell);
+ 	void addRow();
+ 	void removeRow(int row);
++	void appendCells(std::vector<Cell> cells);
++	void setRowSelected(int row, bool selected);
++	void selectFirst(int count);
++	[[nodiscard]] Packing packing() const;
+ 	void collect(Fn<void(std::vector<ExportItem>)> done);
+ 
+ 	[[nodiscard]] rpl::producer<int> clicks() const;
+ 	[[nodiscard]] rpl::producer<std::pair<int, QPoint>> menus() const;
++	[[nodiscard]] rpl::producer<int> dragScrolls() const;
+ 
+ protected:
+ 	int resizeGetHeight(int newWidth) override;
++	void visibleTopBottomUpdated(int visibleTop, int visibleBottom) override;
+ 	void paintEvent(QPaintEvent *e) override;
+ 	void mousePressEvent(QMouseEvent *e) override;
+ 	void mouseMoveEvent(QMouseEvent *e) override;
+@@ -158,30 +209,53 @@ private:
+ 		std::unique_ptr<Info::PeerGifts::GiftButton> button;
+ 	};
+ 
++	[[nodiscard]] int rowStep() const;
++	[[nodiscard]] int rowAt(int y) const;
++	[[nodiscard]] std::pair<int, int> rowsIn(int top, int bottom) const;
++	[[nodiscard]] std::pair<int, int> rowRange(int screens) const;
+ 	[[nodiscard]] QRect cellRect(int position) const;
++	[[nodiscard]] QRect rowRect(int row) const;
+ 	[[nodiscard]] QRect removeRect(int row) const;
++	[[nodiscard]] QRect gutterRect(int row, bool right) const;
+ 	[[nodiscard]] int positionAt(QPoint point, bool clamp) const;
+ 	[[nodiscard]] int removeAt(QPoint point) const;
++	[[nodiscard]] int gutterAt(QPoint point) const;
+ 	[[nodiscard]] int displayPosition(int index) const;
++	[[nodiscard]] int indexAt(int position) const;
+ 	[[nodiscard]] int indexOf(not_null<QWidget*> button) const;
++	[[nodiscard]] bool allSelected() const;
++	[[nodiscard]] bool selectionShown() const;
+ 	void refresh(int index);
+ 	void apply(int index);
++	void unload(View &view);
++	void updateLoaded();
+ 	void createButton(View &view);
+ 	void layout();
++	void rowsChanged();
++	void toggleGutter(int row, bool range);
+ 	void press(int index, QPoint global);
+ 	void drag(QPoint global);
+ 	void release(QPoint global);
+-	void setOver(int over, int overRemove);
++	void setOver(int over, int overRemove, int overGutter);
++	void paintOverlay(QPainter &p, QRect clip);
+ 
+ 	const std::shared_ptr<Library> _library;
++	const not_null<Ui::RpWidget*> _overlay;
+ 	std::vector<View> _views;
++	std::vector<char> _selected;
+ 	rpl::event_stream<int> _clicks;
+ 	rpl::event_stream<std::pair<int, QPoint>> _menus;
++	rpl::event_stream<int> _dragScrolls;
+ 	QSize _single;
++	int _visibleTop = 0;
++	int _visibleBottom = -1;
+ 	int _over = -1;
+ 	int _overRemove = -1;
++	int _overGutter = -1;
+ 	int _pressed = -1;
+ 	int _pressedRemove = -1;
++	int _pressedGutter = -1;
++	int _lastGutter = -1;
+ 	QPoint _pressGlobal;
+ 	QPoint _dragShift;
+ 	int _dragTarget = -1;
+@@ -193,29 +267,39 @@ private:
+ GridWidget::GridWidget(QWidget *parent, std::shared_ptr<Library> library)
+ : RpWidget(parent)
+ , _library(std::move(library))
++, _overlay(Ui::CreateChild<Ui::RpWidget>(this))
+ , _single(_library->single()) {
+ 	setMouseTracking(true);
++	_overlay->setAttribute(Qt::WA_TransparentForMouseEvents);
++	_overlay->paintRequest() | rpl::on_next([=](QRect clip) {
++		auto p = QPainter(_overlay);
++		paintOverlay(p, clip);
++	}, _overlay->lifetime());
++	sizeValue() | rpl::on_next([=](QSize size) {
++		_overlay->setGeometry(QRect(QPoint(), size));
++	}, _overlay->lifetime());
+ }
+ 
+-void GridWidget::setCells(std::vector<Cell> cells) {
++void GridWidget::setCells(
++		std::vector<Cell> cells,
++		std::vector<char> selected) {
+ 	const auto rows = std::clamp(
+ 		(int(cells.size()) + kColumns - 1) / kColumns,
+ 		1,
+ 		kMaxRows);
+ 	cells.resize(rows * kColumns);
+-	_pressed = _pressedRemove = _dragTarget = -1;
++	_pressed = _pressedRemove = _pressedGutter = _dragTarget = -1;
++	_lastGutter = -1;
+ 	_dragging = false;
+ 	_views.clear();
+ 	_views.reserve(cells.size());
+ 	for (auto &cell : cells) {
+ 		_views.push_back({ .cell = std::move(cell) });
+ 	}
+-	for (auto i = 0; i != int(_views.size()); ++i) {
+-		refresh(i);
+-	}
+-	resizeToWidth(width());
+-	layout();
+-	update();
++	_selected = std::move(selected);
++	_selected.resize(rows, 1);
++	setOver(-1, -1, -1);
++	rowsChanged();
+ }
+ 
+ std::vector<Cell> GridWidget::cells() const {
+@@ -224,6 +308,10 @@ std::vector<Cell> GridWidget::cells() const {
+ 	) | ranges::to_vector;
+ }
+ 
++const std::vector<char> &GridWidget::selected() const {
++	return _selected;
++}
++
+ const Cell &GridWidget::cell(int index) const {
+ 	Expects(index >= 0 && index < int(_views.size()));
+ 
+@@ -238,6 +326,21 @@ int GridWidget::rows() const {
+ 	return count() / kColumns;
+ }
+ 
++int GridWidget::usedRows() const {
++	for (auto row = rows(); row != 0; --row) {
++		if (!rowEmpty(row - 1)) {
++			return row;
++		}
++	}
++	return 0;
++}
++
++int GridWidget::selectedRows() const {
++	return int(ranges::count_if(_selected, [](char value) {
++		return value != 0;
++	}));
++}
++
+ bool GridWidget::rowEmpty(int row) const {
+ 	for (auto i = row * kColumns; i != (row + 1) * kColumns; ++i) {
+ 		if (i < count() && _views[i].cell.kind != CellKind::Empty) {
+@@ -247,6 +350,10 @@ bool GridWidget::rowEmpty(int row) const {
+ 	return true;
+ }
+ 
++bool GridWidget::rowSelected(int row) const {
++	return (row >= 0) && (row < int(_selected.size())) && _selected[row];
++}
++
+ void GridWidget::setCell(int index, Cell cell) {
+ 	if (index < 0 || index >= count()) {
+ 		return;
+@@ -259,9 +366,8 @@ void GridWidget::addRow() {
+ 	for (auto i = 0; i != kColumns; ++i) {
+ 		_views.push_back(View());
+ 	}
+-	resizeToWidth(width());
+-	layout();
+-	update();
++	_selected.push_back(1);
++	rowsChanged();
+ }
+ 
+ void GridWidget::removeRow(int row) {
+@@ -275,12 +381,71 @@ void GridWidget::removeRow(int row) {
+ 	}
+ 	const auto from = begin(_views) + row * kColumns;
+ 	_views.erase(from, from + kColumns);
+-	setOver(-1, -1);
+-	resizeToWidth(width());
+-	layout();
++	_selected.erase(begin(_selected) + row);
++	_lastGutter = -1;
++	setOver(-1, -1, -1);
++	rowsChanged();
++}
++
++void GridWidget::appendCells(std::vector<Cell> cells) {
++	const auto used = usedRows();
++	const auto room = (kMaxRows - used) * kColumns;
++	if (int(cells.size()) > room) {
++		cells.resize(std::max(room, 0));
++	}
++	if (cells.empty()) {
++		return;
++	}
++	_pressed = _pressedRemove = _pressedGutter = _dragTarget = -1;
++	_dragging = false;
++	_views.erase(begin(_views) + used * kColumns, end(_views));
++	_selected.resize(used);
++	for (auto &cell : cells) {
++		_views.push_back({ .cell = std::move(cell) });
++	}
++	while (_views.size() % kColumns) {
++		_views.push_back(View());
++	}
++	_selected.resize(rows(), 1);
++	setOver(-1, -1, -1);
++	rowsChanged();
++}
++
++void GridWidget::setRowSelected(int row, bool selected) {
++	if (row < 0 || row >= int(_selected.size())) {
++		return;
++	}
++	_selected[row] = selected ? 1 : 0;
++	update();
++}
++
++void GridWidget::selectFirst(int count) {
++	for (auto row = 0; row != int(_selected.size()); ++row) {
++		_selected[row] = (row < count) ? 1 : 0;
++	}
++	_lastGutter = -1;
+ 	update();
+ }
+ 
++Packing GridWidget::packing() const {
++	auto result = Packing{ .slots = std::vector<int>(count(), -1) };
++	for (auto i = 0; i != count(); ++i) {
++		const auto &cell = _views[i].cell;
++		const auto gift = (cell.kind != CellKind::Empty);
++		if (gift) {
++			++result.total;
++		}
++		if (!rowSelected(i / kColumns) || (gift && cell.excluded)) {
++			continue;
++		}
++		result.slots[i] = result.count++;
++		if (gift) {
++			++result.gifts;
++		}
++	}
++	return result;
++}
++
+ void GridWidget::collect(Fn<void(std::vector<ExportItem>)> done) {
+ 	struct Pending {
+ 		std::vector<ExportItem> items;
+@@ -295,11 +460,13 @@ void GridWidget::collect(Fn<void(std::vector<ExportItem>)> done) {
+ 		ranges::sort(items, ranges::less(), &ExportItem::index);
+ 		done(std::move(items));
+ 	};
++	const auto packed = packing();
+ 	const auto library = _library;
+ 	for (auto i = 0; i != count(); ++i) {
+ 		const auto &view = _views[i];
+ 		const auto cell = view.cell;
+-		if (cell.kind == CellKind::Empty) {
++		const auto index = packed.slots[i];
++		if (cell.kind == CellKind::Empty || index < 0) {
+ 			continue;
+ 		}
+ 		++pending->left;
+@@ -309,7 +476,7 @@ void GridWidget::collect(Fn<void(std::vector<ExportItem>)> done) {
+ 				return;
+ 			} else if (cell.kind == CellKind::Unique) {
+ 				pending->items.push_back({
+-					.index = i,
++					.index = index,
+ 					.cell = cell,
+ 					.resolved = resolved,
+ 					.sticker = resolved.modelJson,
+@@ -320,7 +487,7 @@ void GridWidget::collect(Fn<void(std::vector<ExportItem>)> done) {
+ 			library->stickerBytes(resolved.gift->document, [=](
+ 					QByteArray bytes) {
+ 				pending->items.push_back({
+-					.index = i,
++					.index = index,
+ 					.cell = cell,
+ 					.resolved = resolved,
+ 					.sticker = std::move(bytes),
+@@ -345,6 +512,37 @@ rpl::producer<std::pair<int, QPoint>> GridWidget::menus() const {
+ 	return _menus.events();
+ }
+ 
++rpl::producer<int> GridWidget::dragScrolls() const {
++	return _dragScrolls.events();
++}
++
++int GridWidget::rowStep() const {
++	return _single.height() + st::giftBoxGiftSkip.y();
++}
++
++int GridWidget::rowAt(int y) const {
++	const auto shifted = y
++		- st::giftBoxPadding.bottom()
++		+ st::giftBoxGiftSkip.y() / 2;
++	return (shifted >= 0) ? (shifted / rowStep()) : -1;
++}
++
++std::pair<int, int> GridWidget::rowsIn(int top, int bottom) const {
++	const auto from = std::clamp(rowAt(top) - 1, 0, rows());
++	const auto till = std::clamp(rowAt(bottom) + 2, from, rows());
++	return { from, till };
++}
++
++std::pair<int, int> GridWidget::rowRange(int screens) const {
++	if (_visibleBottom < 0) {
++		return { 0, std::min(rows(), kInitialRows) };
++	}
++	const auto height = std::max(_visibleBottom - _visibleTop, rowStep());
++	return rowsIn(
++		_visibleTop - screens * height,
++		_visibleBottom + screens * height);
++}
++
+ QRect GridWidget::cellRect(int position) const {
+ 	const auto padding = st::giftBoxPadding;
+ 	const auto skip = st::giftBoxGiftSkip;
+@@ -353,12 +551,17 @@ QRect GridWidget::cellRect(int position) const {
+ 	const auto left = padding.left() + (available - full) / 2;
+ 	return QRect(
+ 		left + (position % kColumns) * (_single.width() + skip.x()),
+-		padding.bottom()
+-			+ (position / kColumns) * (_single.height() + skip.y()),
++		padding.bottom() + (position / kColumns) * rowStep(),
+ 		_single.width(),
+ 		_single.height());
+ }
+ 
++QRect GridWidget::rowRect(int row) const {
++	const auto first = cellRect(row * kColumns);
++	const auto last = cellRect(row * kColumns + kColumns - 1);
++	return first.united(last).marginsAdded(_library->extend());
++}
++
+ QRect GridWidget::removeRect(int row) const {
+ 	const auto cell = cellRect(row * kColumns + kColumns - 1);
+ 	const auto size = style::ConvertScale(22);
+@@ -370,6 +573,17 @@ QRect GridWidget::removeRect(int row) const {
+ 		size);
+ }
+ 
++QRect GridWidget::gutterRect(int row, bool right) const {
++	const auto extend = _library->extend();
++	const auto cell = cellRect(row * kColumns + (right ? (kColumns - 1) : 0));
++	const auto top = cell.y() - st::giftBoxGiftSkip.y() / 2;
++	if (!right) {
++		return QRect(0, top, cell.x() - extend.left(), rowStep());
++	}
++	const auto left = cell.x() + cell.width() + extend.right();
++	return QRect(left, top, width() - left, rowStep());
++}
++
+ int GridWidget::positionAt(QPoint point, bool clamp) const {
+ 	if (!count()) {
+ 		return -1;
+@@ -377,11 +591,9 @@ int GridWidget::positionAt(QPoint point, bool clamp) const {
+ 	const auto first = cellRect(0);
+ 	const auto skip = st::giftBoxGiftSkip;
+ 	const auto stepx = _single.width() + skip.x();
+-	const auto stepy = _single.height() + skip.y();
+ 	const auto x = point.x() - first.x() + skip.x() / 2;
+-	const auto y = point.y() - first.y() + skip.y() / 2;
+ 	auto column = (x >= 0) ? (x / stepx) : -1;
+-	auto row = (y >= 0) ? (y / stepy) : -1;
++	auto row = rowAt(point.y());
+ 	if (clamp) {
+ 		column = std::clamp(column, 0, kColumns - 1);
+ 		row = std::clamp(row, 0, rows() - 1);
+@@ -399,12 +611,27 @@ int GridWidget::removeAt(QPoint point) const {
+ 	if (rows() < 2 || _dragging) {
+ 		return -1;
+ 	}
+-	for (auto row = 0; row != rows(); ++row) {
+-		if (rowEmpty(row) && removeRect(row).contains(point)) {
+-			return row;
+-		}
++	const auto row = rowAt(point.y());
++	return (row >= 0
++		&& row < rows()
++		&& rowEmpty(row)
++		&& removeRect(row).contains(point))
++		? row
++		: -1;
++}
++
++int GridWidget::gutterAt(QPoint point) const {
++	if (_dragging || !selectionShown()) {
++		return -1;
+ 	}
+-	return -1;
++	const auto row = rowAt(point.y());
++	if (row < 0 || row >= rows()) {
++		return -1;
++	}
++	return (gutterRect(row, false).contains(point)
++		|| gutterRect(row, true).contains(point))
++		? row
++		: -1;
+ }
+ 
+ int GridWidget::displayPosition(int index) const {
+@@ -417,6 +644,16 @@ int GridWidget::displayPosition(int index) const {
+ 	return (skipped < _dragTarget) ? skipped : (skipped + 1);
+ }
+ 
++int GridWidget::indexAt(int position) const {
++	if (!_dragging || _pressed < 0 || _dragTarget < 0) {
++		return position;
++	} else if (position == _dragTarget) {
++		return _pressed;
++	}
++	const auto skipped = (position < _dragTarget) ? position : (position - 1);
++	return (skipped < _pressed) ? skipped : (skipped + 1);
++}
++
+ int GridWidget::indexOf(not_null<QWidget*> button) const {
+ 	for (auto i = 0; i != count(); ++i) {
+ 		if (_views[i].button.get() == button.get()) {
+@@ -426,6 +663,16 @@ int GridWidget::indexOf(not_null<QWidget*> button) const {
+ 	return -1;
+ }
+ 
++bool GridWidget::allSelected() const {
++	return ranges::all_of(_selected, [](char value) {
++		return value != 0;
++	});
++}
++
++bool GridWidget::selectionShown() const {
++	return (rows() > kSelectionRows) || !allSelected();
++}
++
+ void GridWidget::refresh(int index) {
+ 	auto &view = _views[index];
+ 	if (view.cell.kind == CellKind::Empty) {
+@@ -436,6 +683,13 @@ void GridWidget::refresh(int index) {
+ 		}
+ 		update();
+ 		return;
++	}
++	const auto [from, till] = rowRange(1);
++	const auto row = index / kColumns;
++	if ((row < from || row >= till) && index != _pressed) {
++		unload(view);
++		update();
++		return;
+ 	} else if (view.ready && SameSource(view.cell, view.source)) {
+ 		apply(index);
+ 		return;
+@@ -484,6 +738,36 @@ void GridWidget::apply(int index) {
+ 	update();
+ }
+ 
++void GridWidget::unload(View &view) {
++	if (!view.button && !view.ready && !view.token) {
++		return;
++	}
++	view.button = nullptr;
++	view.delegate = nullptr;
++	view.resolved = Resolved();
++	view.source = Cell();
++	view.ready = false;
++	view.token = 0;
++}
++
++void GridWidget::updateLoaded() {
++	const auto [loadFrom, loadTill] = rowRange(1);
++	const auto [keepFrom, keepTill] = rowRange(3);
++	for (auto i = 0; i != count(); ++i) {
++		const auto row = i / kColumns;
++		auto &view = _views[i];
++		if (row >= loadFrom && row < loadTill) {
++			if (view.cell.kind != CellKind::Empty
++				&& !view.ready
++				&& !view.token) {
++				refresh(i);
++			}
++		} else if ((row < keepFrom || row >= keepTill) && i != _pressed) {
++			unload(view);
++		}
++	}
++}
++
+ void GridWidget::createButton(View &view) {
+ 	view.delegate = std::make_unique<CellDelegate>(_library.get());
+ 	view.button = std::make_unique<Info::PeerGifts::GiftButton>(
+@@ -512,6 +796,7 @@ void GridWidget::createButton(View &view) {
+ 			_menus.fire({ index, global });
+ 		}
+ 	}, raw->lifetime());
++	_overlay->raise();
+ }
+ 
+ void GridWidget::layout() {
+@@ -526,6 +811,13 @@ void GridWidget::layout() {
+ 	}
+ }
+ 
++void GridWidget::rowsChanged() {
++	resizeToWidth(width());
++	layout();
++	updateLoaded();
++	update();
++}
++
+ int GridWidget::resizeGetHeight(int newWidth) {
+ 	const auto padding = st::giftBoxPadding;
+ 	const auto skip = st::giftBoxGiftSkip.y();
+@@ -533,18 +825,31 @@ int GridWidget::resizeGetHeight(int newWidth) {
+ 	crl::on_main(this, [=] {
+ 		layout();
+ 	});
+-	return 2 * padding.bottom() + rows * (_single.height() + skip) - skip;
++	return 2 * padding.bottom() + rows * rowStep() - skip;
++}
++
++void GridWidget::visibleTopBottomUpdated(int visibleTop, int visibleBottom) {
++	_visibleTop = visibleTop;
++	_visibleBottom = visibleBottom;
++	updateLoaded();
++	if (_dragging) {
++		drag(QCursor::pos());
++	}
+ }
+ 
+ void GridWidget::paintEvent(QPaintEvent *e) {
+ 	auto p = QPainter(this);
+-	p.fillRect(e->rect(), st::boxDividerBg);
+-	for (auto i = 0; i != count(); ++i) {
+-		const auto &view = _views[i];
+-		if (_dragging && i == _pressed) {
++	const auto clip = e->rect();
++	p.fillRect(clip, st::boxDividerBg);
++	const auto [from, till] = rowsIn(clip.y(), clip.y() + clip.height());
++	const auto last = till * kColumns;
++	for (auto position = from * kColumns; position != last; ++position) {
++		const auto i = indexAt(position);
++		if (i < 0 || i >= count() || (_dragging && i == _pressed)) {
+ 			continue;
+ 		}
+-		const auto rect = cellRect(displayPosition(i));
++		const auto &view = _views[i];
++		const auto rect = cellRect(position);
+ 		if (view.cell.kind == CellKind::Empty) {
+ 			PaintPlaceholder(p, rect, (i == _over), QString());
+ 		} else if (!view.ready) {
+@@ -553,11 +858,39 @@ void GridWidget::paintEvent(QPaintEvent *e) {
+ 			PaintPlaceholder(p, rect, (i == _over), Lower(u"Unavailable"_q));
+ 		}
+ 	}
++	auto hq = PainterHighQualityEnabler(p);
++	if (selectionShown() && !_dragging) {
++		p.setPen(Qt::NoPen);
++		const auto inset = style::ConvertScale(14);
++		const auto radius = st::giftBoxGiftRadius;
++		for (auto row = from; row != till; ++row) {
++			const auto selected = rowSelected(row);
++			const auto over = (row == _overGutter);
++			const auto gutter = gutterRect(row, false);
++			if (over) {
++				p.setBrush(st::windowBgOver);
++				p.drawRoundedRect(gutterRect(row, true), radius, radius);
++				p.drawRoundedRect(gutter, radius, radius);
++			}
++			const auto cell = cellRect(row * kColumns);
++			const auto width = style::ConvertScale(over ? 6 : 4);
++			const auto bar = QRect(
++				gutter.x() + (gutter.width() - width) / 2,
++				cell.y() + inset,
++				width,
++				cell.height() - 2 * inset);
++			p.setOpacity(selected ? 1. : kUnselectedBarOpacity);
++			p.setBrush(selected
++				? st::windowActiveTextFg
++				: st::windowSubTextFg);
++			p.drawRoundedRect(bar, width / 2., width / 2.);
++		}
++		p.setOpacity(1.);
++	}
+ 	if (rows() < 2 || _dragging) {
+ 		return;
+ 	}
+-	auto hq = PainterHighQualityEnabler(p);
+-	for (auto row = 0; row != rows(); ++row) {
++	for (auto row = from; row != till; ++row) {
+ 		if (!rowEmpty(row)) {
+ 			continue;
+ 		}
+@@ -578,24 +911,70 @@ void GridWidget::paintEvent(QPaintEvent *e) {
+ 	}
+ }
+ 
+-void GridWidget::setOver(int over, int overRemove) {
+-	if (_over == over && _overRemove == overRemove) {
++void GridWidget::paintOverlay(QPainter &p, QRect clip) {
++	const auto [from, till] = rowsIn(clip.y(), clip.y() + clip.height());
++	const auto extend = _library->extend();
++	p.setOpacity(kDimOpacity);
++	for (auto row = from; row != till; ++row) {
++		if (!rowSelected(row)) {
++			p.fillRect(rowRect(row).intersected(clip), st::boxDividerBg);
++			continue;
++		}
++		const auto last = (row + 1) * kColumns;
++		for (auto position = row * kColumns; position != last; ++position) {
++			const auto i = indexAt(position);
++			if (i < 0
++				|| i >= count()
++				|| (_dragging && i == _pressed)
++				|| _views[i].cell.kind == CellKind::Empty
++				|| !_views[i].cell.excluded) {
++				continue;
++			}
++			const auto rect = cellRect(position).marginsAdded(extend);
++			p.fillRect(rect.intersected(clip), st::boxDividerBg);
++		}
++	}
++}
++
++void GridWidget::setOver(int over, int overRemove, int overGutter) {
++	if (_over == over
++		&& _overRemove == overRemove
++		&& _overGutter == overGutter) {
+ 		return;
+ 	}
+ 	_over = over;
+ 	_overRemove = overRemove;
+-	setCursor((over >= 0 || overRemove >= 0)
++	_overGutter = overGutter;
++	setCursor((over >= 0 || overRemove >= 0 || overGutter >= 0)
+ 		? style::cur_pointer
+ 		: style::cur_default);
+ 	update();
+ }
+ 
++void GridWidget::toggleGutter(int row, bool range) {
++	const auto value = !rowSelected(row);
++	if (range && _lastGutter >= 0 && _lastGutter < rows()) {
++		const auto from = std::min(row, _lastGutter);
++		const auto till = std::max(row, _lastGutter);
++		for (auto i = from; i <= till; ++i) {
++			_selected[i] = value ? 1 : 0;
++		}
++	} else {
++		_selected[row] = value ? 1 : 0;
++	}
++	_lastGutter = row;
++	update();
++}
++
+ void GridWidget::mousePressEvent(QMouseEvent *e) {
+ 	if (e->button() != Qt::LeftButton) {
+ 		return;
+ 	}
+-	if (const auto row = removeAt(e->pos()); row >= 0) {
+-		_pressedRemove = row;
++	if (const auto row = gutterAt(e->pos()); row >= 0) {
++		_pressedGutter = row;
++		return;
++	} else if (const auto remove = removeAt(e->pos()); remove >= 0) {
++		_pressedRemove = remove;
+ 		return;
+ 	}
+ 	if (const auto position = positionAt(e->pos(), false); position >= 0) {
+@@ -608,17 +987,26 @@ void GridWidget::mouseMoveEvent(QMouseEvent *e) {
+ 		drag(e->globalPos());
+ 		return;
+ 	}
+-	const auto remove = removeAt(e->pos());
+-	const auto position = (remove >= 0) ? -1 : positionAt(e->pos(), false);
++	const auto gutter = gutterAt(e->pos());
++	const auto remove = (gutter >= 0) ? -1 : removeAt(e->pos());
++	const auto position = (gutter >= 0 || remove >= 0)
++		? -1
++		: positionAt(e->pos(), false);
+ 	const auto empty = (position >= 0)
+ 		&& (_views[position].cell.kind == CellKind::Empty
+ 			|| !_views[position].button
+ 			|| _views[position].button->isHidden());
+-	setOver(empty ? position : -1, remove);
++	setOver(empty ? position : -1, remove, gutter);
+ }
+ 
+ void GridWidget::mouseReleaseEvent(QMouseEvent *e) {
+-	if (_pressedRemove >= 0) {
++	if (_pressedGutter >= 0) {
++		const auto row = std::exchange(_pressedGutter, -1);
++		if (gutterAt(e->pos()) == row) {
++			toggleGutter(row, e->modifiers() & Qt::ShiftModifier);
++		}
++		return;
++	} else if (_pressedRemove >= 0) {
+ 		const auto row = std::exchange(_pressedRemove, -1);
+ 		if (removeAt(e->pos()) == row) {
+ 			removeRow(row);
+@@ -639,13 +1027,13 @@ void GridWidget::contextMenuEvent(QContextMenuEvent *e) {
+ 
+ void GridWidget::leaveEventHook(QEvent *e) {
+ 	if (_pressed < 0) {
+-		setOver(-1, -1);
++		setOver(-1, -1, -1);
+ 	}
+ }
+ 
+ void GridWidget::leaveToChildEvent(QEvent *e, QWidget *child) {
+ 	if (_pressed < 0) {
+-		setOver(-1, -1);
++		setOver(-1, -1, -1);
+ 	}
+ }
+ 
+@@ -672,9 +1060,10 @@ void GridWidget::drag(QPoint global) {
+ 		_dragTarget = _pressed;
+ 		_dragShift = mapFromGlobal(_pressGlobal) - cellRect(_pressed).topLeft();
+ 		view.button->raise();
+-		setOver(-1, -1);
++		setOver(-1, -1, -1);
+ 	}
+-	const auto topLeft = mapFromGlobal(global) - _dragShift;
++	const auto local = mapFromGlobal(global);
++	const auto topLeft = local - _dragShift;
+ 	const auto center = topLeft + QPoint(
+ 		_single.width() / 2,
+ 		_single.height() / 2);
+@@ -687,6 +1076,13 @@ void GridWidget::drag(QPoint global) {
+ 	view.button->setGeometry(
+ 		QRect(topLeft, _single),
+ 		_library->extend());
++	if (_visibleBottom >= 0) {
++		_dragScrolls.fire((local.y() < _visibleTop)
++			? (local.y() - _visibleTop)
++			: (local.y() >= _visibleBottom)
++			? (local.y() - _visibleBottom + 1)
++			: 0);
++	}
+ }
+ 
+ void GridWidget::release(QPoint global) {
+@@ -698,13 +1094,16 @@ void GridWidget::release(QPoint global) {
+ 	}
+ 	if (_dragging) {
+ 		_dragging = false;
++		_dragScrolls.fire(0);
+ 		const auto target = std::exchange(_dragTarget, -1);
+ 		if (target >= 0 && target < count() && target != pressed) {
+ 			auto view = std::move(_views[pressed]);
+ 			_views.erase(begin(_views) + pressed);
+ 			_views.insert(begin(_views) + target, std::move(view));
+ 		}
++		_overlay->raise();
+ 		layout();
++		updateLoaded();
+ 		update();
+ 		return;
+ 	}
+@@ -753,16 +1152,18 @@ void SavedGridsBox(
+ 			cross->setClickedCallback([=] {
+ 				GiftStudio::RemoveGrid(i);
+ 			});
+-			const auto cells = ParseCells(grid.cells);
+-			const auto gifts = ranges::count_if(cells, [](const Cell &cell) {
+-				return (cell.kind != CellKind::Empty);
+-			});
++			const auto parsed = ParseGrid(grid.cells);
++			const auto gifts = ranges::count_if(
++				parsed.cells,
++				[](const Cell &cell) {
++					return (cell.kind != CellKind::Empty);
++				});
+ 			list->add(
+ 				object_ptr<Ui::FlatLabel>(
+ 					list,
+ 					Lower(u"%1 gifts in %2 rows"_q)
+ 						.arg(gifts)
+-						.arg(cells.size() / kColumns),
++						.arg(parsed.cells.size() / kColumns),
+ 					st::boxDividerLabel),
+ 				st::boxRowPadding);
+ 		}
+@@ -782,6 +1183,8 @@ void ExportBox(
+ 		std::shared_ptr<ChatHelpers::Show> show,
+ 		std::shared_ptr<Library> library,
+ 		int count,
++		int gifts,
++		int total,
+ 		Fn<void(Fn<void(std::vector<ExportItem>)>)> collect) {
+ 	struct State {
+ 		int scale = kDefaultScale;
+@@ -893,6 +1296,11 @@ void ExportBox(
+ 			.arg(still.height())
+ 			.arg(mp4.width())
+ 			.arg(mp4.height());
++		if (gifts < total) {
++			text = Lower(u"%1 gifts of %2 are exported."_q)
++				.arg(gifts)
++				.arg(total) + ' ' + text;
++		}
+ 		if (now.transparent) {
+ 			text += ' ' + Lower(u"MP4 can't be transparent, "
+ 				"so it gets the profile background."_q);
+@@ -1066,10 +1474,43 @@ void ExportBox(
+ 	});
+ }
+ 
++void FirstRowsBox(
++		not_null<Ui::GenericBox*> box,
++		int initial,
++		int max,
++		Fn<void(int)> done) {
++	box->setTitle(rpl::single(Lower(u"Only first rows"_q)));
++	const auto field = box->addRow(object_ptr<Ui::InputField>(
++		box,
++		st::defaultInputField,
++		rpl::single(Lower(u"Rows to export, up to %1"_q).arg(max)),
++		QString::number(initial)));
++	const auto save = [=] {
++		const auto value = ParseNumber(field->getLastText());
++		if (value <= 0) {
++			field->showError();
++			return;
++		}
++		done(std::min(value, max));
++		box->closeBox();
++	};
++	field->submits() | rpl::on_next([=](Qt::KeyboardModifiers) {
++		save();
++	}, field->lifetime());
++	box->setFocusCallback([=] {
++		field->setFocusFast();
++	});
++	box->addButton(tr::lng_settings_save(), save);
++	box->addButton(tr::lng_cancel(), [=] {
++		box->closeBox();
++	});
++}
++
+ void GiftGridBox(
+ 		not_null<Ui::GenericBox*> box,
+ 		not_null<Window::SessionController*> controller,
+-		StudioCombo studio) {
++		StudioCombo studio,
++		std::optional<Source> initial) {
+ 	struct State {
+ 		std::shared_ptr<Library> library;
+ 		QString name;
+@@ -1081,11 +1522,14 @@ void GiftGridBox(
+ 	const auto library = state->library;
+ 
+ 	box->setTitle(rpl::single(Lower(u"Gift grid"_q)));
+-	box->setWidth(st::boxWideWidth);
++	box->setWidth(st::boxWideWidth + 2 * style::ConvertScale(kGutterSkip));
+ 	const auto grid = box->addRow(
+ 		object_ptr<GridWidget>(box, library),
+ 		style::margins());
+ 	grid->setCells(std::vector<Cell>(kColumns));
++	grid->dragScrolls() | rpl::on_next([=](int delta) {
++		box->scrollByDraggingDelta(delta);
++	}, grid->lifetime());
+ 	Ui::AddSkip(box->verticalLayout());
+ 	box->addRow(
+ 		object_ptr<Ui::FlatLabel>(
+@@ -1137,6 +1581,34 @@ void GiftGridBox(
+ 		}
+ 		grid->setCell(target, cell);
+ 	};
++	const auto import = [=](Source source) {
++		const auto limit = (kMaxRows - grid->usedRows()) * kColumns;
++		if (limit <= 0) {
++			ShowTeleToast(show, Lower(u"The grid is full."_q));
++			return;
++		}
++		ImportGifts(show, source, limit, crl::guard(grid, [=](
++				ImportResult result) {
++			const auto count = int(result.cells.size());
++			if (count) {
++				grid->appendCells(std::move(result.cells));
++			}
++			ShowTeleToast(show, result.failed
++				? (count
++					? Lower(u"Couldn't load the rest, imported %1."_q)
++						.arg(GiftsText(count))
++					: Lower(u"Couldn't load the gifts."_q))
++				: result.capped
++				? Lower(u"Imported %1, the grid holds up to %2 rows."_q)
++					.arg(GiftsText(count))
++					.arg(kMaxRows)
++				: result.stopped
++				? Lower(u"Stopped, imported %1."_q).arg(GiftsText(count))
++				: count
++				? Lower(u"Imported %1."_q).arg(GiftsText(count))
++				: Lower(u"No gifts to import."_q));
++		}));
++	};
+ 	grid->clicks() | rpl::on_next(edit, grid->lifetime());
+ 	grid->menus() | rpl::on_next([=](std::pair<int, QPoint> request) {
+ 		const auto index = request.first;
+@@ -1172,6 +1644,12 @@ void GiftGridBox(
+ 					: Lower(u"Mark as hidden"_q),
+ 				[=] { update(index, [](Cell &c) { c.hidden = !c.hidden; }); },
+ 				&st::menuIconStealth);
++			menu->addAction(
++				cell.excluded ? Lower(u"Show"_q) : Lower(u"Hide"_q),
++				[=] {
++					update(index, [](Cell &c) { c.excluded = !c.excluded; });
++				},
++				cell.excluded ? &st::menuIconUserShow : &st::menuIconUserHide);
+ 			menu->addAction(Lower(u"Ribbon text\u2026"_q), [=] {
+ 				const auto now = grid->cell(index);
+ 				show->showBox(Box(
+@@ -1192,6 +1670,13 @@ void GiftGridBox(
+ 		}
+ 		if (grid->rows() > 1) {
+ 			menu->addSeparator();
++			const auto selected = grid->rowSelected(row);
++			menu->addAction(
++				selected
++					? Lower(u"Skip row in export"_q)
++					: Lower(u"Include row in export"_q),
++				[=] { grid->setRowSelected(row, !selected); },
++				selected ? &st::menuIconCancel : &st::menuIconSelect);
+ 			menu->addAction(Lower(u"Remove row"_q), [=] {
+ 				grid->removeRow(row);
+ 			}, &st::menuIconRemove);
+@@ -1213,7 +1698,7 @@ void GiftGridBox(
+ 					state->name = name;
+ 					GiftStudio::SaveGrid({
+ 						.name = name,
+-						.cells = SerializeCells(grid->cells()),
++						.cells = SerializeGrid(grid->cells(), grid->selected()),
+ 					});
+ 					ShowTeleToast(show, Lower(u"Grid saved."_q));
+ 				})));
+@@ -1222,9 +1707,37 @@ void GiftGridBox(
+ 			show->showBox(Box(SavedGridsBox, crl::guard(box, [=](
+ 					SavedGrid saved) {
+ 				state->name = saved.name;
+-				grid->setCells(ParseCells(saved.cells));
++				auto parsed = ParseGrid(saved.cells);
++				grid->setCells(
++					std::move(parsed.cells),
++					std::move(parsed.selected));
+ 			})));
+ 		}, &st::menuIconArchive);
++		menu->addAction(Lower(u"Import from\u2026"_q), [=] {
++			ChooseImportSource(controller, crl::guard(box, import));
++		}, &st::menuIconDownload);
++		if (grid->rows() > 1) {
++			menu->addSeparator();
++			menu->addAction(Lower(u"Select all rows"_q), [=] {
++				grid->selectFirst(grid->rows());
++			}, &st::menuIconSelect);
++			menu->addAction(Lower(u"Only first rows\u2026"_q), [=] {
++				const auto rows = grid->rows();
++				const auto selected = grid->selectedRows();
++				show->showBox(Box(
++					FirstRowsBox,
++					(selected > 0 && selected < rows)
++						? selected
++						: std::min(rows, kMaxExportRows),
++					rows,
++					crl::guard(grid, [=](int count) {
++						grid->selectFirst(count);
++					})));
++			}, &st::menuIconEdit);
++			menu->addAction(Lower(u"Clear selection"_q), [=] {
++				grid->selectFirst(0);
++			}, &st::menuIconCancel);
++		}
+ 		menu->addSeparator();
+ 		menu->addAction(Lower(u"Clear grid"_q), [=] {
+ 			grid->setCells(std::vector<Cell>(kColumns));
+@@ -1233,13 +1746,31 @@ void GiftGridBox(
+ 	});
+ 
+ 	box->addButton(rpl::single(Lower(u"Export"_q)), [=] {
+-		const auto count = grid->count();
++		const auto packed = grid->packing();
++		const auto rows = (packed.count + kColumns - 1) / kColumns;
++		if (!grid->selectedRows()) {
++			ShowTeleToast(show, Lower(u"Select at least one row to export."_q));
++			return;
++		} else if (!rows) {
++			ShowTeleToast(show, Lower(u"Every selected gift is hidden."_q));
++			return;
++		} else if (rows > kMaxExportRows) {
++			ShowTeleToast(
++				show,
++				Lower(u"Export takes up to %1 rows, the selection fills %2."_q)
++					.arg(kMaxExportRows)
++					.arg(rows));
++			return;
++		}
++		const auto count = rows * kColumns;
+ 		const auto weak = base::make_weak(grid);
+ 		show->showBox(Box(
+ 			ExportBox,
+ 			show,
+ 			library,
+ 			count,
++			packed.gifts,
++			packed.total,
+ 			[=](Fn<void(std::vector<ExportItem>)> done) {
+ 				if (const auto strong = weak.get()) {
+ 					strong->collect(std::move(done));
+@@ -1256,6 +1787,12 @@ void GiftGridBox(
+ 		}
+ 		grid->addRow();
+ 	});
++	if (initial) {
++		const auto source = *initial;
++		crl::on_main(box, [=] {
++			import(source);
++		});
++	}
+ }
+ 
+ } // namespace
+@@ -1266,7 +1803,24 @@ void ShowGiftGrid(
+ 	if (OfflineForLaunch()) {
+ 		return;
+ 	}
+-	controller->show(Box(GiftGridBox, controller, std::move(studio)));
++	controller->show(Box(
++		GiftGridBox,
++		controller,
++		std::move(studio),
++		std::optional<Source>()));
++}
++
++void ShowGiftGridFrom(
++		not_null<Window::SessionController*> controller,
++		GiftGrid::Source source) {
++	if (OfflineForLaunch()) {
++		return;
++	}
++	controller->show(Box(
++		GiftGridBox,
++		controller,
++		StudioCombo(),
++		std::optional<Source>(source)));
+ }
+ 
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_gift_grid.h b/Telegram/SourceFiles/tele/tele_gift_grid.h
+index 85ade68066b59a2d7a4756ac997dcfbd43df1565..c2a753ad14bf2ef8a39f24f290075f3e3a4545e0 100644
+--- a/Telegram/SourceFiles/tele/tele_gift_grid.h
++++ b/Telegram/SourceFiles/tele/tele_gift_grid.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include "tele/tele_gift_grid_import.h"
+ #include "tele/tele_gift_studio_store.h"
+ 
+ namespace Window {
+@@ -11,5 +12,8 @@ namespace Tele {
+ void ShowGiftGrid(
+ 	not_null<Window::SessionController*> controller,
+ 	Fn<std::optional<GiftStudio::Combo>()> studio);
++void ShowGiftGridFrom(
++	not_null<Window::SessionController*> controller,
++	GiftGrid::Source source);
+ 
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_gift_grid_cell.cpp b/Telegram/SourceFiles/tele/tele_gift_grid_cell.cpp
+index 189b021c9d5cd03635f3868812bda4825d8b81ef..c120b3cb566da2b355fd398a6c30ce087451c708 100644
+--- a/Telegram/SourceFiles/tele/tele_gift_grid_cell.cpp
++++ b/Telegram/SourceFiles/tele/tele_gift_grid_cell.cpp
+@@ -165,6 +165,9 @@ QJsonObject SerializeCell(const Cell &cell) {
+ 	if (cell.hidden) {
+ 		result.insert(u"hidden"_q, true);
+ 	}
++	if (cell.excluded) {
++		result.insert(u"excluded"_q, true);
++	}
+ 	return result;
+ }
+ 
+@@ -210,6 +213,7 @@ Cell ParseCell(const QJsonObject &object) {
+ 	result.pinned = object.value(u"pinned"_q).toBool()
+ 		&& (result.kind == CellKind::Unique);
+ 	result.hidden = object.value(u"hidden"_q).toBool();
++	result.excluded = object.value(u"excluded"_q).toBool();
+ 	return result;
+ }
+ 
+@@ -241,6 +245,25 @@ bool SameSource(const Cell &a, const Cell &b) {
+ 		&& (a.giftId == b.giftId);
+ }
+ 
++Ribbon AutoRibbon(const Data::StarGift &gift) {
++	return !gift.limitedCount
++		? Ribbon::None
++		: (gift.soldOut || !gift.limitedLeft)
++		? Ribbon::SoldOut
++		: Ribbon::Limited;
++}
++
++Cell CellFromUnique(const Data::UniqueGift &unique) {
++	return Cell{
++		.kind = CellKind::Unique,
++		.collection = unique.title,
++		.model = unique.model.name,
++		.backdrop = unique.backdrop.name,
++		.symbol = unique.pattern.name,
++		.number = unique.number,
++	};
++}
++
+ RibbonLook ComputeRibbon(const Cell &cell, const Resolved &resolved) {
+ 	const auto unique = (cell.kind == CellKind::Unique);
+ 	auto kind = cell.ribbon;
+diff --git a/Telegram/SourceFiles/tele/tele_gift_grid_cell.h b/Telegram/SourceFiles/tele/tele_gift_grid_cell.h
+index 06f5857a0b2b38a5d3507eefa20fa143cdf17643..bdc739eca45cdfeb48a0dfeb80b47c73f5f062fc 100644
+--- a/Telegram/SourceFiles/tele/tele_gift_grid_cell.h
++++ b/Telegram/SourceFiles/tele/tele_gift_grid_cell.h
+@@ -50,6 +50,7 @@ struct Cell {
+ 	QColor ribbonColor;
+ 	bool pinned = false;
+ 	bool hidden = false;
++	bool excluded = false;
+ 
+ 	friend inline bool operator==(const Cell &, const Cell &) = default;
+ };
+@@ -78,6 +79,8 @@ struct RibbonLook {
+ [[nodiscard]] int ParseNumber(const QString &text);
+ [[nodiscard]] bool CanPin(const Cell &cell);
+ [[nodiscard]] bool SameSource(const Cell &a, const Cell &b);
++[[nodiscard]] Ribbon AutoRibbon(const Data::StarGift &gift);
++[[nodiscard]] Cell CellFromUnique(const Data::UniqueGift &unique);
+ 
+ [[nodiscard]] RibbonLook ComputeRibbon(
+ 	const Cell &cell,
+diff --git a/Telegram/SourceFiles/tele/tele_gift_grid_editor.cpp b/Telegram/SourceFiles/tele/tele_gift_grid_editor.cpp
+index 0a1c25b0aabd78529b847c800024b98c29a4523c..2e0ab9de03496f06b74503a429a8ad6ff23d4cff 100644
+--- a/Telegram/SourceFiles/tele/tele_gift_grid_editor.cpp
++++ b/Telegram/SourceFiles/tele/tele_gift_grid_editor.cpp
+@@ -77,14 +77,6 @@ void FixName(QString &name, const List &list) {
+ 	name = list.front().name;
+ }
+ 
+-[[nodiscard]] Ribbon AutoRibbon(const Data::StarGift &gift) {
+-	return !gift.limitedCount
+-		? Ribbon::None
+-		: (gift.soldOut || !gift.limitedLeft)
+-		? Ribbon::SoldOut
+-		: Ribbon::Limited;
+-}
+-
+ [[nodiscard]] QString GiftLabel(const Data::StarGift &gift) {
+ 	const auto title = gift.resellTitle.isEmpty()
+ 		? Lower(u"Gift"_q)
+@@ -1044,14 +1036,7 @@ void RollHistoryBox(
+ 			st::boxRowPadding);
+ 	}
+ 	for (const auto &unique : list) {
+-		auto cell = Cell{
+-			.kind = CellKind::Unique,
+-			.collection = unique->title,
+-			.model = unique->model.name,
+-			.backdrop = unique->backdrop.name,
+-			.symbol = unique->pattern.name,
+-			.number = unique->number,
+-		};
++		const auto cell = CellFromUnique(*unique);
+ 		const auto button = content->add(object_ptr<Ui::SettingsButton>(
+ 			content,
+ 			rpl::single(Data::UniqueGiftName(*unique)),
+diff --git a/Telegram/SourceFiles/tele/tele_gift_grid_import.cpp b/Telegram/SourceFiles/tele/tele_gift_grid_import.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..84af48eb47155739d58b1ea59df907a1a2fc4bf2
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_gift_grid_import.cpp
+@@ -0,0 +1,383 @@
++#include "tele/tele_gift_grid_import.h"
++
++#include "api/api_premium.h"
++#include "apiwrap.h"
++#include "base/call_delayed.h"
++#include "boxes/peer_list_box.h"
++#include "boxes/peer_list_controllers.h"
++#include "chat_helpers/compose/compose_show.h"
++#include "data/data_peer.h"
++#include "data/data_session.h"
++#include "data/data_star_gift.h"
++#include "data/data_thread.h"
++#include "info/peer_gifts/info_peer_gifts_widget.h"
++#include "lang/lang_keys.h"
++#include "main/main_session.h"
++#include "mtproto/sender.h"
++#include "tele/tele_gift_grid.h"
++#include "tele/tele_launch_flags.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_notices.h"
++#include "tele/tele_options.h"
++#include "ui/layers/generic_box.h"
++#include "ui/vertical_list.h"
++#include "ui/widgets/buttons.h"
++#include "ui/widgets/labels.h"
++#include "ui/widgets/menu/menu_add_action_callback.h"
++#include "ui/wrap/vertical_layout.h"
++#include "window/window_session_controller.h"
++#include "styles/style_boxes.h"
++#include "styles/style_layers.h"
++#include "styles/style_menu_icons.h"
++#include "styles/style_settings.h"
++
++namespace Tele::GiftGrid {
++namespace {
++
++constexpr auto kPerPage = 50;
++constexpr auto kPageDelay = crl::time(200);
++
++[[nodiscard]] Cell CellFromSaved(
++		const Data::SavedStarGift &gift,
++		bool keepPinned) {
++	auto result = Cell();
++	if (const auto unique = gift.info.unique.get()) {
++		result = CellFromUnique(*unique);
++		result.pinned = keepPinned && gift.pinned;
++	} else {
++		result.kind = CellKind::Regular;
++		result.giftId = gift.info.id;
++		result.ribbon = AutoRibbon(gift.info);
++	}
++	result.price = false;
++	result.hidden = gift.hidden;
++	return result;
++}
++
++class Loader final : public base::has_weak_ptr {
++public:
++	Loader(
++		Source source,
++		int limit,
++		Fn<void(int, int)> progress,
++		Fn<void(ImportResult)> done);
++
++	void start();
++	void stop();
++
++private:
++	void request();
++	void finish();
++
++	const Source _source;
++	const int _limit = 0;
++	const Fn<void(int, int)> _progress;
++	Fn<void(ImportResult)> _done;
++	MTP::Sender _api;
++	QString _offset;
++	ImportResult _result;
++	int _total = 0;
++
++};
++
++Loader::Loader(
++	Source source,
++	int limit,
++	Fn<void(int, int)> progress,
++	Fn<void(ImportResult)> done)
++: _source(source)
++, _limit(limit)
++, _progress(std::move(progress))
++, _done(std::move(done))
++, _api(&source.peer->session().mtp()) {
++}
++
++void Loader::start() {
++	request();
++}
++
++void Loader::stop() {
++	if (_done) {
++		_result.stopped = true;
++		finish();
++	}
++}
++
++void Loader::request() {
++	using Flag = MTPpayments_GetSavedStarGifts::Flag;
++	const auto &source = _source;
++	_api.request(MTPpayments_GetSavedStarGifts(
++		MTP_flags((source.sortByValue ? Flag::f_sort_by_value : Flag())
++			| (source.skipLimited ? Flag::f_exclude_unupgradable : Flag())
++			| (source.skipUpgradable ? Flag::f_exclude_upgradable : Flag())
++			| (source.skipUnlimited ? Flag::f_exclude_unlimited : Flag())
++			| (source.skipUnique ? Flag::f_exclude_unique : Flag())
++			| (source.skipSaved ? Flag::f_exclude_saved : Flag())
++			| (source.skipUnsaved ? Flag::f_exclude_unsaved : Flag())
++			| (source.collectionId ? Flag::f_collection_id : Flag())),
++		source.peer->input(),
++		MTP_int(source.collectionId),
++		MTP_string(_offset),
++		MTP_int(kPerPage)
++	)).done([=](const MTPpayments_SavedStarGifts &result) {
++		if (!_done) {
++			return;
++		}
++		const auto &data = result.data();
++		const auto owner = &_source.peer->owner();
++		owner->processUsers(data.vusers());
++		owner->processChats(data.vchats());
++		_total = std::max(_total, data.vcount().v);
++		const auto &list = data.vgifts().v;
++		auto left = int(list.size());
++		for (const auto &gift : list) {
++			--left;
++			if (int(_result.cells.size()) >= _limit) {
++				_result.capped = true;
++				break;
++			} else if (const auto parsed = Api::FromTL(_source.peer, gift)) {
++				_result.cells.push_back(
++					CellFromSaved(*parsed, !_source.collectionId));
++			}
++		}
++		const auto next = data.vnext_offset()
++			? qs(*data.vnext_offset())
++			: QString();
++		if (int(_result.cells.size()) >= _limit
++			&& (left > 0 || !next.isEmpty())) {
++			_result.capped = true;
++		}
++		_progress(int(_result.cells.size()), _total);
++		if (_result.capped || next.isEmpty() || list.isEmpty()) {
++			finish();
++			return;
++		}
++		_offset = next;
++		base::call_delayed(kPageDelay, this, [=] {
++			if (_done) {
++				request();
++			}
++		});
++	}).fail([=] {
++		if (_done) {
++			_result.failed = true;
++			finish();
++		}
++	}).send();
++}
++
++void Loader::finish() {
++	if (const auto done = base::take(_done)) {
++		done(base::take(_result));
++	}
++}
++
++void CollectionsBox(
++		not_null<Ui::GenericBox*> box,
++		not_null<PeerData*> peer,
++		std::vector<Data::GiftCollection> collections,
++		Fn<void(Source)> chosen) {
++	box->setTitle(rpl::single(Lower(u"Import from %1"_q).arg(peer->name())));
++	box->setWidth(st::boxWideWidth);
++	const auto content = box->verticalLayout();
++	const auto add = [&](const QString &text, int id) {
++		content->add(object_ptr<Ui::SettingsButton>(
++			content,
++			rpl::single(text),
++			st::settingsButtonNoIcon
++		))->setClickedCallback([=] {
++			box->closeBox();
++			chosen(Source{ .peer = peer, .collectionId = id });
++		});
++	};
++	add(Lower(u"All gifts"_q), 0);
++	for (const auto &collection : collections) {
++		add(
++			Lower(u"%1 \u00B7 %2"_q)
++				.arg(collection.title)
++				.arg(collection.count),
++			collection.id);
++	}
++	box->addButton(tr::lng_cancel(), [=] {
++		box->closeBox();
++	});
++}
++
++void ChooseCollection(
++		not_null<Window::SessionController*> controller,
++		not_null<PeerData*> peer,
++		Fn<void(Source)> chosen) {
++	const auto weak = base::make_weak(controller);
++	const auto all = [=] {
++		chosen(Source{ .peer = peer });
++	};
++	peer->session().api().request(MTPpayments_GetStarGiftCollections(
++		peer->input(),
++		MTP_long(0)
++	)).done([=](const MTPpayments_StarGiftCollections &result) {
++		auto list = std::vector<Data::GiftCollection>();
++		result.match([&](const MTPDpayments_starGiftCollections &data) {
++			for (const auto &collection : data.vcollections().v) {
++				const auto &fields = collection.data();
++				list.push_back({
++					.id = fields.vcollection_id().v,
++					.count = fields.vgifts_count().v,
++					.title = qs(fields.vtitle()),
++				});
++			}
++		}, [](const MTPDpayments_starGiftCollectionsNotModified &) {
++		});
++		const auto strong = weak.get();
++		if (!strong) {
++			return;
++		} else if (list.empty()) {
++			all();
++			return;
++		}
++		strong->show(Box(CollectionsBox, peer, std::move(list), chosen));
++	}).fail([=] {
++		if (weak.get()) {
++			all();
++		}
++	}).send();
++}
++
++} // namespace
++
++void ImportGifts(
++		std::shared_ptr<ChatHelpers::Show> show,
++		Source source,
++		int limit,
++		Fn<void(ImportResult)> done) {
++	show->showBox(Box([=](not_null<Ui::GenericBox*> box) {
++		struct State {
++			rpl::variable<QString> status;
++			std::unique_ptr<Loader> loader;
++			bool closing = false;
++		};
++		const auto state = box->lifetime().make_state<State>();
++		state->status = Lower(u"Loading gifts\u2026"_q);
++		box->setTitle(rpl::single(Lower(u"Importing gifts"_q)));
++		box->addRow(
++			object_ptr<Ui::FlatLabel>(
++				box,
++				state->status.value(),
++				st::boxLabel),
++			st::boxRowPadding);
++		box->setCloseByOutsideClick(false);
++		state->loader = std::make_unique<Loader>(
++			source,
++			limit,
++			[=](int loaded, int total) {
++				state->status = (total > loaded)
++					? Lower(u"Loading gifts\u2026 %1 of %2"_q)
++						.arg(loaded)
++						.arg(total)
++					: Lower(u"Loading gifts\u2026 %1"_q).arg(loaded);
++			},
++			[=](ImportResult result) {
++				done(std::move(result));
++				if (!state->closing) {
++					box->closeBox();
++				}
++			});
++		box->boxClosing() | rpl::on_next([=] {
++			state->closing = true;
++			state->loader->stop();
++		}, box->lifetime());
++		box->addButton(rpl::single(Lower(u"Stop"_q)), [=] {
++			box->closeBox();
++		});
++		state->loader->start();
++	}));
++}
++
++void ChooseImportSource(
++		not_null<Window::SessionController*> controller,
++		Fn<void(Source)> chosen) {
++	const auto weak = std::make_shared<base::weak_qptr<Ui::BoxContent>>();
++	auto callback = [=](not_null<Data::Thread*> thread) {
++		const auto peer = thread->peer();
++		if (const auto strong = weak->get()) {
++			strong->closeBox();
++		}
++		ChooseCollection(controller, peer, chosen);
++	};
++	auto filter = [](not_null<Data::Thread*> thread) {
++		const auto peer = thread->peer();
++		return peer->isUser() || peer->isBroadcast();
++	};
++	auto init = [](not_null<PeerListBox*> box) {
++		box->setTitle(rpl::single(Lower(u"Import gifts from"_q)));
++		box->addButton(tr::lng_cancel(), [=] {
++			box->closeBox();
++		});
++	};
++	*weak = controller->show(Box<PeerListBox>(
++		std::make_unique<ChooseRecipientBoxController>(
++			&controller->session(),
++			std::move(callback),
++			std::move(filter)),
++		std::move(init)));
++}
++
++} // namespace Tele::GiftGrid
++
++namespace Tele {
++namespace {
++
++[[nodiscard]] bool GridMenuAvailable() {
++	return GiftStudioMenu() && !OfflineForLaunch();
++}
++
++void AddGridAction(
++		const Ui::Menu::MenuCallback &addAction,
++		not_null<Window::SessionController*> window,
++		GiftGrid::Source source) {
++	const auto weak = base::make_weak(window);
++	addAction(Lower(u"Open in gift grid"_q), [=] {
++		if (const auto strong = weak.get()) {
++			ShowGiftGridFrom(strong, source);
++		}
++	}, &st::menuIconPalette);
++}
++
++} // namespace
++
++void AddOpenInGiftGrid(
++		const Ui::Menu::MenuCallback &addAction,
++		not_null<Window::SessionController*> window,
++		not_null<PeerData*> peer,
++		const Info::PeerGifts::Descriptor &descriptor) {
++	if (!GridMenuAvailable()) {
++		return;
++	}
++	const auto &filter = descriptor.filter;
++	AddGridAction(addAction, window, {
++		.peer = peer,
++		.collectionId = descriptor.collectionId,
++		.sortByValue = filter.sortByValue,
++		.skipUnlimited = filter.skipUnlimited,
++		.skipLimited = filter.skipLimited,
++		.skipUpgradable = filter.skipUpgradable,
++		.skipUnique = filter.skipUnique,
++		.skipSaved = filter.skipSaved,
++		.skipUnsaved = filter.skipUnsaved,
++	});
++}
++
++void AddCollectionToGiftGrid(
++		const Ui::Menu::MenuCallback &addAction,
++		not_null<Window::SessionController*> window,
++		not_null<PeerData*> peer,
++		int collectionId) {
++	if (!GridMenuAvailable() || collectionId <= 0) {
++		return;
++	}
++	AddGridAction(addAction, window, {
++		.peer = peer,
++		.collectionId = collectionId,
++	});
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_gift_grid_import.h b/Telegram/SourceFiles/tele/tele_gift_grid_import.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..7a11e0e067a6f50b03812ac6b4c10ae6f5957e52
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_gift_grid_import.h
+@@ -0,0 +1,66 @@
++#pragma once
++
++#include "tele/tele_gift_grid_cell.h"
++
++namespace ChatHelpers {
++class Show;
++} // namespace ChatHelpers
++
++namespace Info::PeerGifts {
++struct Descriptor;
++} // namespace Info::PeerGifts
++
++namespace Ui::Menu {
++struct MenuCallback;
++} // namespace Ui::Menu
++
++namespace Window {
++class SessionController;
++} // namespace Window
++
++namespace Tele::GiftGrid {
++
++struct Source {
++	not_null<PeerData*> peer;
++	int collectionId = 0;
++	bool sortByValue = false;
++	bool skipUnlimited = false;
++	bool skipLimited = false;
++	bool skipUpgradable = false;
++	bool skipUnique = false;
++	bool skipSaved = false;
++	bool skipUnsaved = false;
++};
++
++struct ImportResult {
++	std::vector<Cell> cells;
++	bool failed = false;
++	bool capped = false;
++	bool stopped = false;
++};
++
++void ImportGifts(
++	std::shared_ptr<ChatHelpers::Show> show,
++	Source source,
++	int limit,
++	Fn<void(ImportResult)> done);
++void ChooseImportSource(
++	not_null<Window::SessionController*> controller,
++	Fn<void(Source)> chosen);
++
++} // namespace Tele::GiftGrid
++
++namespace Tele {
++
++void AddOpenInGiftGrid(
++	const Ui::Menu::MenuCallback &addAction,
++	not_null<Window::SessionController*> window,
++	not_null<PeerData*> peer,
++	const Info::PeerGifts::Descriptor &descriptor);
++void AddCollectionToGiftGrid(
++	const Ui::Menu::MenuCallback &addAction,
++	not_null<Window::SessionController*> window,
++	not_null<PeerData*> peer,
++	int collectionId);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_gift_studio_store.cpp b/Telegram/SourceFiles/tele/tele_gift_studio_store.cpp
+index 740c843e193770c0b5a1f4c40ed2b550160eb7cc..99b0da4260d9c7bbbe8ba81a55d2cab9a8497bce 100644
+--- a/Telegram/SourceFiles/tele/tele_gift_studio_store.cpp
++++ b/Telegram/SourceFiles/tele/tele_gift_studio_store.cpp
+@@ -17,7 +17,7 @@ constexpr auto kPrefix = "tg://tele_giftstudio?";
+ constexpr auto kMarker = "tele_giftstudio?";
+ constexpr auto kFavoritesLimit = 200;
+ constexpr auto kGridsLimit = 100;
+-constexpr auto kGridCellsLimit = 300;
++constexpr auto kGridCellsLimit = 6000;
+ constexpr auto kCustomModelsLimit = 500;
+ constexpr auto kMaxFile = 8 * 1024 * 1024;
+ constexpr auto kHideTitle = 1;
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 6d497fcf0dcbb2d94f73e099f1ada9530feea10e..4622e3d4f341609e1dfbef3b48028a9c640b49b2 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -631,6 +631,8 @@ base::options::toggle GiftSelectOption({
+ base::options::toggle GiftStudioMenuOption({
+ 	.id = kOptionGiftStudioMenu,
+ 	.name = "Gift studio item in gift menus",
++	.description = "Open in gift studio on collectibles, "
++		"Open in gift grid on profile gift lists and collections.",
+ 	.defaultValue = true,
+ });
+ 

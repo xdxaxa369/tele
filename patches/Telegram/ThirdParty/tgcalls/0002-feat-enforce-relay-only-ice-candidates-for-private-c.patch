@@ -1,0 +1,173 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 16:07:37 +0100
+Subject: [PATCH] feat: enforce relay-only ice candidates for private calls
+
+---
+ tgcalls/Instance.h                     |  1 +
+ tgcalls/v2/InstanceNetworking.h        |  1 +
+ tgcalls/v2/InstanceV2Impl.cpp          |  7 +++++--
+ tgcalls/v2/InstanceV2ReferenceImpl.cpp | 16 ++++++++++++++--
+ tgcalls/v2/NativeNetworkingImpl.cpp    | 12 +++++++++++-
+ tgcalls/v2/NativeNetworkingImpl.h      |  1 +
+ 6 files changed, 33 insertions(+), 5 deletions(-)
+
+diff --git a/tgcalls/Instance.h b/tgcalls/Instance.h
+index 0e3bf6aaf0e011c468f010ac832b98c9e8c0af2b..dbdfede2bde6df2c105f977372dc9512510caa27 100644
+--- a/tgcalls/Instance.h
++++ b/tgcalls/Instance.h
+@@ -104,6 +104,7 @@ struct Config {
+ 	double receiveTimeout = 0.;
+ 	DataSaving dataSaving = DataSaving::Never;
+ 	bool enableP2P = false;
++	bool relayOnly = false;
+     bool allowTCP = false;
+     bool enableStunMarking = false;
+ 	bool enableAEC = false;
+diff --git a/tgcalls/v2/InstanceNetworking.h b/tgcalls/v2/InstanceNetworking.h
+index 449bb1418fb410316529d9f096298d8768507d89..796f5ecc0a85251f0bf4171f7763d357877284f0 100644
+--- a/tgcalls/v2/InstanceNetworking.h
++++ b/tgcalls/v2/InstanceNetworking.h
+@@ -138,6 +138,7 @@ public:
+         bool enableStunMarking = false;
+         bool enableTCP = false;
+         bool enableP2P = false;
++        bool relayOnly = false;
+         std::vector<RtcServer> rtcServers;
+         std::optional<Proxy> proxy;
+         std::function<void(const InstanceNetworking::State &)> stateUpdated;
+diff --git a/tgcalls/v2/InstanceV2Impl.cpp b/tgcalls/v2/InstanceV2Impl.cpp
+index f4778c97b44b87a3f9a0da59fe71269d3ffd252f..0c4e3d88a1bd73002e92af9cc2f4d3debc52c2fe 100644
+--- a/tgcalls/v2/InstanceV2Impl.cpp
++++ b/tgcalls/v2/InstanceV2Impl.cpp
+@@ -949,7 +949,8 @@ public:
+     _rtcServers(descriptor.rtcServers),
+     _proxy(std::move(descriptor.proxy)),
+     _directConnectionChannel(descriptor.directConnectionChannel),
+-    _enableP2P(descriptor.config.enableP2P),
++    _enableP2P(descriptor.config.enableP2P && !descriptor.config.relayOnly),
++    _relayOnly(descriptor.config.relayOnly),
+     _enableStunMarking(descriptor.config.enableStunMarking),
+     _encryptionKey(std::move(descriptor.encryptionKey)),
+     _stateUpdated(descriptor.stateUpdated),
+@@ -1064,13 +1065,14 @@ public:
+             proxy = *(_proxy.get());
+         }
+ 
+-        _networking.reset(new ThreadLocalObject<InstanceNetworking>(_threads->getNetworkThread(), [weak, threads = _threads, encryptionKey = _encryptionKey, isOutgoing = _encryptionKey.isOutgoing, enableStunMarking = _enableStunMarking, rtcServers = _rtcServers, proxy, enableP2P = _enableP2P, customParameters = _customParameters, env = _webrtcEnvironment]() {
++        _networking.reset(new ThreadLocalObject<InstanceNetworking>(_threads->getNetworkThread(), [weak, threads = _threads, encryptionKey = _encryptionKey, isOutgoing = _encryptionKey.isOutgoing, enableStunMarking = _enableStunMarking, rtcServers = _rtcServers, proxy, enableP2P = _enableP2P, relayOnly = _relayOnly, customParameters = _customParameters, env = _webrtcEnvironment]() {
+             return std::static_pointer_cast<InstanceNetworking>(std::make_shared<NativeNetworkingImpl>(InstanceNetworking::Configuration{
+                 .encryptionKey = encryptionKey,
+                 .isOutgoing = isOutgoing,
+                 .enableStunMarking = enableStunMarking,
+                 .enableTCP = false,
+                 .enableP2P = enableP2P,
++                .relayOnly = relayOnly,
+                 .rtcServers = rtcServers,
+                 .proxy = proxy,
+                 .stateUpdated = [threads, weak](const InstanceNetworking::State &state) {
+@@ -2229,6 +2231,7 @@ private:
+     std::unique_ptr<Proxy> _proxy;
+     std::shared_ptr<DirectConnectionChannel> _directConnectionChannel;
+     bool _enableP2P = false;
++    bool _relayOnly = false;
+     bool _enableStunMarking = false;
+     EncryptionKey _encryptionKey;
+     std::function<void(State)> _stateUpdated;
+diff --git a/tgcalls/v2/InstanceV2ReferenceImpl.cpp b/tgcalls/v2/InstanceV2ReferenceImpl.cpp
+index 8fe0c6738e3ba78c6d49098ababbb44686a7c764..2b6e409890cd0b00da2838bf8a6f1d2f399c8331 100644
+--- a/tgcalls/v2/InstanceV2ReferenceImpl.cpp
++++ b/tgcalls/v2/InstanceV2ReferenceImpl.cpp
+@@ -422,7 +422,8 @@ public:
+     _videoStatsLine(std::move(videoStatsLine)),
+     _rtcServers(descriptor.rtcServers),
+     _proxy(std::move(descriptor.proxy)),
+-    _enableP2P(descriptor.config.enableP2P),
++    _enableP2P(descriptor.config.enableP2P && !descriptor.config.relayOnly),
++    _relayOnly(descriptor.config.relayOnly),
+     _encryptionKey(std::move(descriptor.encryptionKey)),
+     _stateUpdated(descriptor.stateUpdated),
+     _signalBarsUpdated(descriptor.signalBarsUpdated),
+@@ -803,7 +804,14 @@ public:
+         
+         auto portAllocator = std::make_unique<webrtc::BasicPortAllocator>(webrtc::CreateEnvironment(createFieldTrials()), _networkManager.get(), _socketFactory.get(), nullptr, _relayPortFactory.get());
+ 
+-        if (getCustomParameterBool(_customParameters, "network_disable_stun_when_unconfigured")) {
++        if (_relayOnly) {
++            portAllocator->set_flags(portAllocator->flags()
++                | webrtc::PORTALLOCATOR_DISABLE_UDP
++                | webrtc::PORTALLOCATOR_DISABLE_TCP
++                | webrtc::PORTALLOCATOR_DISABLE_STUN
++                | webrtc::PORTALLOCATOR_DISABLE_DEFAULT_LOCAL_CANDIDATE);
++            portAllocator->SetCandidateFilter(webrtc::CF_RELAY);
++        } else if (getCustomParameterBool(_customParameters, "network_disable_stun_when_unconfigured")) {
+             bool hasStunServer = false;
+             for (const auto &server : _rtcServers) {
+                 // Unlike the mapping loop below, this does not check address.IsComplete(),
+@@ -1393,6 +1401,9 @@ public:
+     }
+ 
+     void sendIceCandidate(const webrtc::IceCandidate *iceCandidate) {
++        if (_relayOnly && !iceCandidate->candidate().is_relay()) {
++            return;
++        }
+         std::string sdp;
+         iceCandidate->ToString(&sdp);
+ 
+@@ -2398,6 +2409,7 @@ private:
+     bool _videoSendIsScreenCapture = false;
+     std::unique_ptr<Proxy> _proxy;
+     bool _enableP2P = false;
++    bool _relayOnly = false;
+     EncryptionKey _encryptionKey;
+     std::function<void(State)> _stateUpdated;
+     std::function<void(int)> _signalBarsUpdated;
+diff --git a/tgcalls/v2/NativeNetworkingImpl.cpp b/tgcalls/v2/NativeNetworkingImpl.cpp
+index c91c672f016fb3dca87c93fb62ea1cb1cd5c2acd..4603d202fb509146fda97db49c425edb11a3019f 100644
+--- a/tgcalls/v2/NativeNetworkingImpl.cpp
++++ b/tgcalls/v2/NativeNetworkingImpl.cpp
+@@ -219,6 +219,7 @@ _encryptionKey(configuration.encryptionKey),
+ _enableStunMarking(configuration.enableStunMarking),
+ _enableTCP(configuration.enableTCP),
+ _enableP2P(configuration.enableP2P),
++_relayOnly(configuration.relayOnly),
+ _rtcServers(configuration.rtcServers),
+ _proxy(configuration.proxy),
+ _customParameters(configuration.customParameters),
+@@ -321,7 +322,13 @@ void NativeNetworkingImpl::resetDtlsSrtpTransport() {
+         flags |= webrtc::PORTALLOCATOR_DISABLE_TCP;
+     }
+     
+-    if (_proxy || !_enableP2P) {
++    if (_relayOnly) {
++        flags |= webrtc::PORTALLOCATOR_DISABLE_UDP
++            | webrtc::PORTALLOCATOR_DISABLE_TCP
++            | webrtc::PORTALLOCATOR_DISABLE_STUN
++            | webrtc::PORTALLOCATOR_DISABLE_DEFAULT_LOCAL_CANDIDATE;
++        _portAllocator->SetCandidateFilter(webrtc::CF_RELAY);
++    } else if (_proxy || !_enableP2P) {
+         flags |= webrtc::PORTALLOCATOR_DISABLE_UDP;
+         flags |= webrtc::PORTALLOCATOR_DISABLE_STUN;
+         uint32_t candidateFilter = _portAllocator->candidate_filter();
+@@ -583,6 +590,9 @@ void NativeNetworkingImpl::candidateGathered(webrtc::IceTransportInternal *trans
+     assert(_threads->getNetworkThread()->IsCurrent());
+ 
+     bool standaloneReflectorMode = getCustomParameterBool(_customParameters, "network_standalone_reflectors");
++    if (_relayOnly && !candidate.is_relay()) {
++        return;
++    }
+     if (standaloneReflectorMode && absl::EndsWith(candidate.address().hostname(), ".reflector")) {
+         _pendingLocalStandaloneReflectorCandidates.push_back(candidate);
+         
+diff --git a/tgcalls/v2/NativeNetworkingImpl.h b/tgcalls/v2/NativeNetworkingImpl.h
+index b9661305fb6f8c74a7c34e6918ded4fbfc01cba0..6c34670e87c4fc383c08c73b23a3f90d0466abcf 100644
+--- a/tgcalls/v2/NativeNetworkingImpl.h
++++ b/tgcalls/v2/NativeNetworkingImpl.h
+@@ -101,6 +101,7 @@ private:
+     bool _enableStunMarking = false;
+     bool _enableTCP = false;
+     bool _enableP2P = false;
++    bool _relayOnly = false;
+     std::vector<RtcServer> _rtcServers;
+     std::optional<Proxy> _proxy;
+     std::map<std::string, json11::Json> _customParameters;

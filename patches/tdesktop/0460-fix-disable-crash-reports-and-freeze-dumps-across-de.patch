@@ -1,0 +1,376 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 15:37:02 +0100
+Subject: [PATCH] fix: disable crash reports and freeze dumps across desktop
+ builds
+
+---
+ CMakeLists.txt                                |  1 +
+ Telegram/CMakeLists.txt                       | 45 +++++++++++--------
+ Telegram/Resources/tele/translations/ru.json  |  1 +
+ Telegram/Resources/tele/translations/uk.json  |  1 +
+ Telegram/SourceFiles/core/application.cpp     |  2 +
+ Telegram/SourceFiles/core/crash_reports.cpp   |  8 +++-
+ Telegram/SourceFiles/core/launcher.cpp        | 23 +++++-----
+ Telegram/SourceFiles/core/sandbox.cpp         | 15 +++++++
+ Telegram/SourceFiles/main/main_domain.cpp     |  2 +
+ .../SourceFiles/platform/win/webauthn_win.cpp |  4 ++
+ 10 files changed, 69 insertions(+), 33 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 59477e251bbfea8d5efaf0bcda53798f92695449..24d4232351ff04feb09dd7d8bb67798d19a31b55 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -43,6 +43,7 @@ if (NOT DESKTOP_APP_USE_PACKAGED AND WIN32)
+     set(Python3_EXECUTABLE ${CMAKE_CURRENT_SOURCE_DIR}/../ThirdParty/python/Scripts/python)
+ endif()
+ 
++set(DESKTOP_APP_DISABLE_CRASH_REPORTS ON CACHE BOOL "Disable crash report generation." FORCE)
+ include(cmake/variables.cmake)
+ include(cmake/nice_target_sources.cmake)
+ include(cmake/target_compile_options_if_exists.cmake)
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index fe6b8c1ce4117c5f067f968c880548e0d54efb73..ac0feff27bb5dd9d5a8964e521854842f677868b 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -711,8 +711,6 @@ PRIVATE
+     core/core_settings.h
+     core/core_settings_proxy.cpp
+     core/core_settings_proxy.h
+-    core/crash_report_window.cpp
+-    core/crash_report_window.h
+     core/crash_reports.cpp
+     core/crash_reports.h
+     core/credits_amount.cpp
+@@ -2987,6 +2985,17 @@ if ((WIN32 OR NOT QT_RELEASE_COUNTER STREQUAL "0")
+     AND (NOT DESKTOP_APP_DISABLE_AUTOUPDATE OR NOT TELE_BUILD STREQUAL "0"))
+     message(FATAL_ERROR "QT (Quantum-Tele) requires DESKTOP_APP_DISABLE_AUTOUPDATE=ON and TELE_BUILD=0.")
+ endif()
++if (NOT DESKTOP_APP_DISABLE_CRASH_REPORTS)
++    nice_target_sources(Telegram ${src_loc}
++    PRIVATE
++        core/crash_report_window.cpp
++        core/crash_report_window.h
++        tele/tele_crash.cpp
++        tele/tele_crash.h
++        tele/tele_freeze_watchdog.cpp
++        tele/tele_freeze_watchdog.h
++    )
++endif()
+ nice_target_sources(td_iv ${src_loc}
+ PRIVATE
+     tele/tele_code_lines_info.cpp
+@@ -3192,8 +3201,6 @@ PRIVATE
+     tele/tele_corner_buttons.h
+     tele/tele_counters.cpp
+     tele/tele_counters.h
+-    tele/tele_crash.cpp
+-    tele/tele_crash.h
+     tele/tele_custom_emoji.cpp
+     tele/tele_custom_emoji.h
+     tele/tele_debug_logs.cpp
+@@ -3254,8 +3261,6 @@ PRIVATE
+     tele/tele_folders.h
+     tele/tele_forward.cpp
+     tele/tele_forward.h
+-    tele/tele_freeze_watchdog.cpp
+-    tele/tele_freeze_watchdog.h
+     tele/tele_full_preview.cpp
+     tele/tele_full_preview.h
+     tele/tele_gif_video.cpp
+@@ -3916,19 +3921,21 @@ if (build_macstore)
+     set(bundle_identifier "org.telegram.desktop")
+     set(bundle_entitlements "Telegram Lite.entitlements")
+     set(output_name "Telegram Lite")
+-    target_link_options(Telegram
+-    PRIVATE
+-        -F${libs_loc}/breakpad/src/client/mac/build/Release
+-    )
+-    target_link_frameworks(Telegram PRIVATE Breakpad)
+-    add_custom_command(TARGET Telegram
+-    PRE_LINK
+-        COMMAND rm -rf $<TARGET_FILE_DIR:Telegram>/../Frameworks
+-        COMMAND mkdir -p $<TARGET_FILE_DIR:Telegram>/../Frameworks
+-        COMMAND cp -a ${libs_loc}/breakpad/src/client/mac/build/Release/Breakpad.framework $<TARGET_FILE_DIR:Telegram>/../Frameworks/Breakpad.framework
+-        COMMAND rm -rf $<TARGET_FILE_DIR:Telegram>/../Frameworks/Breakpad.framework/Resources/crash_report_sender.app
+-        COMMAND rm -rf $<TARGET_FILE_DIR:Telegram>/../Frameworks/Breakpad.framework/Resources/Inspector
+-    )
++    if (NOT DESKTOP_APP_DISABLE_CRASH_REPORTS)
++        target_link_options(Telegram
++        PRIVATE
++            -F${libs_loc}/breakpad/src/client/mac/build/Release
++        )
++        target_link_frameworks(Telegram PRIVATE Breakpad)
++        add_custom_command(TARGET Telegram
++        PRE_LINK
++            COMMAND rm -rf $<TARGET_FILE_DIR:Telegram>/../Frameworks
++            COMMAND mkdir -p $<TARGET_FILE_DIR:Telegram>/../Frameworks
++            COMMAND cp -a ${libs_loc}/breakpad/src/client/mac/build/Release/Breakpad.framework $<TARGET_FILE_DIR:Telegram>/../Frameworks/Breakpad.framework
++            COMMAND rm -rf $<TARGET_FILE_DIR:Telegram>/../Frameworks/Breakpad.framework/Resources/crash_report_sender.app
++            COMMAND rm -rf $<TARGET_FILE_DIR:Telegram>/../Frameworks/Breakpad.framework/Resources/Inspector
++        )
++    endif()
+ elseif (UNIX)
+     set(bundle_identifier "io.github.xdxaxa369.QuantumTele")
+     if (CMAKE_GENERATOR STREQUAL Xcode)
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index 3a17f30f8e78ac1f711ff281cac4fab14910df25..34e009f71130dd33609e7207056d6ffddb959664 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -924,6 +924,7 @@
+ 		"Could not encrypt the key backup.": "Не удалось зашифровать резервную копию ключа.",
+ 		"Could not read the encrypted key backup.": "Не удалось прочитать зашифрованную резервную копию ключа.",
+ 		"Could not save the encrypted backup.": "Не удалось сохранить зашифрованную резервную копию.",
++		"Could not start QT.": "Не удалось запустить QT.",
+ 		"Could not start tele!\nYou can see complete log below:": "Не удалось запустить tele!\nПолный журнал ниже:",
+ 		"Could not start the webview.": "Не удалось запустить встроенный браузер.",
+ 		"Couldn't accept the secret chat: %1": "Не удалось принять секретный чат: %1",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index 2853cb78fb1c3d51e73434f0aa89b777bc722fe1..147622d1d0db6dfb3ca2bbc8b8ddd6b1109afb56 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -924,6 +924,7 @@
+ 		"Could not encrypt the key backup.": "Не вдалося зашифрувати резервну копію ключа.",
+ 		"Could not read the encrypted key backup.": "Не вдалося прочитати зашифровану резервну копію ключа.",
+ 		"Could not save the encrypted backup.": "Не вдалося зберегти зашифровану резервну копію.",
++		"Could not start QT.": "Не вдалося запустити QT.",
+ 		"Could not start tele!\nYou can see complete log below:": "Не вдалося запустити tele!\nПовний журнал нижче:",
+ 		"Could not start the webview.": "Не вдалося запустити webview.",
+ 		"Couldn't accept the secret chat: %1": "Не вдалося прийняти секретний чат: %1",
+diff --git a/Telegram/SourceFiles/core/application.cpp b/Telegram/SourceFiles/core/application.cpp
+index 3ef148baebc38ce414b523ae4f9e0fde294bbbb5..163b183bb9d57d20d4474712edbd6babec4a3d37 100644
+--- a/Telegram/SourceFiles/core/application.cpp
++++ b/Telegram/SourceFiles/core/application.cpp
+@@ -393,7 +393,9 @@ void Application::run() {
+ 	Tele::StartSmoothScroll();
+ 	Tele::StartListKeys();
+ 	Tele::StartMtpConsole();
++#ifndef TDESKTOP_DISABLE_CRASH_REPORTS
+ 	Tele::StartFreezeWatchdog();
++#endif
+ 	Tele::StartStartMenuShortcut();
+ 	Tele::StartSilent();
+ 	Tele::StartAppIcons(_lifetime);
+diff --git a/Telegram/SourceFiles/core/crash_reports.cpp b/Telegram/SourceFiles/core/crash_reports.cpp
+index 389ebe5d8bfa58944e886059c5d5dd6b47eed04f..b96f07f764175f9cc3536897da7a5cf297683a42 100644
+--- a/Telegram/SourceFiles/core/crash_reports.cpp
++++ b/Telegram/SourceFiles/core/crash_reports.cpp
+@@ -53,14 +53,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ namespace CrashReports {
+ namespace {
+ 
++#ifndef TDESKTOP_DISABLE_CRASH_REPORTS
++
+ using Annotations = std::map<std::string, std::string>;
+ using AnnotationRefs = std::map<std::string, const QString*>;
+ 
+ Annotations ProcessAnnotations;
+ AnnotationRefs ProcessAnnotationRefs;
+ 
+-#ifndef TDESKTOP_DISABLE_CRASH_REPORTS
+-
+ QString ReportPath;
+ auto ReportFile = (FILE*)nullptr;
+ int ReportFileNo = 0;
+@@ -522,6 +522,7 @@ void Finish() {
+ }
+ 
+ void SetAnnotation(const std::string &key, const QString &value) {
++#ifndef TDESKTOP_DISABLE_CRASH_REPORTS
+ 	static QMutex mutex;
+ 	QMutexLocker lock(&mutex);
+ 
+@@ -530,9 +531,11 @@ void SetAnnotation(const std::string &key, const QString &value) {
+ 	} else {
+ 		ProcessAnnotations.erase(key);
+ 	}
++#endif
+ }
+ 
+ void SetAnnotationRef(const std::string &key, const QString *valuePtr) {
++#ifndef TDESKTOP_DISABLE_CRASH_REPORTS
+ 	static QMutex mutex;
+ 	QMutexLocker lock(&mutex);
+ 
+@@ -541,6 +544,7 @@ void SetAnnotationRef(const std::string &key, const QString *valuePtr) {
+ 	} else {
+ 		ProcessAnnotationRefs.erase(key);
+ 	}
++#endif
+ }
+ 
+ #ifndef TDESKTOP_DISABLE_CRASH_REPORTS
+diff --git a/Telegram/SourceFiles/core/launcher.cpp b/Telegram/SourceFiles/core/launcher.cpp
+index e4dd67396e6e0334dadab3c76d43fff360556102..835d818ffc70176def3d387cc7366d4c69fa28a8 100644
+--- a/Telegram/SourceFiles/core/launcher.cpp
++++ b/Telegram/SourceFiles/core/launcher.cpp
+@@ -32,8 +32,6 @@ extern "C" {
+ namespace Core {
+ namespace {
+ 
+-uint64 InstallationTag = 0;
+-
+ base::options::toggle OptionHighDpiDownscale({
+ 	.id = kOptionHighDpiDownscale,
+ 	.name = "High DPI downscale",
+@@ -189,32 +187,33 @@ void ComputeInstallBetaVersions() {
+ 	}
+ }
+ 
+-void ComputeInstallationTag() {
+-	InstallationTag = 0;
++uint64 ComputeInstallationTag() {
++	auto tag = uint64(0);
+ 	auto file = QFile(cWorkingDir() + u"tdata/usertag"_q);
+ 	if (file.open(QIODevice::ReadOnly)) {
+ 		const auto result = file.read(
+-			reinterpret_cast<char*>(&InstallationTag),
++			reinterpret_cast<char*>(&tag),
+ 			sizeof(uint64));
+ 		if (result != sizeof(uint64)) {
+-			InstallationTag = 0;
++			tag = 0;
+ 		}
+ 		file.close();
+ 	}
+-	if (!InstallationTag) {
++	if (!tag) {
+ 		auto generator = std::mt19937(std::random_device()());
+ 		auto distribution = std::uniform_int_distribution<uint64>();
+ 		do {
+-			InstallationTag = distribution(generator);
+-		} while (!InstallationTag);
++			tag = distribution(generator);
++		} while (!tag);
+ 
+ 		if (file.open(QIODevice::WriteOnly)) {
+ 			file.write(
+-				reinterpret_cast<char*>(&InstallationTag),
++				reinterpret_cast<char*>(&tag),
+ 				sizeof(uint64));
+ 			file.close();
+ 		}
+ 	}
++	return tag;
+ }
+ 
+ bool MoveLegacyAlphaFolder(const QString &folder, const QString &file) {
+@@ -464,7 +463,6 @@ void Launcher::workingFolderReady() {
+ 	ComputeDebugMode();
+ 	ComputeExternalUpdater();
+ 	ComputeInstallBetaVersions();
+-	ComputeInstallationTag();
+ }
+ 
+ void Launcher::writeDebugModeSetting() {
+@@ -569,7 +567,8 @@ void Launcher::initFFmpegMessageLogging() {
+ }
+ 
+ uint64 Launcher::installationTag() const {
+-	return InstallationTag;
++	static const auto result = ComputeInstallationTag();
++	return result;
+ }
+ 
+ QByteArray Launcher::instanceHash() const {
+diff --git a/Telegram/SourceFiles/core/sandbox.cpp b/Telegram/SourceFiles/core/sandbox.cpp
+index 5a731ad5c9a6b3806d6028b76f2b762fa5cc3b4b..92f05e6dc70805014e7b825cdda99e6c216dd3d7 100644
+--- a/Telegram/SourceFiles/core/sandbox.cpp
++++ b/Telegram/SourceFiles/core/sandbox.cpp
+@@ -25,6 +25,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "base/options.h"
+ #include "ui/window_palette.h"
+ #include "tele/tele_freeze_watchdog.h"
++#include "tele/tele_lowercase.h"
+ #include "ui/style/style_core_palette.h"
+ 
+ #ifdef Q_OS_MACOS
+@@ -32,6 +33,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #endif // Q_OS_MACOS
+ 
+ #include <QtCore/QLockFile>
++#include <QtWidgets/QMessageBox>
+ #include <QtGui/QSessionManager>
+ #include <QtGui/QScreen>
+ 
+@@ -480,6 +482,16 @@ void Sandbox::singleInstanceChecked() {
+ 	}
+ 
+ 	refreshGlobalProxy();
++#ifdef TDESKTOP_DISABLE_CRASH_REPORTS
++	if (!Logs::started() || !Logs::instanceChecked()) {
++		QMessageBox::critical(
++			nullptr,
++			QString(),
++			Tele::Lower(u"Could not start QT."_q));
++		return Quit();
++	}
++	launchApplication();
++#else
+ 	if (!Logs::started() || !Logs::instanceChecked()) {
+ 		new NotStartedWindow();
+ 		return;
+@@ -512,6 +524,7 @@ void Sandbox::singleInstanceChecked() {
+ 			refreshGlobalProxy();
+ 		}, window->lifetime());
+ 	});
++#endif
+ }
+ 
+ void Sandbox::socketDisconnected() {
+@@ -894,9 +907,11 @@ uint64 Sandbox::execExternal(const QString &cmd) {
+ 			const auto window = Core::App().activePrimaryWindow();
+ 			window->activate();
+ 			return Platform::ActivationWindowId(window->widget());
++#ifndef TDESKTOP_DISABLE_CRASH_REPORTS
+ 		} else if (const auto window = PreLaunchWindow::instance()) {
+ 			window->activate();
+ 			return Platform::ActivationWindowId(window);
++#endif
+ 		}
+ 	} else if (cmd == "quit") {
+ 		Quit();
+diff --git a/Telegram/SourceFiles/main/main_domain.cpp b/Telegram/SourceFiles/main/main_domain.cpp
+index 2b45c8900f917897c7f70ca851b6fda1e27776d0..800e6b37da4dca7b02a144ad80c096cd4b247780 100644
+--- a/Telegram/SourceFiles/main/main_domain.cpp
++++ b/Telegram/SourceFiles/main/main_domain.cpp
+@@ -46,6 +46,7 @@ Domain::Domain(const QString &dataName)
+ 		});
+ 	}, _lifetime);
+ 
++#ifndef TDESKTOP_DISABLE_CRASH_REPORTS
+ 	_active.changes(
+ 	) | rpl::map([](Main::Account *account) {
+ 		return account ? account->sessionValue() : rpl::never<Session*>();
+@@ -60,6 +61,7 @@ Domain::Domain(const QString &dataName)
+ 	) | rpl::on_next([](const Data::PeerUpdate &update) {
+ 		CrashReports::SetAnnotation("Username", update.peer->username());
+ 	}, _lifetime);
++#endif
+ }
+ 
+ Domain::~Domain() {
+diff --git a/Telegram/SourceFiles/platform/win/webauthn_win.cpp b/Telegram/SourceFiles/platform/win/webauthn_win.cpp
+index 3a728a77e0b004ac5de1096f023750b9e9a53275..fabe1c9dfa0bd21918dd90810c5be10877d811e6 100644
+--- a/Telegram/SourceFiles/platform/win/webauthn_win.cpp
++++ b/Telegram/SourceFiles/platform/win/webauthn_win.cpp
+@@ -199,7 +199,9 @@ void RegisterViaNative(
+ 	auto attestation = (PWEBAUTHN_CREDENTIAL_ATTESTATION)(nullptr);
+ 	auto hr = HRESULT();
+ 	{
++#ifndef TDESKTOP_DISABLE_CRASH_REPORTS
+ 		const auto pause = Tele::FreezeWatchdogPause();
++#endif
+ 		hr = (WebAuthNAuthenticatorMakeCredential)(
+ 			hwnd,
+ 			&rpInfo,
+@@ -297,7 +299,9 @@ void LoginViaNative(
+ 	auto assertion = (PWEBAUTHN_ASSERTION)(nullptr);
+ 	auto hr = HRESULT();
+ 	{
++#ifndef TDESKTOP_DISABLE_CRASH_REPORTS
+ 		const auto pause = Tele::FreezeWatchdogPause();
++#endif
+ 		hr = (WebAuthNAuthenticatorGetAssertion)(
+ 			hwnd,
+ 			rpId.c_str(),

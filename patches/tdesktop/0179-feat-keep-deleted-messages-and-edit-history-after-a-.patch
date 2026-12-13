@@ -1,0 +1,2360 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Fri, 2 Oct 2026 10:37:56 +0300
+Subject: [PATCH] feat: keep deleted messages and edit history after a restart
+
+---
+ Telegram/CMakeLists.txt                       |    2 +
+ Telegram/SourceFiles/main/main_session.cpp    |    2 +
+ .../SourceFiles/settings/settings_tele.cpp    |   73 +
+ Telegram/SourceFiles/tele/tele_deleted.cpp    |   29 +-
+ .../SourceFiles/tele/tele_edit_history.cpp    |   50 +-
+ Telegram/SourceFiles/tele/tele_kept_store.cpp | 1718 +++++++++++++++++
+ Telegram/SourceFiles/tele/tele_kept_store.h   |   43 +
+ Telegram/SourceFiles/tele/tele_options.cpp    |   74 +-
+ Telegram/SourceFiles/tele/tele_options.h      |   10 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |    5 +
+ 10 files changed, 1999 insertions(+), 7 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_kept_store.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_kept_store.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index c30a8180d5ffae85fe7eb37a5d874b4e012c8dc0..a7fefa184b6bf2665120a67014e403291e0dc55a 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3084,6 +3084,8 @@ PRIVATE
+     tele/tele_inline_text.h
+     tele/tele_inline_via.cpp
+     tele/tele_inline_via.h
++    tele/tele_kept_store.cpp
++    tele/tele_kept_store.h
+     tele/tele_local_drafts.cpp
+     tele/tele_local_drafts.h
+     tele/tele_local_folders.cpp
+diff --git a/Telegram/SourceFiles/main/main_session.cpp b/Telegram/SourceFiles/main/main_session.cpp
+index d0e43f5ad4ed5b5ab5ffa16925989cb6a9b2720e..008526559c68a4912aede49f3cfab54a4934abbd 100644
+--- a/Telegram/SourceFiles/main/main_session.cpp
++++ b/Telegram/SourceFiles/main/main_session.cpp
+@@ -69,6 +69,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "window/window_session_controller.h"
+ #include "tele/tele_bookmarks.h"
+ #include "tele/tele_communities.h"
++#include "tele/tele_kept_store.h"
+ #include "tele/tele_local_pins.h"
+ #include "tele/tele_mute.h"
+ #include "tele/tele_no_ai.h"
+@@ -298,6 +299,7 @@ Session::Session(
+ 	Tele::SetupOnlineNotify(this);
+ 	Tele::SetupMute(this);
+ 	Tele::SetupMediaPastLimit(this);
++	Tele::SetupKeptStore(this);
+ }
+ 
+ void Session::appConfigRefreshed() {
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 2f81a306bcdee61f96468d116fc09b4f11673a94..061e7ee2030e97df5d7364551ef7ada6693409f4 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -32,6 +32,7 @@
+ #include "tele/tele_ghost.h"
+ #include "tele/tele_hidden_words.h"
+ #include "tele/tele_ignored.h"
++#include "tele/tele_kept_store.h"
+ #include "tele/tele_online_notify.h"
+ #include "tele/tele_link_rewrites.h"
+ #include "tele/tele_link_rewrites_box.h"
+@@ -55,6 +56,7 @@
+ #include "ui/layers/generic_box.h"
+ #include "ui/new_badges.h"
+ #include "ui/painter.h"
++#include "ui/text/format_values.h"
+ #include "ui/text/text_entity.h"
+ #include "ui/toast/toast.h"
+ #include "ui/vertical_list.h"
+@@ -2613,11 +2615,76 @@ void FillChats(SectionBuilder &builder) {
+ 	AddSkip(builder);
+ }
+ 
++[[nodiscard]] Requirement SavedHistorySwitches() {
++	return Requirement(::Tele::kOptionKeepDeletedPersist, [](
++			not_null<::Main::Session*> session) {
++		return rpl::combine(
++			::Tele::KeepDeletedPersistValue(),
++			::Tele::EditHistoryPersistValue()
++		) | rpl::map(rpl::mappers::_1 || rpl::mappers::_2);
++	});
++}
++
++void AddSavedHistory(SectionBuilder &builder) {
++	AddButtonChoice(
++		builder,
++		::Tele::kOptionSavedHistoryPeriod,
++		::Tele::SavedHistoryPeriod,
++		::Tele::SetSavedHistoryPeriod,
++		::Tele::SavedHistoryPeriodValue,
++		{
++			{ u"1"_q, u"1 day"_q },
++			{ QString(), u"7 days"_q },
++			{ u"30"_q, u"30 days"_q },
++			{ u"forever"_q, u"Forever"_q },
++		},
++		{ u"restart"_q, u"retention"_q, u"days"_q },
++		{ SavedHistorySwitches() });
++	const auto controller = builder.controller();
++	const auto session = builder.session();
++	const auto id = u"tele-clear-saved-history"_q;
++	const auto name = ::Tele::Lower(u"Clear saved history"_q);
++	WithParent(builder, id, name, { SavedHistorySwitches() }, [&] {
++		const auto button = AddButton(builder, {
++			.id = id,
++			.title = rpl::single(name),
++			.st = &st::settingsButtonNoIcon,
++			.label = ::Tele::SavedHistorySizeValue(
++				session
++			) | rpl::map([](int64 size) {
++				return size ? Ui::FormatSizeText(size) : QString();
++			}),
++			.onClick = [=] {
++				controller->show(Ui::MakeConfirmBox({
++					.text = ::Tele::Lower(u"Clear deleted messages and edit "
++						"history saved for this account? Ones already shown "
++						"stay until tele restarts."_q),
++					.confirmed = [=](Fn<void()> close) {
++						::Tele::ClearSavedHistory(session);
++						close();
++					},
++					.confirmText = ::Tele::Lower(u"Clear"_q),
++					.confirmStyle = &st::attentionBoxButton,
++				}));
++			},
++			.keywords = { u"delete"_q, u"remove"_q, u"deleted"_q },
++		});
++		if (button) {
++			SetupLink(button, id);
++		}
++	});
++}
++
+ void FillMessages(SectionBuilder &builder) {
+ 	AddSkip(builder);
+ 	AddGroupTitle(builder, u"Messages"_q);
+ 	AddOptionToggle(builder, ::Tele::kOptionMessageSeconds);
+ 	AddOptionToggle(builder, ::Tele::kOptionEditHistory);
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionEditHistoryPersist,
++		{ u"restart"_q, u"save"_q },
++		::Tele::kOptionEditHistory);
+ 	AddOptionToggle(
+ 		builder,
+ 		::Tele::kOptionReadLog,
+@@ -2643,6 +2710,11 @@ void FillMessages(SectionBuilder &builder) {
+ 				::Tele::kOptionKeepDeletedOwn,
+ 				{ u"own"_q, u"yourself"_q },
+ 				::Tele::kOptionKeepDeleted);
++			AddOptionToggle(
++				builder,
++				::Tele::kOptionKeepDeletedPersist,
++				{ u"restart"_q, u"save"_q },
++				::Tele::kOptionKeepDeleted);
+ 			AddOptionToggle(
+ 				builder,
+ 				::Tele::kOptionDeletedIcon,
+@@ -2674,6 +2746,7 @@ void FillMessages(SectionBuilder &builder) {
+ 				{ u"username"_q, u"author"_q, u"deleted"_q },
+ 				{ ::Tele::kOptionKeepDeleted, ::Tele::kOptionDeletedReply });
+ 		});
++	AddSavedHistory(builder);
+ 	AddOptionToggle(builder, ::Tele::kOptionCopyProtected);
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Bookmarks"_q);
+diff --git a/Telegram/SourceFiles/tele/tele_deleted.cpp b/Telegram/SourceFiles/tele/tele_deleted.cpp
+index de22ce266e5c27a9ef699ca6b6e32c7519d9c0e3..1fec3ee9e842efa38a49bb9d91e71797b69505cf 100644
+--- a/Telegram/SourceFiles/tele/tele_deleted.cpp
++++ b/Telegram/SourceFiles/tele/tele_deleted.cpp
+@@ -11,6 +11,7 @@
+ #include "ui/painter.h"
+ #include "main/main_session.h"
+ #include "tele/tele_drafts_section.h"
++#include "tele/tele_kept_store.h"
+ #include "tele/tele_options.h"
+ #include "tele/tele_shot_sharp.h"
+ #include "styles/style_chat.h"
+@@ -83,6 +84,7 @@ void Forget(
+ 	if (j->second.empty()) {
+ 		i->second.erase(j);
+ 	}
++	ForgetKeptDeleted(item);
+ 	Get().changes.fire_copy(history);
+ }
+ 
+@@ -127,8 +129,8 @@ void Forget(
+ 		&& !(media && media->ttlSeconds());
+ }
+ 
+-[[nodiscard]] bool Wanted(not_null<HistoryItem*> item) {
+-	const auto peer = item->history()->peer;
++[[nodiscard]] bool WantedIn(not_null<History*> history) {
++	const auto peer = history->peer;
+ 	if (peer->isSelf()) {
+ 		return KeepDeletedSaved();
+ 	}
+@@ -136,6 +138,10 @@ void Forget(
+ 	return !user || !user->isBot() || KeepDeletedBots();
+ }
+ 
++[[nodiscard]] bool Wanted(not_null<HistoryItem*> item) {
++	return WantedIn(item->history());
++}
++
+ [[nodiscard]] HistoryItem *FirstLoaded(not_null<History*> history) {
+ 	for (const auto &block : history->blocks) {
+ 		for (const auto &view : block->messages) {
+@@ -175,6 +181,7 @@ void Keep(std::vector<not_null<HistoryItem*>> &items, bool own) {
+ 		}
+ 		const auto history = item->history();
+ 		SessionItems(&history->session())[history].emplace(item->id, item);
++		StoreKeptDeleted(item, own);
+ 		kept.push_back(item);
+ 		return true;
+ 	}), end(items));
+@@ -191,6 +198,21 @@ void Keep(std::vector<not_null<HistoryItem*>> &items, bool own) {
+ 	}
+ }
+ 
++void Restore(not_null<History*> history) {
++	if (!KeepDeletedMessages() || !WantedIn(history)) {
++		return;
++	}
++	const auto restored = RestoreKeptDeleted(history, KeepDeletedOwn());
++	if (restored.empty()) {
++		return;
++	}
++	auto &items = SessionItems(&history->session())[history];
++	for (const auto &item : restored) {
++		items.emplace(item->id, item);
++	}
++	Get().changes.fire_copy(history);
++}
++
+ } // namespace
+ 
+ void KeepDeleted(std::vector<not_null<HistoryItem*>> &items) {
+@@ -288,6 +310,7 @@ std::vector<not_null<HistoryItem*>> WithKeptDeleted(
+ 		not_null<History*> history,
+ 		std::vector<not_null<HistoryItem*>> items,
+ 		bool older) {
++	Restore(history);
+ 	const auto kept = Find(history);
+ 	if (!kept) {
+ 		return items;
+@@ -346,6 +369,7 @@ std::vector<not_null<HistoryItem*>> WithKeptDeleted(
+ 
+ std::vector<not_null<HistoryItem*>> KeptDeletedItems(
+ 		not_null<History*> history) {
++	Restore(history);
+ 	auto result = std::vector<not_null<HistoryItem*>>();
+ 	if (const auto kept = Find(history)) {
+ 		result.reserve(kept->size());
+@@ -357,6 +381,7 @@ std::vector<not_null<HistoryItem*>> KeptDeletedItems(
+ }
+ 
+ int KeptDeletedCount(not_null<History*> history) {
++	Restore(history);
+ 	const auto kept = Find(history);
+ 	return kept ? int(kept->size()) : 0;
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_edit_history.cpp b/Telegram/SourceFiles/tele/tele_edit_history.cpp
+index 9fdce6d62d80698bcf59e3f603e461ba3056fe79..aacd6886de4979023081851347d41ad1849a24fb 100644
+--- a/Telegram/SourceFiles/tele/tele_edit_history.cpp
++++ b/Telegram/SourceFiles/tele/tele_edit_history.cpp
+@@ -12,6 +12,7 @@
+ #include "history/history_item_components.h"
+ #include "main/main_session.h"
+ #include "tele/tele_edit_history_section.h"
++#include "tele/tele_kept_store.h"
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_options.h"
+ #include "ui/widgets/popup_menu.h"
+@@ -119,6 +120,7 @@ State::State() {
+ 		}
+ 		auto ids = SnapshotIds(i->second);
+ 		state->records.erase(i);
++		ForgetEditVersions(item);
+ 		DestroySnapshotsLater(session, std::move(ids));
+ 	}, state->lifetime);
+ 	session->lifetime().add([=] {
+@@ -186,6 +188,48 @@ State::State() {
+ 	return result;
+ }
+ 
++void Persist(not_null<const HistoryItem*> item, const Record &record) {
++	auto &owner = item->history()->owner();
++	auto result = KeptEditRecord{
++		.since = record.since,
++		.original = record.original,
++	};
++	for (const auto &version : record.versions) {
++		if (const auto snapshot = owner.message(version.snapshot)) {
++			result.versions.push_back({
++				.item = snapshot,
++				.date = version.date,
++				.original = version.original,
++			});
++		}
++	}
++	StoreEditVersions(item, result);
++}
++
++[[nodiscard]] Record *FindOrRestore(not_null<const HistoryItem*> item) {
++	if (const auto record = FindRecord(item)) {
++		return record;
++	}
++	const auto restored = RestoreEditVersions(item);
++	if (!restored) {
++		return nullptr;
++	}
++	auto record = Record{
++		.since = restored->since,
++		.original = restored->original,
++	};
++	for (const auto &version : restored->versions) {
++		record.versions.push_back({
++			.content = Read(version.item),
++			.snapshot = version.item->fullId(),
++			.date = version.date,
++			.original = version.original,
++		});
++	}
++	auto &records = Sessions(&item->history()->session()).records;
++	return &records.emplace(item, std::move(record)).first->second;
++}
++
+ [[nodiscard]] bool Same(const EditContent &a, const EditContent &b) {
+ 	return (a.media == b.media)
+ 		&& (a.mediaId == b.mediaId)
+@@ -206,7 +250,7 @@ State::State() {
+ 	if (!EditHistory()) {
+ 		return nullptr;
+ 	}
+-	const auto record = FindRecord(item);
++	const auto record = FindOrRestore(item);
+ 	if (!record) {
+ 		return nullptr;
+ 	}
+@@ -222,6 +266,7 @@ State::State() {
+ 	if (!dropped.empty()) {
+ 		const auto session = &item->history()->session();
+ 		DestroySnapshotsLater(session, std::move(dropped));
++		Persist(item, *record);
+ 		Sessions(session).changes.fire_copy(item);
+ 	}
+ 	return versions.empty() ? nullptr : record;
+@@ -251,7 +296,7 @@ EditCapture::EditCapture(not_null<HistoryItem*> item) {
+ 	_item = item;
+ 	_before = Read(item);
+ 	_editDate = EditDate(item);
+-	const auto record = FindRecord(item);
++	const auto record = FindOrRestore(item);
+ 	const auto date = record
+ 		? record->since
+ 		: _editDate
+@@ -291,6 +336,7 @@ EditCapture::~EditCapture() {
+ 		? editDate
+ 		: base::unixtime::now();
+ 	record.original = false;
++	Persist(item, record);
+ 	state.changes.fire_copy(item);
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_kept_store.cpp b/Telegram/SourceFiles/tele/tele_kept_store.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..c7a08bb8bcfbd9d3e0c79e536b90d0b16de93e72
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_kept_store.cpp
+@@ -0,0 +1,1718 @@
++#include "tele/tele_kept_store.h"
++
++#include "base/random.h"
++#include "base/timer.h"
++#include "base/unixtime.h"
++#include "core/file_location.h"
++#include "core/version.h"
++#include "data/data_document.h"
++#include "data/data_forum_topic.h"
++#include "data/data_media_types.h"
++#include "data/data_peer.h"
++#include "data/data_photo.h"
++#include "data/data_session.h"
++#include "data/stickers/data_stickers.h"
++#include "data/data_user.h"
++#include "history/history.h"
++#include "history/history_item.h"
++#include "history/history_item_components.h"
++#include "history/view/history_view_item_preview.h"
++#include "main/main_session.h"
++#include "storage/cache/storage_cache_database.h"
++#include "storage/details/storage_file_utilities.h"
++#include "storage/file_download.h"
++#include "storage/serialize_document.h"
++#include "storage/serialize_peer.h"
++#include "storage/storage_account.h"
++#include "tele/tele_options.h"
++
++#include <crl/crl_object_on_queue.h>
++
++#include <QtCore/QBuffer>
++#include <QtCore/QDir>
++#include <QtCore/QFile>
++#include <QtCore/QFileInfo>
++#include <QtCore/QSaveFile>
++
++namespace Tele {
++namespace {
++
++using namespace Storage::details;
++
++constexpr auto kMagic = quint32(0x7E1E4B50);
++constexpr auto kLegacyVersion = qint32(1);
++constexpr auto kVersion = qint32(2);
++constexpr auto kFileMagic = quint32(0x7E1E4B46);
++constexpr auto kFileVersion = qint32(1);
++constexpr auto kChunkSize = 1024 * 1024;
++constexpr auto kSizeLimit = int64(200) * 1024 * 1024;
++constexpr auto kPruneTarget = kSizeLimit - kSizeLimit / 10;
++constexpr auto kCompactSlack = int64(4) * 1024 * 1024;
++constexpr auto kOverhead = int64(48);
++constexpr auto kWriteDelay = crl::time(5000);
++constexpr auto kPruneDelay = crl::time(3600) * 1000;
++constexpr auto kMaxEntries = quint32(1000000);
++constexpr auto kMaxEntities = quint32(100000);
++constexpr auto kMaxVersions = quint32(10000);
++constexpr auto kDay = TimeId(86400);
++
++enum class EntryKind : quint8 {
++	Deleted = 1,
++	Edits = 2,
++};
++
++enum class Op : quint8 {
++	Put = 1,
++	Remove = 2,
++	Media = 3,
++};
++
++enum class ContentKind : quint8 {
++	Text = 0,
++	Photo = 1,
++	Document = 2,
++};
++
++enum class ExtraKind : quint8 {
++	None = 0,
++	Sticker = 1,
++	Audio = 2,
++};
++
++constexpr auto kOutgoing = quint32(1);
++constexpr auto kPost = quint32(2);
++constexpr auto kHasFrom = quint32(4);
++
++struct Entry {
++	TimeId stamp = 0;
++	QByteArray blob;
++	QString media;
++	int64 mediaSize = 0;
++	bool own = false;
++	qint32 appVersion = AppVersion;
++};
++
++struct Content {
++	TextWithEntities text;
++	PhotoData *photo = nullptr;
++	DocumentData *document = nullptr;
++	bool spoiler = false;
++};
++
++using Entries = std::map<FullMsgId, Entry>;
++
++struct Stored {
++	EntryKind kind = EntryKind::Deleted;
++	FullMsgId id;
++	Entry entry;
++};
++
++[[nodiscard]] QString RandomHex() {
++	return u"%1"_q.arg(base::RandomValue<uint64>(), 16, 16, QChar('0'));
++}
++
++[[nodiscard]] TimeId Retention() {
++	const auto value = SavedHistoryPeriod();
++	return (value == u"forever"_q)
++		? TimeId(0)
++		: (value == u"1"_q)
++		? kDay
++		: (value == u"30"_q)
++		? (30 * kDay)
++		: (7 * kDay);
++}
++
++[[nodiscard]] QDataStream &Prepared(QDataStream &stream) {
++	stream.setVersion(QDataStream::Qt_5_1);
++	return stream;
++}
++
++void WriteText(QDataStream &stream, const TextWithEntities &text) {
++	stream << text.text << quint32(text.entities.size());
++	for (const auto &entity : text.entities) {
++		stream
++			<< qint32(entity.type())
++			<< qint32(entity.offset())
++			<< qint32(entity.length())
++			<< entity.data();
++	}
++}
++
++[[nodiscard]] bool ReadText(QDataStream &stream, TextWithEntities &text) {
++	auto count = quint32();
++	stream >> text.text >> count;
++	if (stream.status() != QDataStream::Ok || count > kMaxEntities) {
++		return false;
++	}
++	text.entities.reserve(count);
++	for (auto i = quint32(); i != count; ++i) {
++		auto type = qint32();
++		auto offset = qint32();
++		auto length = qint32();
++		auto data = QString();
++		stream >> type >> offset >> length >> data;
++		if (stream.status() != QDataStream::Ok) {
++			return false;
++		}
++		const auto entity = EntityInText(
++			EntityType(type),
++			offset,
++			length,
++			data);
++		if (type >= 0 && entity.validForText(text.text.size())) {
++			text.entities.push_back(entity);
++		}
++	}
++	return true;
++}
++
++[[nodiscard]] QByteArray SerializePhoto(not_null<PhotoData*> photo) {
++	auto access = uint64();
++	photo->mtpInput().match([&](const MTPDinputPhoto &data) {
++		access = data.vaccess_hash().v;
++	}, [](const auto &) {});
++	auto dc = 0;
++	const auto &large = photo->location(Data::PhotoSize::Large);
++	if (const auto storage = std::get_if<StorageFileLocation>(
++			&large.file().data)) {
++		dc = storage->dcId();
++	}
++	auto result = QByteArray();
++	auto stream = QDataStream(&result, QIODevice::WriteOnly);
++	Prepared(stream)
++		<< quint64(photo->id)
++		<< quint64(access)
++		<< photo->fileReference()
++		<< qint32(photo->date())
++		<< qint32(dc)
++		<< quint8(photo->hasAttachedStickers() ? 1 : 0)
++		<< photo->inlineThumbnailBytes();
++	for (const auto size : {
++			Data::PhotoSize::Small,
++			Data::PhotoSize::Thumbnail,
++			Data::PhotoSize::Large }) {
++		const auto &location = photo->location(size);
++		stream
++			<< (location.valid() ? location.serialize() : QByteArray())
++			<< qint32(photo->imageByteSize(size));
++	}
++	return result;
++}
++
++[[nodiscard]] PhotoData *DeserializePhoto(
++		not_null<Main::Session*> session,
++		const QByteArray &serialized) {
++	auto stream = QDataStream(serialized);
++	Prepared(stream);
++	auto id = quint64();
++	auto access = quint64();
++	auto reference = QByteArray();
++	auto date = qint32();
++	auto dc = qint32();
++	auto stickers = quint8();
++	auto inlineThumbnail = QByteArray();
++	stream >> id >> access >> reference >> date >> dc >> stickers;
++	stream >> inlineThumbnail;
++	auto images = std::array<ImageWithLocation, 3>();
++	for (auto &image : images) {
++		auto location = QByteArray();
++		auto bytes = qint32();
++		stream >> location >> bytes;
++		if (!location.isEmpty()) {
++			if (const auto parsed = ImageLocation::FromSerialized(location)) {
++				image.location = *parsed;
++			}
++		}
++		image.bytesCount = bytes;
++	}
++	if (stream.status() != QDataStream::Ok || !id) {
++		return nullptr;
++	}
++	return session->data().photo(
++		PhotoId(id),
++		access,
++		reference,
++		date,
++		dc,
++		(stickers != 0),
++		inlineThumbnail,
++		images[0],
++		images[1],
++		images[2],
++		ImageWithLocation(),
++		ImageWithLocation(),
++		crl::time(0)).get();
++}
++
++[[nodiscard]] QByteArray SerializeDocument(not_null<DocumentData*> document) {
++	auto result = QByteArray();
++	auto stream = QDataStream(&result, QIODevice::WriteOnly);
++	Prepared(stream);
++	Serialize::Document::writeToStream(stream, document);
++	const auto seconds = document->hasDuration()
++		? qint32(document->duration() / 1000)
++		: qint32(0);
++	if (const auto sticker = document->sticker()) {
++		stream
++			<< quint8(ExtraKind::Sticker)
++			<< sticker->alt
++			<< quint64(sticker->set.id)
++			<< quint64(sticker->set.accessHash)
++			<< quint8((sticker->setType == Data::StickersType::Masks)
++				? 1
++				: 0);
++	} else if (const auto voice = document->voice()) {
++		stream
++			<< quint8(ExtraKind::Audio)
++			<< quint8(1)
++			<< seconds
++			<< QString()
++			<< QString()
++			<< documentWaveformEncode5bit(voice->waveform);
++	} else if (const auto song = document->song()) {
++		stream
++			<< quint8(ExtraKind::Audio)
++			<< quint8(0)
++			<< seconds
++			<< song->title
++			<< song->performer
++			<< QByteArray();
++	} else {
++		stream << quint8(ExtraKind::None);
++	}
++	return result;
++}
++
++[[nodiscard]] DocumentData *DeserializeDocument(
++		not_null<Main::Session*> session,
++		const QByteArray &serialized,
++		qint32 appVersion) {
++	auto stream = QDataStream(serialized);
++	Prepared(stream);
++	const auto document = Serialize::Document::readFromStream(
++		session,
++		appVersion,
++		stream);
++	auto kind = quint8();
++	stream >> kind;
++	auto attributes = QVector<MTPDocumentAttribute>();
++	if (kind == quint8(ExtraKind::Sticker)) {
++		auto alt = QString();
++		auto setId = quint64();
++		auto setAccess = quint64();
++		auto mask = quint8();
++		stream >> alt >> setId >> setAccess >> mask;
++		using Flag = MTPDdocumentAttributeSticker::Flag;
++		attributes.push_back(MTP_documentAttributeSticker(
++			MTP_flags(mask ? Flag::f_mask : Flag()),
++			MTP_string(alt),
++			(setId
++				? MTP_inputStickerSetID(MTP_long(setId), MTP_long(setAccess))
++				: MTP_inputStickerSetEmpty()),
++			MTPMaskCoords()));
++	} else if (kind == quint8(ExtraKind::Audio)) {
++		auto voice = quint8();
++		auto seconds = qint32();
++		auto title = QString();
++		auto performer = QString();
++		auto waveform = QByteArray();
++		stream >> voice >> seconds >> title >> performer >> waveform;
++		using Flag = MTPDdocumentAttributeAudio::Flag;
++		attributes.push_back(MTP_documentAttributeAudio(
++			MTP_flags((voice ? Flag::f_voice : Flag())
++				| (title.isEmpty() ? Flag() : Flag::f_title)
++				| (performer.isEmpty() ? Flag() : Flag::f_performer)
++				| (waveform.isEmpty() ? Flag() : Flag::f_waveform)),
++			MTP_int(seconds),
++			MTP_string(title),
++			MTP_string(performer),
++			MTP_bytes(waveform)));
++	} else if (kind != quint8(ExtraKind::None)) {
++		return nullptr;
++	}
++	if (!document || stream.status() != QDataStream::Ok) {
++		return nullptr;
++	}
++	if (!attributes.isEmpty()) {
++		document->setattributes(attributes);
++	}
++	return document;
++}
++
++void WriteContent(QDataStream &stream, not_null<const HistoryItem*> item) {
++	const auto media = item->media();
++	const auto photo = media ? media->photo() : nullptr;
++	const auto document = media ? media->document() : nullptr;
++	if (photo) {
++		WriteText(stream, item->originalText());
++		stream
++			<< quint8(ContentKind::Photo)
++			<< SerializePhoto(photo)
++			<< quint8(media->hasSpoiler() ? 1 : 0);
++	} else if (document) {
++		WriteText(stream, item->originalText());
++		stream
++			<< quint8(ContentKind::Document)
++			<< SerializeDocument(document)
++			<< quint8(media->hasSpoiler() ? 1 : 0);
++	} else if (!media || media->webpage()) {
++		WriteText(stream, item->originalText());
++		stream << quint8(ContentKind::Text);
++	} else {
++		auto options = HistoryView::ToPreviewOptions();
++		options.hideSender = true;
++		options.generateImages = false;
++		options.ignoreGroup = true;
++		WriteText(stream, item->toPreview(options).text);
++		stream << quint8(ContentKind::Text);
++	}
++}
++
++[[nodiscard]] std::optional<Content> ReadContent(
++		QDataStream &stream,
++		not_null<Main::Session*> session,
++		qint32 appVersion) {
++	auto result = Content();
++	if (!ReadText(stream, result.text)) {
++		return std::nullopt;
++	}
++	auto kind = quint8();
++	stream >> kind;
++	if (kind == quint8(ContentKind::Photo)
++		|| kind == quint8(ContentKind::Document)) {
++		auto serialized = QByteArray();
++		auto spoiler = quint8();
++		stream >> serialized >> spoiler;
++		if (stream.status() != QDataStream::Ok) {
++			return std::nullopt;
++		}
++		result.spoiler = (spoiler != 0);
++		if (kind == quint8(ContentKind::Photo)) {
++			result.photo = DeserializePhoto(session, serialized);
++		} else {
++			result.document = DeserializeDocument(
++				session,
++				serialized,
++				appVersion);
++		}
++	} else if (kind != quint8(ContentKind::Text)) {
++		return std::nullopt;
++	}
++	if (stream.status() != QDataStream::Ok) {
++		return std::nullopt;
++	}
++	return result;
++}
++
++[[nodiscard]] not_null<HistoryItem*> MakeItem(
++		not_null<History*> history,
++		HistoryItemCommonFields &&fields,
++		const Content &content) {
++	fields.mediaSpoiler = content.spoiler;
++	if (const auto photo = content.photo) {
++		return history->makeMessage(
++			std::move(fields),
++			not_null<PhotoData*>(photo),
++			content.text);
++	} else if (const auto document = content.document) {
++		return history->makeMessage(
++			std::move(fields),
++			not_null<DocumentData*>(document),
++			content.text);
++	}
++	return history->makeMessage(
++		std::move(fields),
++		content.text,
++		MTP_messageMediaEmpty());
++}
++
++[[nodiscard]] MessageFlags SnapshotFlags(not_null<const HistoryItem*> item) {
++	auto result = MessageFlags(MessageFlag::FakeHistoryItem);
++	if (item->out()) {
++		result |= MessageFlag::Outgoing;
++	}
++	if (item->isPost()) {
++		result |= MessageFlag::Post;
++	}
++	if (item->from() != item->history()->peer) {
++		result |= MessageFlag::HasFromId;
++	}
++	return result;
++}
++
++[[nodiscard]] QByteArray SerializeDeleted(not_null<const HistoryItem*> item) {
++	const auto history = item->history();
++	const auto from = item->from();
++	const auto reply = item->replyTo();
++	const auto author = item->Get<HistoryMessageSigned>();
++	const auto via = item->viaBot();
++	auto flags = quint32();
++	if (item->out()) {
++		flags |= kOutgoing;
++	}
++	if (item->isPost()) {
++		flags |= kPost;
++	}
++	if (from != history->peer) {
++		flags |= kHasFrom;
++	}
++	auto peer = QByteArray();
++	if (from != history->peer && !from->isSelf()) {
++		auto buffer = QDataStream(&peer, QIODevice::WriteOnly);
++		Serialize::writePeer(Prepared(buffer), from);
++	}
++	auto result = QByteArray();
++	auto stream = QDataStream(&result, QIODevice::WriteOnly);
++	Prepared(stream)
++		<< quint32(flags)
++		<< SerializePeerId(from->id)
++		<< qint32(item->date())
++		<< SerializePeerId(reply.messageId.peer)
++		<< qint64(reply.messageId.msg.bare)
++		<< qint64(reply.topicRootId.bare)
++		<< SerializePeerId(reply.monoforumPeerId)
++		<< qint32(reply.quoteOffset);
++	WriteText(stream, reply.quote);
++	stream
++		<< (author ? author->author : QString())
++		<< quint64(item->groupId().raw())
++		<< quint64(via ? peerToUser(via->id).bare : 0)
++		<< peer;
++	WriteContent(stream, item);
++	return result;
++}
++
++[[nodiscard]] HistoryItem *DeserializeDeleted(
++		not_null<History*> history,
++		MsgId id,
++		const QByteArray &blob,
++		qint32 appVersion) {
++	const auto session = &history->session();
++	auto stream = QDataStream(blob);
++	Prepared(stream);
++	auto flags = quint32();
++	auto from = quint64();
++	auto date = qint32();
++	auto replyPeer = quint64();
++	auto replyId = qint64();
++	auto topicRootId = qint64();
++	auto monoforumPeer = quint64();
++	auto quoteOffset = qint32();
++	auto quote = TextWithEntities();
++	stream
++		>> flags
++		>> from
++		>> date
++		>> replyPeer
++		>> replyId
++		>> topicRootId
++		>> monoforumPeer
++		>> quoteOffset;
++	if (!ReadText(stream, quote)) {
++		return nullptr;
++	}
++	auto author = QString();
++	auto grouped = quint64();
++	auto via = quint64();
++	auto peer = QByteArray();
++	stream >> author >> grouped >> via >> peer;
++	if (stream.status() != QDataStream::Ok) {
++		return nullptr;
++	}
++	const auto fromId = DeserializePeerId(from);
++	if (!peer.isEmpty() && fromId && !session->data().peerLoaded(fromId)) {
++		auto buffer = QDataStream(peer);
++		Serialize::readPeer(session, appVersion, Prepared(buffer));
++	}
++	const auto content = ReadContent(stream, session, appVersion);
++	if (!content) {
++		return nullptr;
++	}
++	auto replyTo = FullReplyTo{
++		.messageId = FullMsgId(DeserializePeerId(replyPeer), MsgId(replyId)),
++		.quote = std::move(quote),
++		.topicRootId = MsgId(topicRootId),
++		.monoforumPeerId = DeserializePeerId(monoforumPeer),
++		.quoteOffset = quoteOffset,
++	};
++	if (replyTo.topicRootId == Data::ForumTopic::kGeneralId
++		&& !replyTo.messageId) {
++		replyTo.topicRootId = 0;
++	}
++	auto messageFlags = MessageFlags();
++	if (flags & kOutgoing) {
++		messageFlags |= MessageFlag::Outgoing;
++	}
++	if (flags & kPost) {
++		messageFlags |= MessageFlag::Post;
++	}
++	if ((flags & kHasFrom) && fromId) {
++		messageFlags |= MessageFlag::HasFromId;
++	}
++	if (replyTo.messageId || replyTo.topicRootId) {
++		messageFlags |= MessageFlag::HasReplyInfo;
++	}
++	if (!author.isEmpty()) {
++		messageFlags |= MessageFlag::HasPostAuthor;
++	}
++	return MakeItem(history, {
++		.id = id,
++		.flags = messageFlags,
++		.from = fromId,
++		.replyTo = std::move(replyTo),
++		.date = date,
++		.viaBotId = UserId(via),
++		.postAuthor = author,
++		.groupedId = grouped,
++	}, *content);
++}
++
++[[nodiscard]] QByteArray SerializeEdits(const KeptEditRecord &record) {
++	auto result = QByteArray();
++	auto stream = QDataStream(&result, QIODevice::WriteOnly);
++	Prepared(stream)
++		<< qint32(record.since)
++		<< quint8(record.original ? 1 : 0)
++		<< quint32(record.versions.size());
++	for (const auto &version : record.versions) {
++		stream
++			<< qint32(version.date)
++			<< quint8(version.original ? 1 : 0);
++		WriteContent(stream, version.item);
++	}
++	return result;
++}
++
++[[nodiscard]] std::optional<KeptEditRecord> DeserializeEdits(
++		not_null<const HistoryItem*> item,
++		const QByteArray &blob,
++		qint32 appVersion) {
++	const auto history = item->history();
++	const auto session = &history->session();
++	auto stream = QDataStream(blob);
++	Prepared(stream);
++	auto since = qint32();
++	auto original = quint8();
++	auto count = quint32();
++	stream >> since >> original >> count;
++	if (stream.status() != QDataStream::Ok || count > kMaxVersions) {
++		return std::nullopt;
++	}
++	auto result = KeptEditRecord{
++		.since = since,
++		.original = (original != 0),
++	};
++	auto parsed = std::vector<std::tuple<TimeId, bool, Content>>();
++	parsed.reserve(count);
++	for (auto i = quint32(); i != count; ++i) {
++		auto date = qint32();
++		auto first = quint8();
++		stream >> date >> first;
++		auto content = ReadContent(stream, session, appVersion);
++		if (!content) {
++			return std::nullopt;
++		}
++		parsed.emplace_back(date, (first != 0), std::move(*content));
++	}
++	if (parsed.empty()) {
++		return std::nullopt;
++	}
++	const auto from = item->from()->id;
++	result.versions.reserve(parsed.size());
++	for (const auto &[date, first, content] : parsed) {
++		const auto snapshot = MakeItem(history, {
++			.id = history->nextNonHistoryEntryId(),
++			.flags = SnapshotFlags(item),
++			.from = from,
++			.date = date,
++		}, content);
++		result.versions.push_back({
++			.item = snapshot,
++			.date = date,
++			.original = first,
++		});
++	}
++	return result;
++}
++
++[[nodiscard]] bool WriteEncryptedFile(
++		const QString &source,
++		QByteArray bytes,
++		const QString &path,
++		const MTP::AuthKeyPtr &key) {
++	auto input = std::unique_ptr<QIODevice>();
++	if (!source.isEmpty()) {
++		input = std::make_unique<QFile>(source);
++	} else {
++		input = std::make_unique<QBuffer>(&bytes);
++	}
++	if (!input->open(QIODevice::ReadOnly)) {
++		return false;
++	}
++	QDir().mkpath(QFileInfo(path).absolutePath());
++	auto output = QFile(path);
++	if (!output.open(QIODevice::WriteOnly)) {
++		return false;
++	}
++	auto stream = QDataStream(&output);
++	Prepared(stream) << kFileMagic << kFileVersion;
++	while (stream.status() == QDataStream::Ok) {
++		const auto chunk = input->read(kChunkSize);
++		if (chunk.isEmpty()) {
++			break;
++		}
++		auto data = EncryptedDescriptor(chunk.size());
++		data.stream.writeRawData(chunk.constData(), chunk.size());
++		stream << PrepareEncrypted(data, key);
++	}
++	const auto ok = (stream.status() == QDataStream::Ok)
++		&& input->atEnd()
++		&& output.flush();
++	output.close();
++	if (!ok) {
++		QFile::remove(path);
++	}
++	return ok;
++}
++
++[[nodiscard]] bool DecryptFile(
++		const QString &from,
++		QIODevice &output,
++		const MTP::AuthKeyPtr &key) {
++	auto input = QFile(from);
++	if (!input.open(QIODevice::ReadOnly)) {
++		return false;
++	}
++	auto stream = QDataStream(&input);
++	Prepared(stream);
++	auto magic = quint32();
++	auto version = qint32();
++	stream >> magic >> version;
++	if (stream.status() != QDataStream::Ok
++		|| magic != kFileMagic
++		|| version != kFileVersion) {
++		return false;
++	}
++	const auto skip = int(sizeof(uint32));
++	while (!stream.atEnd()) {
++		auto encrypted = QByteArray();
++		stream >> encrypted;
++		auto data = EncryptedDescriptor();
++		if (stream.status() != QDataStream::Ok
++			|| !DecryptLocal(data, encrypted, key)
++			|| data.data.size() < skip) {
++			return false;
++		}
++		const auto size = data.data.size() - skip;
++		if (output.write(data.data.constData() + skip, size) != size) {
++			return false;
++		}
++	}
++	return true;
++}
++
++[[nodiscard]] QByteArray DecryptBytes(
++		const QString &from,
++		const MTP::AuthKeyPtr &key) {
++	auto result = QByteArray();
++	auto buffer = QBuffer(&result);
++	buffer.open(QIODevice::WriteOnly);
++	return DecryptFile(from, buffer, key) ? result : QByteArray();
++}
++
++[[nodiscard]] bool DecryptToFile(
++		const QString &from,
++		const QString &to,
++		const MTP::AuthKeyPtr &key) {
++	QDir().mkpath(QFileInfo(to).absolutePath());
++	auto output = QFile(to);
++	if (!output.open(QIODevice::WriteOnly)) {
++		return false;
++	}
++	const auto ok = DecryptFile(from, output, key) && output.flush();
++	output.close();
++	if (!ok) {
++		QFile::remove(to);
++	}
++	return ok;
++}
++
++[[nodiscard]] QString JournalPath(const QString &folder) {
++	return folder + u"journal"_q;
++}
++
++[[nodiscard]] int64 Weight(const Entry &entry) {
++	return entry.blob.size() + entry.mediaSize;
++}
++
++[[nodiscard]] int64 Footprint(const Entry &entry) {
++	return kOverhead
++		+ entry.blob.size()
++		+ entry.media.size() * int64(sizeof(QChar));
++}
++
++void WriteKey(QDataStream &stream, Op op, EntryKind kind, FullMsgId id) {
++	stream
++		<< quint8(op)
++		<< quint8(kind)
++		<< SerializePeerId(id.peer)
++		<< qint64(id.msg.bare);
++}
++
++void WritePut(
++		QDataStream &stream,
++		EntryKind kind,
++		FullMsgId id,
++		const Entry &entry) {
++	WriteKey(stream, Op::Put, kind, id);
++	stream
++		<< qint32(entry.stamp)
++		<< quint8(entry.own ? 1 : 0)
++		<< qint32(entry.appVersion)
++		<< entry.blob
++		<< entry.media
++		<< qint64(entry.mediaSize);
++}
++
++class Store;
++
++class Writer final {
++public:
++	Writer(base::weak_ptr<Store> store, QString folder, uint64 owner);
++
++	void append(
++		QByteArray ops,
++		std::vector<QString> drop,
++		const MTP::AuthKeyPtr &key);
++	void compact(
++		std::vector<Stored> entries,
++		std::vector<QString> drop,
++		const MTP::AuthKeyPtr &key);
++	void clear();
++
++private:
++	void fail();
++
++	const base::weak_ptr<Store> _store;
++	const QString _folder;
++	const uint64 _owner = 0;
++	bool _broken = false;
++
++};
++
++class Store final : public base::has_weak_ptr {
++public:
++	explicit Store(not_null<Main::Session*> session);
++	~Store();
++
++	[[nodiscard]] static Store *Find(not_null<Main::Session*> session);
++
++	void storeDeleted(not_null<HistoryItem*> item, bool own);
++	void forgetDeleted(FullMsgId id);
++	[[nodiscard]] std::vector<not_null<HistoryItem*>> restoreDeleted(
++		not_null<History*> history,
++		bool own);
++
++	void storeEdits(
++		not_null<const HistoryItem*> item,
++		const KeptEditRecord &record);
++	void forgetEdits(FullMsgId id);
++	[[nodiscard]] std::optional<KeptEditRecord> restoreEdits(
++		not_null<const HistoryItem*> item);
++
++	[[nodiscard]] rpl::producer<int64> sizeValue() const;
++	void clear();
++	void writeFailed();
++
++private:
++	[[nodiscard]] static base::flat_map<
++		not_null<Main::Session*>,
++		not_null<Store*>> &Registry();
++
++	[[nodiscard]] QString folder() const;
++	[[nodiscard]] QString mediaFolder() const;
++	[[nodiscard]] QString tempFolder() const;
++	[[nodiscard]] Entries &list(EntryKind kind);
++	[[nodiscard]] bool ensureLoaded();
++	void read();
++	[[nodiscard]] bool readJournal(const MTP::AuthKeyPtr &key);
++	[[nodiscard]] bool readLegacy(const MTP::AuthKeyPtr &key);
++	[[nodiscard]] bool apply(QDataStream &stream);
++	void tally(const Entry &entry, int sign);
++	void set(EntryKind kind, FullMsgId id, Entry entry);
++	void put(EntryKind kind, FullMsgId id, Entry entry);
++	Entries::iterator erase(EntryKind kind, Entries::iterator i);
++	void write();
++	void compact(const MTP::AuthKeyPtr &key);
++	void flush();
++	void changed();
++	void prune();
++	void collectGarbage();
++	void copyMedia(FullMsgId id, not_null<HistoryItem*> item);
++	void copyMediaFrom(FullMsgId id, QString source, QByteArray bytes);
++	void mediaCopied(FullMsgId id, const QString &name, int64 size);
++	void restoreMedia(const Entry &entry, not_null<HistoryItem*> item);
++
++	const not_null<Main::Session*> _session;
++	Entries _deleted;
++	Entries _edits;
++	base::flat_set<PeerId> _restored;
++	QByteArray _pending;
++	std::vector<QString> _drop;
++	int64 _bytes = 0;
++	int64 _live = 0;
++	int64 _journal = 0;
++	rpl::variable<int64> _size = 0;
++	base::Timer _writeTimer;
++	base::Timer _pruneTimer;
++	crl::object_on_queue<Writer> _writer;
++	bool _loaded = false;
++	bool _closing = false;
++	bool _compact = false;
++	rpl::lifetime _lifetime;
++
++};
++
++Store::Store(not_null<Main::Session*> session)
++: _session(session)
++, _writeTimer([=] { write(); })
++, _pruneTimer([=] { prune(); })
++, _writer(base::make_weak(this), folder(), session->uniqueId()) {
++	Registry().emplace(session, this);
++	QDir(tempFolder()).removeRecursively();
++
++	rpl::merge(
++		KeepDeletedPersistValue(),
++		EditHistoryPersistValue()
++	) | rpl::filter(
++		rpl::mappers::_1
++	) | rpl::on_next([=](bool) {
++		ensureLoaded();
++	}, _lifetime);
++
++	SavedHistoryPeriodValue(
++	) | rpl::skip(1) | rpl::on_next([=](const QString &) {
++		if (_loaded) {
++			prune();
++		}
++	}, _lifetime);
++
++	session->data().sessionDataAboutToBeCleared(
++	) | rpl::on_next([=] {
++		_closing = true;
++		flush();
++	}, _lifetime);
++
++	_pruneTimer.callEach(kPruneDelay);
++}
++
++Store::~Store() {
++	flush();
++	QDir(tempFolder()).removeRecursively();
++	Registry().remove(_session);
++}
++
++base::flat_map<
++		not_null<Main::Session*>,
++		not_null<Store*>> &Store::Registry() {
++	static auto result = base::flat_map<
++		not_null<Main::Session*>,
++		not_null<Store*>>();
++	return result;
++}
++
++Store *Store::Find(not_null<Main::Session*> session) {
++	const auto &registry = Registry();
++	const auto i = registry.find(session);
++	return (i != end(registry)) ? i->second.get() : nullptr;
++}
++
++QString Store::folder() const {
++	const auto support = _session->local().supportModePath();
++	return QFileInfo(support).absolutePath() + u"/tele_kept/"_q;
++}
++
++QString Store::mediaFolder() const {
++	return folder() + u"media/"_q;
++}
++
++QString Store::tempFolder() const {
++	return _session->local().tempDirectory() + u"tele_kept/"_q;
++}
++
++Entries &Store::list(EntryKind kind) {
++	return (kind == EntryKind::Deleted) ? _deleted : _edits;
++}
++
++bool Store::ensureLoaded() {
++	if (!_loaded && (KeepDeletedPersist() || EditHistoryPersist())) {
++		_loaded = true;
++		read();
++		prune();
++		collectGarbage();
++	}
++	return _loaded;
++}
++
++void Store::read() {
++	const auto key = _session->local().peekLegacyLocalKey();
++	if (!key) {
++		return;
++	}
++	if (!readJournal(key) && readLegacy(key)) {
++		_compact = true;
++	}
++	_size = _bytes;
++	if (_compact) {
++		_writeTimer.callOnce(kWriteDelay);
++	}
++}
++
++bool Store::readJournal(const MTP::AuthKeyPtr &key) {
++	auto file = QFile(JournalPath(folder()));
++	if (!file.open(QIODevice::ReadOnly)) {
++		return false;
++	}
++	auto stream = QDataStream(&file);
++	Prepared(stream);
++	auto magic = quint32();
++	auto version = qint32();
++	stream >> magic >> version;
++	if (stream.status() != QDataStream::Ok
++		|| magic != kMagic
++		|| version != kVersion) {
++		_compact = true;
++		return false;
++	}
++	while (!stream.atEnd()) {
++		auto encrypted = QByteArray();
++		stream >> encrypted;
++		auto data = EncryptedDescriptor();
++		if (stream.status() != QDataStream::Ok
++			|| !DecryptLocal(data, encrypted, key)
++			|| !apply(data.stream)) {
++			_compact = true;
++			break;
++		}
++	}
++	_journal = file.size();
++	return true;
++}
++
++bool Store::readLegacy(const MTP::AuthKeyPtr &key) {
++	auto file = FileReadDescriptor();
++	if (!ReadEncryptedFile(file, u"index"_q, folder(), key)) {
++		return false;
++	}
++	auto magic = quint32();
++	auto version = qint32();
++	auto owner = quint64();
++	auto appVersion = qint32();
++	auto count = quint32();
++	file.stream >> magic >> version >> owner >> appVersion >> count;
++	if (file.stream.status() != QDataStream::Ok
++		|| magic != kMagic
++		|| version != kLegacyVersion
++		|| owner != _session->uniqueId()
++		|| count > kMaxEntries) {
++		return false;
++	}
++	for (auto i = quint32(); i != count; ++i) {
++		auto kind = quint8();
++		auto peer = quint64();
++		auto msg = qint64();
++		auto entry = Entry();
++		auto stamp = qint32();
++		auto own = quint8();
++		auto mediaSize = qint64();
++		file.stream
++			>> kind
++			>> peer
++			>> msg
++			>> stamp
++			>> own
++			>> entry.blob
++			>> entry.media
++			>> mediaSize;
++		if (file.stream.status() != QDataStream::Ok) {
++			break;
++		}
++		entry.stamp = stamp;
++		entry.own = (own != 0);
++		entry.mediaSize = mediaSize;
++		entry.appVersion = appVersion;
++		const auto id = FullMsgId(DeserializePeerId(peer), MsgId(msg));
++		if (!id.peer || !id.msg) {
++			continue;
++		} else if (kind == quint8(EntryKind::Deleted)
++			|| kind == quint8(EntryKind::Edits)) {
++			set(EntryKind(kind), id, std::move(entry));
++		}
++	}
++	return true;
++}
++
++bool Store::apply(QDataStream &stream) {
++	auto owner = quint64();
++	stream >> owner;
++	if (stream.status() != QDataStream::Ok
++		|| owner != _session->uniqueId()) {
++		return false;
++	}
++	while (!stream.atEnd()) {
++		auto op = quint8();
++		auto kind = quint8();
++		auto peer = quint64();
++		auto msg = qint64();
++		stream >> op >> kind >> peer >> msg;
++		if (stream.status() != QDataStream::Ok
++			|| (kind != quint8(EntryKind::Deleted)
++				&& kind != quint8(EntryKind::Edits))) {
++			return false;
++		}
++		const auto id = FullMsgId(DeserializePeerId(peer), MsgId(msg));
++		auto &entries = list(EntryKind(kind));
++		if (op == quint8(Op::Put)) {
++			auto entry = Entry();
++			auto stamp = qint32();
++			auto own = quint8();
++			auto appVersion = qint32();
++			auto mediaSize = qint64();
++			stream
++				>> stamp
++				>> own
++				>> appVersion
++				>> entry.blob
++				>> entry.media
++				>> mediaSize;
++			if (stream.status() != QDataStream::Ok) {
++				return false;
++			}
++			entry.stamp = stamp;
++			entry.own = (own != 0);
++			entry.appVersion = appVersion;
++			entry.mediaSize = mediaSize;
++			if (id.peer && id.msg) {
++				set(EntryKind(kind), id, std::move(entry));
++			}
++		} else if (op == quint8(Op::Remove)) {
++			const auto i = entries.find(id);
++			if (i != end(entries)) {
++				tally(i->second, -1);
++				entries.erase(i);
++			}
++		} else if (op == quint8(Op::Media)) {
++			auto media = QString();
++			auto mediaSize = qint64();
++			stream >> media >> mediaSize;
++			if (stream.status() != QDataStream::Ok) {
++				return false;
++			}
++			const auto i = entries.find(id);
++			if (i != end(entries)) {
++				tally(i->second, -1);
++				i->second.media = media;
++				i->second.mediaSize = mediaSize;
++				tally(i->second, 1);
++			}
++		} else {
++			return false;
++		}
++	}
++	return true;
++}
++
++void Store::tally(const Entry &entry, int sign) {
++	_bytes += sign * Weight(entry);
++	_live += sign * Footprint(entry);
++}
++
++void Store::set(EntryKind kind, FullMsgId id, Entry entry) {
++	auto &entries = list(kind);
++	const auto [i, inserted] = entries.try_emplace(id);
++	if (!inserted) {
++		tally(i->second, -1);
++	}
++	i->second = std::move(entry);
++	tally(i->second, 1);
++}
++
++void Store::put(EntryKind kind, FullMsgId id, Entry entry) {
++	auto stream = QDataStream(
++		&_pending,
++		QIODevice::WriteOnly | QIODevice::Append);
++	WritePut(Prepared(stream), kind, id, entry);
++	set(kind, id, std::move(entry));
++}
++
++Entries::iterator Store::erase(EntryKind kind, Entries::iterator i) {
++	auto stream = QDataStream(
++		&_pending,
++		QIODevice::WriteOnly | QIODevice::Append);
++	WriteKey(Prepared(stream), Op::Remove, kind, i->first);
++	if (!i->second.media.isEmpty()) {
++		_drop.push_back(mediaFolder() + i->second.media);
++	}
++	tally(i->second, -1);
++	return list(kind).erase(i);
++}
++
++void Store::write() {
++	_writeTimer.cancel();
++	const auto key = _session->local().peekLegacyLocalKey();
++	if (!_loaded || !key) {
++		return;
++	} else if (_compact || _journal > 2 * _live + kCompactSlack) {
++		compact(key);
++		return;
++	} else if (_pending.isEmpty() && _drop.empty()) {
++		return;
++	}
++	_journal += kOverhead + _pending.size();
++	_writer.with([
++		ops = base::take(_pending),
++		drop = base::take(_drop),
++		key
++	](Writer &writer) mutable {
++		writer.append(std::move(ops), std::move(drop), key);
++	});
++}
++
++void Store::compact(const MTP::AuthKeyPtr &key) {
++	auto entries = std::vector<Stored>();
++	entries.reserve(_deleted.size() + _edits.size());
++	for (const auto kind : { EntryKind::Deleted, EntryKind::Edits }) {
++		for (const auto &[id, entry] : list(kind)) {
++			entries.push_back({ kind, id, entry });
++		}
++	}
++	_compact = false;
++	_journal = _live;
++	_pending = QByteArray();
++	_writer.with([
++		entries = std::move(entries),
++		drop = base::take(_drop),
++		key
++	](Writer &writer) mutable {
++		writer.compact(std::move(entries), std::move(drop), key);
++	});
++}
++
++void Store::flush() {
++	if (_writeTimer.isActive() || _compact) {
++		write();
++	}
++	_writer.with_sync([](Writer &) {
++	});
++}
++
++void Store::changed() {
++	if (_bytes > kSizeLimit) {
++		prune();
++	}
++	_size = _bytes;
++	if (!_writeTimer.isActive()) {
++		_writeTimer.callOnce(kWriteDelay);
++	}
++}
++
++void Store::prune() {
++	if (!_loaded) {
++		return;
++	}
++	auto removed = false;
++	if (const auto retention = Retention()) {
++		const auto now = base::unixtime::now();
++		for (const auto kind : { EntryKind::Deleted, EntryKind::Edits }) {
++			auto &entries = list(kind);
++			for (auto i = begin(entries); i != end(entries);) {
++				if (i->second.stamp + retention < now) {
++					i = erase(kind, i);
++					removed = true;
++				} else {
++					++i;
++				}
++			}
++		}
++	}
++	if (_bytes > kSizeLimit) {
++		auto order = std::vector<std::tuple<TimeId, EntryKind, FullMsgId>>();
++		order.reserve(_deleted.size() + _edits.size());
++		for (const auto kind : { EntryKind::Deleted, EntryKind::Edits }) {
++			for (const auto &[id, entry] : list(kind)) {
++				order.emplace_back(entry.stamp, kind, id);
++			}
++		}
++		ranges::sort(order, ranges::less(), [](const auto &value) {
++			return std::get<0>(value);
++		});
++		for (const auto &[stamp, kind, id] : order) {
++			if (_bytes <= kPruneTarget) {
++				break;
++			}
++			erase(kind, list(kind).find(id));
++			removed = true;
++		}
++	}
++	_size = _bytes;
++	if (removed && !_writeTimer.isActive()) {
++		_writeTimer.callOnce(kWriteDelay);
++	}
++}
++
++void Store::collectGarbage() {
++	auto used = base::flat_set<QString>();
++	for (const auto entries : { &_deleted, &_edits }) {
++		for (const auto &[id, entry] : *entries) {
++			if (!entry.media.isEmpty()) {
++				used.emplace(entry.media);
++			}
++		}
++	}
++	crl::async([path = mediaFolder(), used = std::move(used)] {
++		const auto names = QDir(path).entryList(QDir::Files);
++		for (const auto &name : names) {
++			if (!used.contains(name)) {
++				QFile::remove(path + name);
++			}
++		}
++	});
++}
++
++void Store::storeDeleted(not_null<HistoryItem*> item, bool own) {
++	if (!KeepDeletedPersist() || !ensureLoaded()) {
++		return;
++	}
++	const auto id = item->fullId();
++	if (_deleted.contains(id)) {
++		return;
++	}
++	put(EntryKind::Deleted, id, Entry{
++		.stamp = base::unixtime::now(),
++		.blob = SerializeDeleted(item),
++		.own = own,
++	});
++	copyMedia(id, item);
++	changed();
++}
++
++void Store::forgetDeleted(FullMsgId id) {
++	if (_closing || !_loaded) {
++		return;
++	}
++	const auto i = _deleted.find(id);
++	if (i == end(_deleted)) {
++		return;
++	}
++	erase(EntryKind::Deleted, i);
++	changed();
++}
++
++void Store::copyMedia(FullMsgId id, not_null<HistoryItem*> item) {
++	const auto media = item->media();
++	if (!media) {
++		return;
++	}
++	const auto weak = base::make_weak(this);
++	const auto fromCache = [=](Storage::Cache::Key key) {
++		_session->data().cache().get(key, [=](QByteArray &&bytes) {
++			if (bytes.isEmpty()) {
++				return;
++			}
++			crl::on_main(weak, [=, bytes = std::move(bytes)]() mutable {
++				copyMediaFrom(id, QString(), std::move(bytes));
++			});
++		});
++	};
++	if (const auto photo = media->photo()) {
++		const auto &large = photo->location(Data::PhotoSize::Large);
++		if (const auto key = large.file().cacheKey()) {
++			fromCache(key);
++		}
++	} else if (const auto document = media->document()) {
++		if (document->size > kSizeLimit) {
++			return;
++		}
++		const auto path = document->filepath(true);
++		if (!path.isEmpty()) {
++			copyMediaFrom(id, path, QByteArray());
++		} else if (document->loadedInMediaCache()) {
++			if (const auto key = document->cacheKey()) {
++				fromCache(key);
++			}
++		}
++	}
++}
++
++void Store::copyMediaFrom(FullMsgId id, QString source, QByteArray bytes) {
++	const auto key = _session->local().peekLegacyLocalKey();
++	if (!key || !_deleted.contains(id)) {
++		return;
++	}
++	const auto name = RandomHex();
++	const auto path = mediaFolder() + name;
++	const auto weak = base::make_weak(this);
++	crl::async([=, bytes = std::move(bytes)]() mutable {
++		const auto ok = WriteEncryptedFile(source, std::move(bytes), path, key);
++		const auto size = ok ? QFileInfo(path).size() : int64();
++		crl::on_main([=] {
++			if (const auto strong = weak.get()) {
++				if (ok) {
++					strong->mediaCopied(id, name, size);
++				}
++			} else if (ok) {
++				QFile::remove(path);
++			}
++		});
++	});
++}
++
++void Store::mediaCopied(FullMsgId id, const QString &name, int64 size) {
++	const auto i = _deleted.find(id);
++	if (_closing || i == end(_deleted) || !i->second.media.isEmpty()) {
++		QFile::remove(mediaFolder() + name);
++		return;
++	}
++	tally(i->second, -1);
++	i->second.media = name;
++	i->second.mediaSize = size;
++	tally(i->second, 1);
++	auto stream = QDataStream(
++		&_pending,
++		QIODevice::WriteOnly | QIODevice::Append);
++	WriteKey(Prepared(stream), Op::Media, EntryKind::Deleted, id);
++	stream << name << qint64(size);
++	changed();
++}
++
++void Store::restoreMedia(const Entry &entry, not_null<HistoryItem*> item) {
++	const auto media = item->media();
++	const auto key = _session->local().peekLegacyLocalKey();
++	if (entry.media.isEmpty() || !media || !key) {
++		return;
++	}
++	const auto path = mediaFolder() + entry.media;
++	if (const auto photo = media->photo()) {
++		const auto &large = photo->location(Data::PhotoSize::Large);
++		const auto cacheKey = large.file().cacheKey();
++		auto bytes = cacheKey ? DecryptBytes(path, key) : QByteArray();
++		if (!bytes.isEmpty()) {
++			_session->data().cache().putIfEmpty(
++				cacheKey,
++				Storage::Cache::Database::TaggedValue(
++					std::move(bytes),
++					Data::kImageCacheTag));
++		}
++		return;
++	}
++	const auto document = media->document();
++	if (!document || !document->filepath(true).isEmpty()) {
++		return;
++	}
++	const auto cacheKey = document->cacheKey();
++	if (cacheKey && entry.mediaSize <= Storage::kMaxFileInMemory) {
++		auto bytes = DecryptBytes(path, key);
++		if (!bytes.isEmpty()) {
++			_session->data().cache().putIfEmpty(
++				cacheKey,
++				Storage::Cache::Database::TaggedValue(
++					std::move(bytes),
++					document->cacheTag()));
++			document->setLoadedInMediaCache(true);
++		}
++		return;
++	}
++	const auto name = document->filename().isEmpty()
++		? entry.media
++		: document->filename();
++	const auto to = tempFolder() + entry.media + '/' + name;
++	const auto weak = base::make_weak(this);
++	const auto raw = document;
++	crl::async([=] {
++		const auto ok = DecryptToFile(path, to, key);
++		crl::on_main(weak, [=] {
++			if (ok && raw->filepath(true).isEmpty()) {
++				raw->setLocation(Core::FileLocation(to));
++				_session->data().requestDocumentViewRepaint(raw);
++			}
++		});
++	});
++}
++
++std::vector<not_null<HistoryItem*>> Store::restoreDeleted(
++		not_null<History*> history,
++		bool own) {
++	if (!KeepDeletedPersist() || !ensureLoaded()) {
++		return {};
++	}
++	const auto peer = history->peer->id;
++	if (!_restored.emplace(peer).second) {
++		return {};
++	}
++	auto &owner = history->owner();
++	auto result = std::vector<not_null<HistoryItem*>>();
++	auto broken = std::vector<FullMsgId>();
++	for (auto i = _deleted.lower_bound(FullMsgId(peer, MsgId()))
++		; i != end(_deleted) && i->first.peer == peer
++		; ++i) {
++		const auto &[id, entry] = *i;
++		if ((entry.own && !own) || owner.message(id)) {
++			continue;
++		}
++		const auto item = DeserializeDeleted(
++			history,
++			id.msg,
++			entry.blob,
++			entry.appVersion);
++		if (!item) {
++			broken.push_back(id);
++			continue;
++		}
++		restoreMedia(entry, item);
++		result.push_back(item);
++	}
++	for (const auto &id : broken) {
++		erase(EntryKind::Deleted, _deleted.find(id));
++	}
++	if (!broken.empty()) {
++		changed();
++	}
++	return result;
++}
++
++void Store::storeEdits(
++		not_null<const HistoryItem*> item,
++		const KeptEditRecord &record) {
++	if (!EditHistoryPersist()
++		|| !item->isRegular()
++		|| !ensureLoaded()) {
++		return;
++	}
++	const auto id = item->fullId();
++	if (record.versions.empty()) {
++		forgetEdits(id);
++		return;
++	}
++	put(EntryKind::Edits, id, Entry{
++		.stamp = base::unixtime::now(),
++		.blob = SerializeEdits(record),
++	});
++	changed();
++}
++
++void Store::forgetEdits(FullMsgId id) {
++	if (_closing || !_loaded) {
++		return;
++	}
++	const auto i = _edits.find(id);
++	if (i != end(_edits)) {
++		erase(EntryKind::Edits, i);
++		changed();
++	}
++}
++
++std::optional<KeptEditRecord> Store::restoreEdits(
++		not_null<const HistoryItem*> item) {
++	if (!EditHistoryPersist()
++		|| !item->isRegular()
++		|| !ensureLoaded()) {
++		return std::nullopt;
++	}
++	const auto i = _edits.find(item->fullId());
++	if (i == end(_edits)) {
++		return std::nullopt;
++	}
++	auto result = DeserializeEdits(
++		item,
++		i->second.blob,
++		i->second.appVersion);
++	if (!result) {
++		erase(EntryKind::Edits, i);
++		changed();
++	}
++	return result;
++}
++
++rpl::producer<int64> Store::sizeValue() const {
++	return _size.value();
++}
++
++void Store::clear() {
++	_writeTimer.cancel();
++	_deleted.clear();
++	_edits.clear();
++	_pending = QByteArray();
++	_drop.clear();
++	_bytes = 0;
++	_live = 0;
++	_journal = 0;
++	_compact = false;
++	_size = 0;
++	_loaded = true;
++	_writer.with([](Writer &writer) {
++		writer.clear();
++	});
++}
++
++void Store::writeFailed() {
++	_compact = true;
++}
++
++Writer::Writer(base::weak_ptr<Store> store, QString folder, uint64 owner)
++: _store(std::move(store))
++, _folder(std::move(folder))
++, _owner(owner) {
++}
++
++void Writer::append(
++		QByteArray ops,
++		std::vector<QString> drop,
++		const MTP::AuthKeyPtr &key) {
++	if (!_broken) {
++		auto data = EncryptedDescriptor(sizeof(quint64) + ops.size());
++		data.stream << quint64(_owner);
++		data.stream.writeRawData(ops.constData(), ops.size());
++		const auto encrypted = PrepareEncrypted(data, key);
++		QDir().mkpath(_folder);
++		auto file = QFile(JournalPath(_folder));
++		if (!file.open(QIODevice::WriteOnly | QIODevice::Append)) {
++			fail();
++		} else {
++			const auto was = file.size();
++			auto stream = QDataStream(&file);
++			Prepared(stream);
++			if (!was) {
++				stream << kMagic << kVersion;
++			}
++			stream << encrypted;
++			if (stream.status() != QDataStream::Ok || !file.flush()) {
++				file.resize(was);
++				fail();
++			}
++		}
++	}
++	for (const auto &path : drop) {
++		QFile::remove(path);
++	}
++}
++
++void Writer::compact(
++		std::vector<Stored> entries,
++		std::vector<QString> drop,
++		const MTP::AuthKeyPtr &key) {
++	QDir().mkpath(_folder);
++	auto file = QSaveFile(JournalPath(_folder));
++	auto ok = file.open(QIODevice::WriteOnly);
++	if (ok) {
++		auto stream = QDataStream(&file);
++		Prepared(stream) << kMagic << kVersion;
++		auto data = std::optional<EncryptedDescriptor>();
++		const auto flush = [&] {
++			stream << PrepareEncrypted(*data, key);
++			data.reset();
++		};
++		for (const auto &[kind, id, entry] : entries) {
++			if (!data) {
++				data.emplace(kChunkSize);
++				data->stream << quint64(_owner);
++			}
++			WritePut(data->stream, kind, id, entry);
++			if (data->data.size() >= kChunkSize) {
++				flush();
++			}
++		}
++		if (data) {
++			flush();
++		}
++		ok = (stream.status() == QDataStream::Ok) && file.commit();
++	}
++	if (ok) {
++		_broken = false;
++		const auto legacy = _folder + u"index"_q;
++		for (const auto postfix : { 's', '0', '1' }) {
++			QFile::remove(legacy + QChar(postfix));
++		}
++	} else {
++		fail();
++	}
++	for (const auto &path : drop) {
++		QFile::remove(path);
++	}
++}
++
++void Writer::clear() {
++	QDir(_folder).removeRecursively();
++	_broken = false;
++}
++
++void Writer::fail() {
++	_broken = true;
++	crl::on_main(_store, [store = _store] {
++		store->writeFailed();
++	});
++}
++
++[[nodiscard]] Store *StoreFor(not_null<const HistoryItem*> item) {
++	return Store::Find(&item->history()->session());
++}
++
++} // namespace
++
++void SetupKeptStore(not_null<Main::Session*> session) {
++	session->lifetime().make_state<Store>(session);
++}
++
++void StoreKeptDeleted(not_null<HistoryItem*> item, bool own) {
++	if (const auto store = StoreFor(item)) {
++		store->storeDeleted(item, own);
++	}
++}
++
++void ForgetKeptDeleted(not_null<const HistoryItem*> item) {
++	if (const auto store = StoreFor(item)) {
++		store->forgetDeleted(item->fullId());
++	}
++}
++
++std::vector<not_null<HistoryItem*>> RestoreKeptDeleted(
++		not_null<History*> history,
++		bool own) {
++	const auto store = Store::Find(&history->session());
++	return store
++		? store->restoreDeleted(history, own)
++		: std::vector<not_null<HistoryItem*>>();
++}
++
++void StoreEditVersions(
++		not_null<const HistoryItem*> item,
++		const KeptEditRecord &record) {
++	if (const auto store = StoreFor(item)) {
++		store->storeEdits(item, record);
++	}
++}
++
++void ForgetEditVersions(not_null<const HistoryItem*> item) {
++	if (const auto store = StoreFor(item)) {
++		store->forgetEdits(item->fullId());
++	}
++}
++
++std::optional<KeptEditRecord> RestoreEditVersions(
++		not_null<const HistoryItem*> item) {
++	const auto store = StoreFor(item);
++	return store ? store->restoreEdits(item) : std::nullopt;
++}
++
++rpl::producer<int64> SavedHistorySizeValue(
++		not_null<Main::Session*> session) {
++	const auto store = Store::Find(session);
++	return store ? store->sizeValue() : rpl::single(int64());
++}
++
++void ClearSavedHistory(not_null<Main::Session*> session) {
++	if (const auto store = Store::Find(session)) {
++		store->clear();
++	}
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_kept_store.h b/Telegram/SourceFiles/tele/tele_kept_store.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..34ff19c7ea66c508ad80b508e5f353d83eb2c2e3
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_kept_store.h
+@@ -0,0 +1,43 @@
++#pragma once
++
++class History;
++class HistoryItem;
++
++namespace Main {
++class Session;
++} // namespace Main
++
++namespace Tele {
++
++struct KeptEditVersion {
++	not_null<HistoryItem*> item;
++	TimeId date = 0;
++	bool original = false;
++};
++
++struct KeptEditRecord {
++	std::vector<KeptEditVersion> versions;
++	TimeId since = 0;
++	bool original = false;
++};
++
++void SetupKeptStore(not_null<Main::Session*> session);
++
++void StoreKeptDeleted(not_null<HistoryItem*> item, bool own);
++void ForgetKeptDeleted(not_null<const HistoryItem*> item);
++[[nodiscard]] std::vector<not_null<HistoryItem*>> RestoreKeptDeleted(
++	not_null<History*> history,
++	bool own);
++
++void StoreEditVersions(
++	not_null<const HistoryItem*> item,
++	const KeptEditRecord &record);
++void ForgetEditVersions(not_null<const HistoryItem*> item);
++[[nodiscard]] std::optional<KeptEditRecord> RestoreEditVersions(
++	not_null<const HistoryItem*> item);
++
++[[nodiscard]] rpl::producer<int64> SavedHistorySizeValue(
++	not_null<Main::Session*> session);
++void ClearSavedHistory(not_null<Main::Session*> session);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index a691460617bcdce6e6fd463c268f249a2abe6e53..915bbbd54fd2b71de0458afff6d2e6b64c41c414 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -74,14 +74,17 @@ const char kOptionIgnoredUsers[] = "tele-ignored-users";
+ const char kOptionHiddenWords[] = "tele-hidden-words";
+ const char kOptionMessageSeconds[] = "tele-message-seconds";
+ const char kOptionEditHistory[] = "tele-edit-history";
++const char kOptionEditHistoryPersist[] = "tele-edit-history-persist";
+ const char kOptionReadLog[] = "tele-read-log";
+ const char kOptionKeepDeleted[] = "tele-keep-deleted";
+ const char kOptionKeepDeletedBots[] = "tele-keep-deleted-bots";
+ const char kOptionKeepDeletedSaved[] = "tele-keep-deleted-saved";
+ const char kOptionKeepDeletedOwn[] = "tele-keep-deleted-own";
++const char kOptionKeepDeletedPersist[] = "tele-keep-deleted-persist";
+ const char kOptionDeletedIcon[] = "tele-deleted-icon";
+ const char kOptionDeletedReply[] = "tele-deleted-reply";
+ const char kOptionDeletedQuoteName[] = "tele-deleted-quote-name";
++const char kOptionSavedHistoryPeriod[] = "tele-saved-history-period";
+ const char kOptionRevealSpoilers[] = "tele-reveal-spoilers";
+ const char kOptionCodeLineNumbers[] = "tele-code-line-numbers";
+ const char kOptionCopyProtected[] = "tele-copy-protected";
+@@ -587,8 +590,12 @@ base::options::toggle MessageSecondsOption({
+ base::options::toggle EditHistoryOption({
+ 	.id = kOptionEditHistory,
+ 	.name = "Keep edit history",
+-	.description = "Right-click an edited message to see old versions, until "
+-		"restart.",
++	.description = "Right-click an edited message to see old versions.",
++});
++
++base::options::toggle EditHistoryPersistOption({
++	.id = kOptionEditHistoryPersist,
++	.name = "Keep after restart",
+ });
+ 
+ base::options::toggle ReadLogOption({
+@@ -602,7 +609,7 @@ base::options::toggle ReadLogOption({
+ base::options::toggle KeepDeletedOption({
+ 	.id = kOptionKeepDeleted,
+ 	.name = "Keep deleted messages",
+-	.description = "Kept until tele restarts.",
++	.description = "Kept only on this device.",
+ });
+ 
+ base::options::toggle KeepDeletedBotsOption({
+@@ -624,6 +631,12 @@ base::options::toggle KeepDeletedOwnOption({
+ 	.defaultValue = true,
+ });
+ 
++base::options::toggle KeepDeletedPersistOption({
++	.id = kOptionKeepDeletedPersist,
++	.name = "Keep after restart",
++	.description = "Downloaded media is copied too, up to 200 MB per account.",
++});
++
+ base::options::toggle DeletedIconOption({
+ 	.id = kOptionDeletedIcon,
+ 	.name = "Mark with a trash icon instead of fading",
+@@ -641,6 +654,13 @@ base::options::option<QString> DeletedQuoteNameOption({
+ 	.name = "Name in quotes",
+ });
+ 
++base::options::option<QString> SavedHistoryPeriodOption({
++	.id = kOptionSavedHistoryPeriod,
++	.name = "Keep for",
++	.description = "Applies to deleted messages and edit history kept after "
++		"restart.",
++});
++
+ base::options::toggle RevealSpoilersOption({
+ 	.id = kOptionRevealSpoilers,
+ 	.name = "Reveal spoilers automatically",
+@@ -1719,6 +1739,21 @@ rpl::producer<bool> EditHistoryValue() {
+ 	});
+ }
+ 
++bool EditHistoryPersist() {
++	return EditHistoryOption.value() && EditHistoryPersistOption.value();
++}
++
++rpl::producer<bool> EditHistoryPersistValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(rpl::merge(
++		EditHistoryOption.changes(),
++		EditHistoryPersistOption.changes()
++	)) | rpl::map([] {
++		return EditHistoryPersist();
++	}) | rpl::distinct_until_changed();
++}
++
+ bool ReadLog() {
+ 	return ReadLogOption.value();
+ }
+@@ -1739,6 +1774,21 @@ bool KeepDeletedOwn() {
+ 	return KeepDeletedOwnOption.value();
+ }
+ 
++bool KeepDeletedPersist() {
++	return KeepDeletedOption.value() && KeepDeletedPersistOption.value();
++}
++
++rpl::producer<bool> KeepDeletedPersistValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(rpl::merge(
++		KeepDeletedOption.changes(),
++		KeepDeletedPersistOption.changes()
++	)) | rpl::map([] {
++		return KeepDeletedPersist();
++	}) | rpl::distinct_until_changed();
++}
++
+ bool DeletedTrashIcon() {
+ 	return KeepDeletedOption.value() && DeletedIconOption.value();
+ }
+@@ -1790,6 +1840,24 @@ rpl::producer<QString> DeletedQuoteNameValue() {
+ 	});
+ }
+ 
++QString SavedHistoryPeriod() {
++	return SavedHistoryPeriodOption.value();
++}
++
++void SetSavedHistoryPeriod(const QString &value) {
++	SavedHistoryPeriodOption.set(value);
++}
++
++rpl::producer<QString> SavedHistoryPeriodValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(
++		SavedHistoryPeriodOption.changes()
++	) | rpl::map([] {
++		return SavedHistoryPeriodOption.value();
++	});
++}
++
+ bool RevealSpoilers() {
+ 	return RevealSpoilersOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index ff818398d253d43674dd3e74b11a6bdf96e7b9a3..094356a8bd763d6a2372872236e8d7c8239b785e 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -69,14 +69,17 @@ extern const char kOptionIgnoredUsers[];
+ extern const char kOptionHiddenWords[];
+ extern const char kOptionMessageSeconds[];
+ extern const char kOptionEditHistory[];
++extern const char kOptionEditHistoryPersist[];
+ extern const char kOptionReadLog[];
+ extern const char kOptionKeepDeleted[];
+ extern const char kOptionKeepDeletedBots[];
+ extern const char kOptionKeepDeletedSaved[];
+ extern const char kOptionKeepDeletedOwn[];
++extern const char kOptionKeepDeletedPersist[];
+ extern const char kOptionDeletedIcon[];
+ extern const char kOptionDeletedReply[];
+ extern const char kOptionDeletedQuoteName[];
++extern const char kOptionSavedHistoryPeriod[];
+ extern const char kOptionRevealSpoilers[];
+ extern const char kOptionCodeLineNumbers[];
+ extern const char kOptionCopyProtected[];
+@@ -269,11 +272,15 @@ void SetHiddenWords(const QString &value);
+ [[nodiscard]] rpl::producer<bool> MessageSecondsValue();
+ [[nodiscard]] bool EditHistory();
+ [[nodiscard]] rpl::producer<bool> EditHistoryValue();
++[[nodiscard]] bool EditHistoryPersist();
++[[nodiscard]] rpl::producer<bool> EditHistoryPersistValue();
+ [[nodiscard]] bool ReadLog();
+ [[nodiscard]] bool KeepDeletedMessages();
+ [[nodiscard]] bool KeepDeletedBots();
+ [[nodiscard]] bool KeepDeletedSaved();
+ [[nodiscard]] bool KeepDeletedOwn();
++[[nodiscard]] bool KeepDeletedPersist();
++[[nodiscard]] rpl::producer<bool> KeepDeletedPersistValue();
+ [[nodiscard]] bool DeletedTrashIcon();
+ [[nodiscard]] rpl::producer<bool> DeletedTrashIconValue();
+ [[nodiscard]] QString DeletedReply();
+@@ -282,6 +289,9 @@ void SetDeletedReply(const QString &value);
+ [[nodiscard]] QString DeletedQuoteName();
+ void SetDeletedQuoteName(const QString &value);
+ [[nodiscard]] rpl::producer<QString> DeletedQuoteNameValue();
++[[nodiscard]] QString SavedHistoryPeriod();
++void SetSavedHistoryPeriod(const QString &value);
++[[nodiscard]] rpl::producer<QString> SavedHistoryPeriodValue();
+ [[nodiscard]] bool RevealSpoilers();
+ [[nodiscard]] rpl::producer<> RevealSpoilersChanges();
+ [[nodiscard]] bool CodeLineNumbers();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index d572ba729a5166acd3c7c75fe8d4668c35e3e55e..ee7cc2c3966a81331d94955d9c662c1c007734ed 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -154,11 +154,13 @@ struct Spec {
+ 		Toggle(kOptionIgnoreInMenu),
+ 		Toggle(kOptionMessageSeconds),
+ 		Toggle(kOptionEditHistory),
++		Toggle(kOptionEditHistoryPersist),
+ 		Toggle(kOptionReadLog),
+ 		Toggle(kOptionKeepDeleted),
+ 		Toggle(kOptionKeepDeletedBots),
+ 		Toggle(kOptionKeepDeletedSaved),
+ 		Toggle(kOptionKeepDeletedOwn),
++		Toggle(kOptionKeepDeletedPersist),
+ 		Toggle(kOptionDeletedIcon),
+ 		Toggle(kOptionRevealSpoilers),
+ 		Toggle(kOptionCodeLineNumbers),
+@@ -240,6 +242,9 @@ struct Spec {
+ 		Choice(
+ 			kOptionDeletedQuoteName,
+ 			{ QString(), u"link"_q, u"mention"_q }),
++		Choice(
++			kOptionSavedHistoryPeriod,
++			{ QString(), u"1"_q, u"30"_q, u"forever"_q }),
+ 		Choice(
+ 			kOptionLinkPreviews,
+ 			{ QString(), u"pasted"_q, u"added"_q }),

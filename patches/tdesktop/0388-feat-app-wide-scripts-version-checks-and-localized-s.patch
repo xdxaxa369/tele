@@ -1,0 +1,4381 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 6 Dec 2026 06:51:11 +0300
+Subject: [PATCH] feat: app-wide scripts, version checks and localized script
+ names
+
+---
+ Telegram/CMakeLists.txt                       |   8 +
+ Telegram/Resources/tele/scripting/runtime.js  | 193 ++++-
+ Telegram/Resources/tele/translations/ru.json  |  17 +-
+ Telegram/Resources/tele/translations/uk.json  |  17 +-
+ Telegram/SourceFiles/core/application.cpp     |   3 +
+ .../tele/scripting/tele_script_box.cpp        |  30 +-
+ .../tele/scripting/tele_script_engine.cpp     |  69 +-
+ .../tele/scripting/tele_script_engine.h       |   5 +
+ .../tele/scripting/tele_script_hooks.cpp      | 697 +++++++++++----
+ .../tele/scripting/tele_script_hooks.h        |  20 +-
+ .../tele/scripting/tele_script_icons.cpp      |   3 +
+ .../tele/scripting/tele_script_instance.cpp   | 810 +++++++++++++-----
+ .../tele/scripting/tele_script_instance.h     |  48 +-
+ .../tele/scripting/tele_script_manager.cpp    |  12 +
+ .../tele/scripting/tele_script_menus.cpp      |   9 +-
+ .../tele/scripting/tele_script_scope.cpp      | 285 ++++++
+ .../tele/scripting/tele_script_scope.h        |  35 +
+ .../tele/scripting/tele_script_section.cpp    |   2 +-
+ .../tele/scripting/tele_script_storage.cpp    |  50 +-
+ .../tele/scripting/tele_script_storage.h      |  14 +-
+ .../tele/scripting/tele_script_typings.cpp    | 139 ++-
+ .../SourceFiles/tele/tele_translations.cpp    |  22 +
+ Telegram/SourceFiles/tele/tele_translations.h |   1 +
+ 23 files changed, 2108 insertions(+), 381 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/scripting/tele_script_scope.cpp
+ create mode 100644 Telegram/SourceFiles/tele/scripting/tele_script_scope.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index c5dcd414b166aac7d3fc3e9e9df08066bffd22d6..b5369ab3ed3e729b4bf1ab4a32be61868631c830 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -2975,6 +2975,8 @@ nice_target_sources(Telegram ${src_loc}
+ PRIVATE
+     settings/settings_tele.cpp
+     settings/settings_tele.h
++    tele/scripting/tele_script_ai.cpp
++    tele/scripting/tele_script_ai.h
+     tele/scripting/tele_script_app.cpp
+     tele/scripting/tele_script_app.h
+     tele/scripting/tele_script_box.cpp
+@@ -2998,6 +3000,8 @@ PRIVATE
+     tele/scripting/tele_script_menus_ui.h
+     tele/scripting/tele_script_native.cpp
+     tele/scripting/tele_script_native.h
++    tele/scripting/tele_script_navigation.cpp
++    tele/scripting/tele_script_navigation.h
+     tele/scripting/tele_script_extensions.cpp
+     tele/scripting/tele_script_extensions.h
+     tele/scripting/tele_script_inline.cpp
+@@ -3040,6 +3044,8 @@ PRIVATE
+     tele/scripting/tele_script_sound.h
+     tele/scripting/tele_script_miniapps.cpp
+     tele/scripting/tele_script_miniapps.h
++    tele/scripting/tele_script_money.cpp
++    tele/scripting/tele_script_money.h
+     tele/scripting/tele_script_webview.cpp
+     tele/scripting/tele_script_webview.h
+     tele/scripting/tele_script_messages.cpp
+@@ -3050,6 +3056,8 @@ PRIVATE
+     tele/scripting/tele_script_permissions.h
+     tele/scripting/tele_script_quick.cpp
+     tele/scripting/tele_script_quick.h
++    tele/scripting/tele_script_scope.cpp
++    tele/scripting/tele_script_scope.h
+     tele/scripting/tele_script_section.cpp
+     tele/scripting/tele_script_section.h
+     tele/scripting/tele_script_storage.cpp
+diff --git a/Telegram/Resources/tele/scripting/runtime.js b/Telegram/Resources/tele/scripting/runtime.js
+index 515a9868d8e328ee2f6e341b31a612d2bfc15855..d42c02d8de95297d3e8bf33ee610bd2fdfcf1b18 100644
+--- a/Telegram/Resources/tele/scripting/runtime.js
++++ b/Telegram/Resources/tele/scripting/runtime.js
+@@ -130,6 +130,10 @@
+ 
+ 	const seconds = (date) => ((date instanceof Date) ? Math.floor(date.getTime() / 1000) : date);
+ 
++	const containerUpdates = (result) => ((result?._ === 'updates' || result?._ === 'updatesCombined')
++		? result.updates
++		: (result?._ === 'updateShort') ? [result.update] : []);
++
+ 	const richTextOf = (value) => {
+ 		switch (value?._) {
+ 		case undefined:
+@@ -163,6 +167,89 @@
+ 		return block.blocks ? richBlocksOf(block.blocks) : richTextOf(block.text ?? block.caption?.text);
+ 	}).filter(Boolean).join('\n');
+ 
++	const sameBytes = (a, b) => (a?.length === b?.length) && a.every((value, index) => value === b[index]);
++
++	const plainOf = (text) => ({ text: text?.text ?? '', entities: text?.entities ?? [] });
++
++	const pollOf = (media) => {
++		if (media?._ !== 'messageMediaPoll' || media.poll?._ !== 'poll') {
++			return null;
++		}
++		const { poll, results } = media;
++		const counts = results?.results ?? null;
++		const total = results?.totalVoters ?? null;
++		const answers = poll.answers.map((answer, index) => {
++			const counted = counts?.find((item) => sameBytes(item.option, answer.option));
++			const voters = counted?.voters ?? null;
++			return Object.freeze({
++				index,
++				text: plainOf(answer.text),
++				voters,
++				percent: (voters === null || total === null) ? null : (total ? Math.round((voters * 100) / total) : 0),
++				chosen: counted?.chosen === true,
++				correct: counted?.correct === true,
++			});
++		});
++		return Object.freeze({
++			id: poll.id,
++			question: plainOf(poll.question),
++			answers: Object.freeze(answers),
++			totalVoters: total,
++			chosen: Object.freeze(answers.filter((answer) => answer.chosen).map((answer) => answer.index)),
++			closed: poll.closed === true,
++			quiz: poll.quiz === true,
++			multipleChoice: poll.multipleChoice === true,
++			publicVoters: poll.publicVoters === true,
++			closeDate: poll.closeDate ?? null,
++			raw: media,
++		});
++	};
++
++	const todoOf = (media, selfId) => {
++		if (media?._ !== 'messageMediaToDo' || media.todo?._ !== 'todoList') {
++			return null;
++		}
++		const completions = media.completions ?? [];
++		const items = media.todo.list.map((item) => {
++			const done = completions.find((completion) => completion.id === item.id);
++			return Object.freeze({
++				id: item.id,
++				text: plainOf(item.title),
++				done: Boolean(done),
++				doneBy: done ? markedId(done.completedBy, selfId) : null,
++				doneAt: done?.date ?? null,
++			});
++		});
++		return Object.freeze({
++			title: plainOf(media.todo.title),
++			items: Object.freeze(items),
++			othersCanAppend: media.todo.othersCanAppend === true,
++			othersCanComplete: media.todo.othersCanComplete === true,
++			raw: media,
++		});
++	};
++
++	const inputMediaOf = (media) => {
++		if (media?._ === 'messageMediaPhoto' && media.photo?._ === 'photo') {
++			const { id, accessHash, fileReference } = media.photo;
++			return { _: 'inputMediaPhoto', id: { _: 'inputPhoto', id, accessHash, fileReference } };
++		} else if (media?._ === 'messageMediaDocument' && media.document?._ === 'document') {
++			const { id, accessHash, fileReference } = media.document;
++			return { _: 'inputMediaDocument', id: { _: 'inputDocument', id, accessHash, fileReference } };
++		}
++		return null;
++	};
++
++	const closedPollOf = ({ creator, ...poll }) => ({
++		...poll,
++		closed: true,
++		hash: 0n,
++		answers: poll.answers.map((answer) => {
++			const media = inputMediaOf(answer.media);
++			return { _: 'inputPollAnswer', text: answer.text, ...(media ? { media } : {}) };
++		}),
++	});
++
+ 	class Message {
+ 		#tg;
+ 		#peers;
+@@ -332,6 +419,109 @@
+ 			return this.#account('read').readHistory(this.#where(), { maxId: this.id });
+ 		}
+ 
++		get poll() { return pollOf(this.raw.media); }
++		get todo() { return todoOf(this.raw.media, this.#tg?.selfId); }
++
++		#pollOrThrow(action) {
++			const poll = this.poll;
++			if (!poll) {
++				throw new TypeError(`message.${action}(): this message has no poll`);
++			}
++			return poll;
++		}
++
++		#pollFrom(result, poll) {
++			const update = containerUpdates(result)
++				.find((item) => item._ === 'updateMessagePoll' && item.pollId === poll.id);
++			return update
++				? pollOf({ _: 'messageMediaPoll', poll: update.poll ?? poll.raw.poll, results: update.results })
++				: null;
++		}
++
++		async vote(answers) {
++			const tg = this.#account('vote');
++			const poll = this.#pollOrThrow('vote');
++			const list = [answers].flat();
++			if (poll.closed) {
++				throw new TypeError('message.vote(): the poll is closed');
++			} else if (!list.length) {
++				throw new TypeError('message.vote(): pass at least one answer index, or use retractVote()');
++			} else if (list.length > 1 && !poll.multipleChoice) {
++				throw new TypeError('message.vote(): this poll takes one answer');
++			} else if (list.some((index) => !Number.isInteger(index) || index < 0 || index >= poll.answers.length)) {
++				throw new RangeError(`message.vote(): answer indexes go from 0 to ${poll.answers.length - 1}`);
++			}
++			const options = [...new Set(list)].map((index) => poll.raw.poll.answers[index].option);
++			const result = await tg.call({ _: 'messages.sendVote', peer: await tg.resolvePeer(this.#where()), msgId: this.id, options });
++			return this.#pollFrom(result, poll);
++		}
++
++		async retractVote() {
++			const tg = this.#account('retractVote');
++			const poll = this.#pollOrThrow('retractVote');
++			const result = await tg.call({ _: 'messages.sendVote', peer: await tg.resolvePeer(this.#where()), msgId: this.id, options: [] });
++			return this.#pollFrom(result, poll);
++		}
++
++		async refreshPoll() {
++			const tg = this.#account('refreshPoll');
++			const poll = this.#pollOrThrow('refreshPoll');
++			const result = await tg.call({
++				_: 'messages.getPollResults',
++				peer: await tg.resolvePeer(this.#where()),
++				msgId: this.id,
++				pollHash: poll.raw.poll.hash ?? 0n,
++			});
++			return this.#pollFrom(result, poll) ?? poll;
++		}
++
++		async closePoll() {
++			const tg = this.#account('closePoll');
++			const poll = this.#pollOrThrow('closePoll');
++			if (poll.closed) {
++				return this;
++			}
++			const { results } = poll.raw;
++			const attached = inputMediaOf(poll.raw.attachedMedia);
++			const solution = inputMediaOf(results?.solutionMedia);
++			const media = {
++				_: 'inputMediaPoll',
++				poll: closedPollOf(poll.raw.poll),
++				...(poll.quiz ? { correctAnswers: poll.answers.filter((answer) => answer.correct).map((answer) => answer.index) } : {}),
++				...(attached ? { attachedMedia: attached } : {}),
++				...(results?.solution ? { solution: results.solution, solutionEntities: results.solutionEntities ?? [] } : {}),
++				...(solution ? { solutionMedia: solution } : {}),
++			};
++			return tg.editMessage(this.#where(), this.id, null, { media });
++		}
++
++		async toggleTodo(done = [], undone = []) {
++			const tg = this.#account('toggleTodo');
++			const todo = this.todo;
++			if (!todo) {
++				throw new TypeError('message.toggleTodo(): this message has no checklist');
++			}
++			const completed = [done].flat();
++			const incompleted = [undone].flat();
++			const known = new Set(todo.items.map((item) => item.id));
++			const unknown = [...completed, ...incompleted].find((id) => !known.has(id));
++			if (unknown !== undefined) {
++				throw new RangeError(`message.toggleTodo(): ${unknown} isn't an item id of this checklist`);
++			} else if (!completed.length && !incompleted.length) {
++				return todo;
++			}
++			const result = await tg.call({
++				_: 'messages.toggleTodoCompleted',
++				peer: await tg.resolvePeer(this.#where()),
++				msgId: this.id,
++				completed,
++				incompleted,
++			});
++			const edited = containerUpdates(result)
++				.find((item) => EDIT_MESSAGE[item._] === true && item.message.id === this.id);
++			return edited ? todoOf(edited.message.media, tg.selfId) : null;
++		}
++
+ 		toJSON() {
+ 			return this.raw;
+ 		}
+@@ -1421,6 +1611,7 @@
+ 			accounts: {
+ 				list: () => given.accountsList(),
+ 				switchTo: (id) => given.accountsSwitch(BigInt(id)),
++				onChange: (callback) => given.accountsOnChange(callback),
+ 			},
+ 
+ 			interceptDrop(callback) {
+@@ -1900,7 +2091,7 @@
+ 				given.openPage(pageId(page));
+ 			},
+ 			async openChat(peer, options = {}) {
+-				given.openChat(await resolvePeer(peer), options.message ?? 0);
++				given.openChat(await resolvePeer(peer), options.message ?? 0, options.topic ?? 0);
+ 			},
+ 			async openProfile(peer) {
+ 				given.openProfile(await resolvePeer(peer));
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index c5b0c434d19399a810e3aece1575e2de04dd8a38..17abe41daedb2ed786d71306a5c1ecbe5c1715a9 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -523,7 +523,7 @@
+ 		"Accounts left out of the app's unread count.": "Непрочитанные сообщения этих аккаунтов не учитываются на значке приложения.",
+ 		"Accounts, sessions, drafts and cached tele server data are never exported.": "Аккаунты, сеансы, черновики и кэш данных сервера tele никогда не экспортируются.",
+ 		"Act as you: %1.": "Действовать от вашего имени: %1.",
+-		"Act as you: send, edit, delete and forward messages, react, read chats, type, change drafts and notification settings and post stories (not your gifts: they need their own grant).": "Действовать от вашего имени: отправлять, изменять, удалять и пересылать сообщения, ставить реакции, читать чаты, показывать набор текста, менять черновики и настройки уведомлений и публиковать истории (кроме ваших подарков: для них нужно отдельное разрешение).",
++		"Act as you: send, edit, delete and forward messages, react, read chats, type, change drafts and notification settings, post stories and vote in polls (not your gifts: they need their own grant).": "Действовать от вашего имени: отправлять, изменять, удалять и пересылать сообщения, ставить реакции, читать чаты, показывать набор текста, менять черновики и настройки уведомлений, публиковать истории и голосовать в опросах (кроме ваших подарков: для них нужно отдельное разрешение).",
+ 		"Add": "Добавить",
+ 		"Add a link preview…": "Добавить предпросмотр ссылки…",
+ 		"Add alias": "Добавить псевдоним",
+@@ -1170,6 +1170,7 @@
+ 		"HH:mm": "HH:mm",
+ 		"HH:mm:ss": "HH:mm:ss",
+ 		"HH:mm:ss.zzz": "HH:mm:ss.zzz",
++		"Handle Telegram's AI features: see the texts and voice messages you translate, summarize, rewrite or transcribe.": "Выполнять функции ИИ Telegram: видеть тексты и голосовые сообщения, которые вы переводите, кратко пересказываете, переписываете или расшифровываете.",
+ 		"Height": "Высота",
+ 		"Hex color": "Цвет в hex",
+ 		"Hidden from the profile": "Скрыт из профиля",
+@@ -1269,6 +1270,7 @@
+ 		"It asks for nothing.": "Разрешения не запрашиваются.",
+ 		"It asks for the same grants.": "Он запрашивает те же разрешения.",
+ 		"It can't be a sticker: %1.": "Не подходит для стикера: %1.",
++		"It runs for the whole app and can use every account with these grants.": "Он работает для всего приложения и с этими разрешениями может действовать в любом аккаунте.",
+ 		"It waits for your approval of them before it runs again.": "Он не запустится снова, пока вы их не подтвердите.",
+ 		"It's bigger than %1 MB.": "Файл больше %1 МБ.",
+ 		"It's up to date.": "Обновлений нет.",
+@@ -1428,6 +1430,8 @@
+ 		"Model name": "Название модели",
+ 		"Model not found: the code uses a custom .tgs model that isn't loaded on this device.": "Модель не найдена: код использует свою модель .tgs, которая не загружена на этом устройстве.",
+ 		"Model size": "Размер модели",
++		"Money is locked": "Раздел «Деньги» заблокирован",
++		"Money is off": "Раздел «Деньги» выключен",
+ 		"Money is turned off in tele settings.": "Раздел «Деньги» выключен в настройках tele.",
+ 		"More": "Ещё",
+ 		"More actions": "Другие действия",
+@@ -1456,6 +1460,7 @@
+ 		"Names and badges": "Имена и значки",
+ 		"Names instead of phone numbers in chats": "Имена вместо номеров телефонов в чатах",
+ 		"Need attention": "Требуют внимания",
++		"Needs tele %1 or newer.": "Нужен tele %1 или новее.",
+ 		"Needs the passcode lock at startup, turning it off deletes the chats.": "Нужен код-пароль при запуске; если его отключить, секретные чаты удалятся.",
+ 		"Never block screen capture": "Никогда не блокировать захват экрана",
+ 		"Never ghost": "Всегда выключен",
+@@ -1926,6 +1931,7 @@
+ 		"See the files and text you drop or paste into chats and handle them instead of tele.": "Видеть файлы и текст, которые вы перетаскиваете или вставляете в чаты, и обрабатывать их вместо tele.",
+ 		"See these updates: %1.": "Получать события: %1.",
+ 		"See you tomorrow?": "Увидимся завтра?",
++		"See your Money balance, wallet address and incoming transfers.": "Видеть баланс в разделе «Деньги», адрес кошелька и входящие переводы.",
+ 		"See your calls, answer, decline or start them, mute you.": "Видеть ваши звонки, отвечать на них, отклонять или начинать их, выключать ваш микрофон.",
+ 		"See your other accounts in tele and switch between them.": "Видеть другие ваши аккаунты в tele и переключаться между ними.",
+ 		"See, change or block every link you open.": "Видеть, изменять или блокировать каждую ссылку, которую вы открываете.",
+@@ -2547,6 +2553,8 @@
+ 		"an earlier message": "более раннее сообщение",
+ 		"an update": "обновлением",
+ 		"an update or new_message, edit_message, delete_message": "обновлением или new_message, edit_message, delete_message",
++		"app scripts can't use custom emoji icons": "скрипты приложения не могут использовать значки из пользовательских эмодзи",
++		"app scripts use tg.account(id) for this": "скрипты приложения используют для этого tg.account(id)",
+ 		"application/x-qt-windows-mime;value=\"%1\"": "application/x-qt-windows-mime;value=\"%1\"",
+ 		"asks for your password": "запрашивает ваш пароль",
+ 		"async code": "асинхронный код",
+@@ -2656,6 +2664,7 @@
+ 		"flags is an object of booleans": "flags — объект с логическими значениями",
+ 		"flags.%1 is a boolean": "flags.%1 — логическое значение",
+ 		"font family": "семейство шрифтов",
++		"for the whole app": "для всего приложения",
+ 		"form-data; name=\"dump\"; filename=\"%1\"": "form-data; name=\"dump\"; filename=\"%1\"",
+ 		"forward messages": "пересылать сообщения",
+ 		"forward text: ": "текст при пересылке: ",
+@@ -2806,6 +2815,7 @@
+ 		"requests your location": "запрашивает вашу геопозицию",
+ 		"requests your phone number": "запрашивает ваш номер телефона",
+ 		"requests: %1, up to %2": "запрашивает: %1, до %2",
++		"requires is { tele: <release number> }": "requires должен быть { tele: <номер выпуска> }",
+ 		"response is too large": "ответ слишком большой",
+ 		"returned nothing without calling next()": "ничего не вернул и не вызвал next()",
+ 		"returned null": "вернул null",
+@@ -2817,6 +2827,8 @@
+ 			"few": "числа округлены до %1 знаков после запятой",
+ 			"many": "числа округлены до %1 знаков после запятой"
+ 		},
++		"scope is 'account' or 'app'": "scope должен быть 'account' или 'app'",
++		"scope isn't 'app' any more, reload the script": "scope больше не 'app', перезагрузите скрипт",
+ 		"search provider": "поставщик поиска",
+ 		"secret chat": "секретный чат",
+ 		"secret words": "секретные слова",
+@@ -2930,6 +2942,7 @@
+ 		"this bot": "этот бот",
+ 		"this chat doesn't offer sending as that peer": "этот чат не позволяет отправлять от имени этого профиля",
+ 		"this happened in another version": "это произошло в другой версии",
++		"this isn't a video tele can read": "tele не может прочитать это видео",
+ 		"this local message was removed": "это локальное сообщение удалено",
+ 		"this page was disposed": "эта страница уже закрыта",
+ 		"timed out": "время ожидания истекло",
+@@ -2972,6 +2985,7 @@
+ 		"version %1": "версия %1",
+ 		"video message": "видеосообщение",
+ 		"voice message": "голосовое сообщение",
++		"vote in polls and check off checklists": "голосовать в опросах и отмечать пункты списков задач",
+ 		"waiting for approval of %1": "ожидает подтверждения разрешений: %1",
+ 		"web app": "веб-приложение",
+ 		"web app: ": "мини-приложение: ",
+@@ -2979,6 +2993,7 @@
+ 		"widget menu item": "пункт меню виджета",
+ 		"widget row": "строка виджета",
+ 		"window paint and present %1 ms avg / %2 max over %3 updates": "window paint and present %1 ms avg / %2 max over %3 updates",
++		"write scope: 'app' as a string in defineScript({ ... })": "укажите scope: 'app' строкой в defineScript({ ... })",
+ 		"you must be the owner": "вы должны быть владельцем",
+ 		"yyyy-MM-dd HH:mm": "yyyy-MM-dd HH:mm",
+ 		"zero width": "нулевая ширина",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index b8ccd32714f36705c805b4df1a6128175fbbc365..92209688a22a3d23c425987d9df91aa37ec5c340 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -523,7 +523,7 @@
+ 		"Accounts left out of the app's unread count.": "Акаунти, що не враховуються в лічильнику непрочитаних.",
+ 		"Accounts, sessions, drafts and cached tele server data are never exported.": "Акаунти, сеанси, чернетки й кеш даних сервера tele ніколи не експортуються.",
+ 		"Act as you: %1.": "Діяти від вашого імені: %1.",
+-		"Act as you: send, edit, delete and forward messages, react, read chats, type, change drafts and notification settings and post stories (not your gifts: they need their own grant).": "Діяти від вашого імені: надсилати, редагувати, видаляти й пересилати повідомлення, ставити реакції, читати чати, друкувати, змінювати чернетки й налаштування сповіщень і публікувати історії (крім ваших подарунків: для них потрібен окремий дозвіл).",
++		"Act as you: send, edit, delete and forward messages, react, read chats, type, change drafts and notification settings, post stories and vote in polls (not your gifts: they need their own grant).": "Діяти від вашого імені: надсилати, редагувати, видаляти й пересилати повідомлення, ставити реакції, читати чати, друкувати, змінювати чернетки й налаштування сповіщень, публікувати історії й голосувати в опитуваннях (крім ваших подарунків: для них потрібен окремий дозвіл).",
+ 		"Add": "Додати",
+ 		"Add a link preview…": "Додати попередній перегляд посилання…",
+ 		"Add alias": "Додати псевдонім",
+@@ -1170,6 +1170,7 @@
+ 		"HH:mm": "HH:mm",
+ 		"HH:mm:ss": "HH:mm:ss",
+ 		"HH:mm:ss.zzz": "HH:mm:ss.zzz",
++		"Handle Telegram's AI features: see the texts and voice messages you translate, summarize, rewrite or transcribe.": "Виконувати функції ШІ Telegram: бачити тексти й голосові повідомлення, які ви перекладаєте, стисло переказуєте, переписуєте чи розшифровуєте.",
+ 		"Height": "Висота",
+ 		"Hex color": "Колір у hex",
+ 		"Hidden from the profile": "Приховано в профілі",
+@@ -1269,6 +1270,7 @@
+ 		"It asks for nothing.": "Він нічого не просить.",
+ 		"It asks for the same grants.": "Він просить ті самі дозволи.",
+ 		"It can't be a sticker: %1.": "Не підходить для стікера: %1.",
++		"It runs for the whole app and can use every account with these grants.": "Він працює для всього застосунку і з цими дозволами може діяти в будь-якому акаунті.",
+ 		"It waits for your approval of them before it runs again.": "Він не запуститься знову, доки ви їх не підтвердите.",
+ 		"It's bigger than %1 MB.": "Він більший за %1 МБ.",
+ 		"It's up to date.": "Оновлень немає.",
+@@ -1428,6 +1430,8 @@
+ 		"Model name": "Назва моделі",
+ 		"Model not found: the code uses a custom .tgs model that isn't loaded on this device.": "Модель не знайдено: код використовує власну модель .tgs, яку не завантажено на цьому пристрої.",
+ 		"Model size": "Розмір моделі",
++		"Money is locked": "Money заблоковано",
++		"Money is off": "Money вимкнено",
+ 		"Money is turned off in tele settings.": "Money вимкнено в налаштуваннях tele.",
+ 		"More": "Більше",
+ 		"More actions": "Інші дії",
+@@ -1456,6 +1460,7 @@
+ 		"Names and badges": "Імена та значки",
+ 		"Names instead of phone numbers in chats": "Імена замість номерів телефонів у чатах",
+ 		"Need attention": "Потребують уваги",
++		"Needs tele %1 or newer.": "Потрібен tele %1 або новіший.",
+ 		"Needs the passcode lock at startup, turning it off deletes the chats.": "Потрібне блокування кодом доступу під час запуску; якщо вимкнути, чати буде видалено.",
+ 		"Never block screen capture": "Ніколи не блокувати захоплення екрана",
+ 		"Never ghost": "Завжди вимкнено",
+@@ -1926,6 +1931,7 @@
+ 		"See the files and text you drop or paste into chats and handle them instead of tele.": "Бачити файли й текст, які ви перетягуєте або вставляєте в чати, і обробляти їх замість tele.",
+ 		"See these updates: %1.": "Бачити ці оновлення: %1.",
+ 		"See you tomorrow?": "Побачимося завтра?",
++		"See your Money balance, wallet address and incoming transfers.": "Бачити баланс Money, адресу гаманця й вхідні перекази.",
+ 		"See your calls, answer, decline or start them, mute you.": "Бачити ваші дзвінки, відповідати на них, відхиляти або починати їх, вимикати ваш мікрофон.",
+ 		"See your other accounts in tele and switch between them.": "Бачити ваші інші акаунти в tele й перемикатися між ними.",
+ 		"See, change or block every link you open.": "Бачити, змінювати або блокувати кожне посилання, яке ви відкриваєте.",
+@@ -2547,6 +2553,8 @@
+ 		"an earlier message": "давніше повідомлення",
+ 		"an update": "оновленням",
+ 		"an update or new_message, edit_message, delete_message": "оновленням або new_message, edit_message, delete_message",
++		"app scripts can't use custom emoji icons": "скрипти застосунку не можуть використовувати значки з власних емодзі",
++		"app scripts use tg.account(id) for this": "скрипти застосунку використовують для цього tg.account(id)",
+ 		"application/x-qt-windows-mime;value=\"%1\"": "application/x-qt-windows-mime;value=\"%1\"",
+ 		"asks for your password": "запитує ваш пароль",
+ 		"async code": "асинхронний код",
+@@ -2656,6 +2664,7 @@
+ 		"flags is an object of booleans": "flags — об'єкт із логічними значеннями",
+ 		"flags.%1 is a boolean": "flags.%1 — логічне значення",
+ 		"font family": "сімейство шрифтів",
++		"for the whole app": "для всього застосунку",
+ 		"form-data; name=\"dump\"; filename=\"%1\"": "form-data; name=\"dump\"; filename=\"%1\"",
+ 		"forward messages": "пересилати повідомлення",
+ 		"forward text: ": "текст під час пересилання: ",
+@@ -2806,6 +2815,7 @@
+ 		"requests your location": "запитує вашу геопозицію",
+ 		"requests your phone number": "запитує ваш номер телефону",
+ 		"requests: %1, up to %2": "запитує: %1, до %2",
++		"requires is { tele: <release number> }": "requires має бути { tele: <номер випуску> }",
+ 		"response is too large": "відповідь завелика",
+ 		"returned nothing without calling next()": "нічого не повернув і не викликав next()",
+ 		"returned null": "повернув null",
+@@ -2817,6 +2827,8 @@
+ 			"few": "числа округлено до %1 знаків після коми",
+ 			"many": "числа округлено до %1 знаків після коми"
+ 		},
++		"scope is 'account' or 'app'": "scope має бути 'account' або 'app'",
++		"scope isn't 'app' any more, reload the script": "scope більше не 'app', перезавантажте скрипт",
+ 		"search provider": "постачальник пошуку",
+ 		"secret chat": "секретний чат",
+ 		"secret words": "секретні слова",
+@@ -2930,6 +2942,7 @@
+ 		"this bot": "цей бот",
+ 		"this chat doesn't offer sending as that peer": "цей чат не дозволяє надсилати від імені цього профілю",
+ 		"this happened in another version": "це сталося в іншій версії",
++		"this isn't a video tele can read": "tele не може прочитати це відео",
+ 		"this local message was removed": "це локальне повідомлення видалено",
+ 		"this page was disposed": "ця сторінка вже закрита",
+ 		"timed out": "час очікування вичерпано",
+@@ -2972,6 +2985,7 @@
+ 		"version %1": "версія %1",
+ 		"video message": "відеоповідомлення",
+ 		"voice message": "голосове повідомлення",
++		"vote in polls and check off checklists": "голосувати в опитуваннях і відмічати пункти списків завдань",
+ 		"waiting for approval of %1": "очікує підтвердження дозволів: %1",
+ 		"web app": "міні-застосунок",
+ 		"web app: ": "міні-застосунок: ",
+@@ -2979,6 +2993,7 @@
+ 		"widget menu item": "пункт меню віджета",
+ 		"widget row": "рядок віджета",
+ 		"window paint and present %1 ms avg / %2 max over %3 updates": "window paint and present %1 ms avg / %2 max over %3 updates",
++		"write scope: 'app' as a string in defineScript({ ... })": "вкажіть scope: 'app' рядком у defineScript({ ... })",
+ 		"you must be the owner": "ви маєте бути власником",
+ 		"yyyy-MM-dd HH:mm": "yyyy-MM-dd HH:mm",
+ 		"zero width": "нульова ширина",
+diff --git a/Telegram/SourceFiles/core/application.cpp b/Telegram/SourceFiles/core/application.cpp
+index f9f557d06c3e4e00744c83cea93a6c2992b26bd4..9d4cb239a3013cb7892651cef19180b9322a5775 100644
+--- a/Telegram/SourceFiles/core/application.cpp
++++ b/Telegram/SourceFiles/core/application.cpp
+@@ -125,6 +125,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_start_menu.h"
+ #include "tele/tele_silent.h"
+ #include "tele/tele_window_corners.h"
++#include "tele/scripting/tele_script_hooks.h"
+ 
+ #include <QtCore/QStandardPaths>
+ #include <QtCore/QMimeDatabase>
+@@ -280,6 +281,7 @@ void Application::closeAdditionalWindows() {
+ }
+ 
+ Application::~Application() {
++	Tele::Scripting::FinishAppScripts();
+ 	if (_savedWindows) {
+ 		_savedWindows->writeNow();
+ 	}
+@@ -395,6 +397,7 @@ void Application::run() {
+ 	Tele::StartSilent();
+ 	Tele::StartAppIcons(_lifetime);
+ 	Tele::StartRoundedWindowCorners();
++	Tele::Scripting::StartAppScripts(_lifetime);
+ 
+ 	if (MediaControlsManager::Supported()) {
+ 		_mediaControlsManager = std::make_unique<MediaControlsManager>();
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_box.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_box.cpp
+index 224c58b11c144826d8c5edc909ebdbfd86b11285..d342925826536dd74460b77848f51da8a48a4a78 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_box.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_box.cpp
+@@ -39,6 +39,7 @@ namespace {
+ 		{ "notify", u"change notification settings"_q },
+ 		{ "stories", u"stories"_q },
+ 		{ "gifts", u"gifts"_q },
++		{ "polls", u"vote in polls and check off checklists"_q },
+ 	};
+ 	const auto i = ranges::find(titles, scope, [](const auto &pair) {
+ 		return pair.first;
+@@ -75,8 +76,8 @@ struct Group {
+ 			Capability::AccountWrite,
+ 			Lower(u"Act as you: send, edit, delete and forward messages, "
+ 				"react, read chats, type, change drafts and notification "
+-				"settings and post stories (not your gifts: they need "
+-				"their own grant)."_q),
++				"settings, post stories and vote in polls (not your gifts: "
++				"they need their own grant)."_q),
+ 			Lower(u"Act as you: %1."_q),
+ 		},
+ 		{
+@@ -221,6 +222,19 @@ struct Group {
+ 			ProtectionLine(),
+ 			QString(),
+ 		},
++		{
++			Capability::AiProvide,
++			Lower(u"Handle Telegram's AI features: see the texts and voice "
++				"messages you translate, summarize, rewrite or "
++				"transcribe."_q),
++			QString(),
++		},
++		{
++			Capability::MoneyRead,
++			Lower(u"See your Money balance, wallet address and incoming "
++				"transfers."_q),
++			QString(),
++		},
+ 	};
+ }
+ 
+@@ -240,6 +254,8 @@ struct Group {
+ 	case Capability::Accounts:
+ 	case Capability::UiRead:
+ 	case Capability::FsRead:
++	case Capability::AiProvide:
++	case Capability::MoneyRead:
+ 		return true;
+ 	default:
+ 		return false;
+@@ -274,7 +290,8 @@ struct Group {
+ 
+ [[nodiscard]] TextWithEntities Describe(
+ 		const QString &name,
+-		const QStringList &requested) {
++		const QStringList &requested,
++		bool app) {
+ 	auto error = QString();
+ 	const auto permissions = Permissions::Parse(requested, error);
+ 	const auto &grants = permissions.grants();
+@@ -321,6 +338,11 @@ struct Group {
+ 		result.append(u"\n\n"_q).append(Ui::Text::Bold(Lower(
+ 			u"This script can read your data and send it to the internet."_q)));
+ 	}
++	if (app && permissions.any(Capability::Accounts)) {
++		result.append(u"\n\n"_q).append(Ui::Text::Bold(Lower(
++			u"It runs for the whole app and can use every account with "
++			"these grants."_q)));
++	}
+ 	return result;
+ }
+ 
+@@ -336,7 +358,7 @@ void ShowScriptApproval(
+ 		return;
+ 	}
+ 	auto box = Ui::MakeConfirmBox({
+-		.text = Describe(i->name, i->requested),
++		.text = Describe(i->name, i->requested, i->app),
+ 		.confirmed = [=](Fn<void()> close) {
+ 			ApproveScript(session, id);
+ 			close();
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_engine.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_engine.cpp
+index 23cef5566c6797d4773d44c217f9346e6de0a950..b7aa8e79faead7712569ed7a493fc6dc7a1354b8 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_engine.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_engine.cpp
+@@ -1661,6 +1661,20 @@ Engine::Engine(
+ 	installGlobals();
+ }
+ 
++Engine::Engine(
++	not_null<Engine*> parent,
++	Fn<void(LogLevel, QString, QByteArray)> log)
++: _entry(parent->_entry)
++, _root(parent->_root)
++, _log(std::move(log))
++, _kind(EngineKind::Script)
++, _parent(parent->_parent ? parent->_parent : parent.get())
++, _rt(parent->_rt) {
++	_ctx = JS_NewContext(_rt);
++	JS_SetContextOpaque(_ctx, this);
++	_parent->unbudgeted([=] { installGlobals(); });
++}
++
+ Engine::~Engine() {
+ 	auto timers = base::take(_timers);
+ 	for (auto &[id, timer] : timers) {
+@@ -1671,8 +1685,24 @@ Engine::~Engine() {
+ 		JS_FreeValue(_ctx, promise);
+ 		JS_FreeValue(_ctx, reason);
+ 	}
++	JS_SetContextOpaque(_ctx, nullptr);
+ 	JS_FreeContext(_ctx);
+-	JS_FreeRuntime(_rt);
++	if (!_parent) {
++		JS_FreeRuntime(_rt);
++	}
++}
++
++void Engine::unbudgeted(Fn<void()> callback) {
++	if (_parent) {
++		_parent->unbudgeted(std::move(callback));
++		return;
++	}
++	const auto started = crl::now();
++	const auto deadline = std::exchange(_deadline, 0);
++	callback();
++	if (deadline && _depth) {
++		_deadline = deadline + (crl::now() - started);
++	}
+ }
+ 
+ JSContext *Engine::ctx() const {
+@@ -1728,7 +1758,10 @@ int Engine::Interrupt(JSContext *ctx, void *opaque) {
+ }
+ 
+ void Engine::enter(crl::time budget) {
+-	if (!_depth++) {
++	if (_parent) {
++		_parent->enter(budget);
++		return;
++	} else if (!_depth++) {
+ 		JS_UpdateStackTop(_rt);
+ 		_deadline = (budget && _kind == EngineKind::Script)
+ 			? (crl::now() + budget)
+@@ -1737,7 +1770,10 @@ void Engine::enter(crl::time budget) {
+ }
+ 
+ void Engine::leave() {
+-	if (!--_depth) {
++	if (_parent) {
++		_parent->leave();
++		return;
++	} else if (!--_depth) {
+ 		_deadline = 0;
+ 	}
+ }
+@@ -1959,6 +1995,10 @@ JSValue Engine::call(
+ }
+ 
+ void Engine::drain(bool flush) {
++	if (_parent) {
++		_parent->drain(flush);
++		return;
++	}
+ 	enter(kDrainBudget);
+ 	const auto bounded = (_kind == EngineKind::Script);
+ 	for (auto i = 0; i != kMaxJobs; i += bounded ? 1 : 0) {
+@@ -1983,7 +2023,10 @@ void Engine::drain(bool flush) {
+ }
+ 
+ void Engine::rejected(JSValueConst promise, JSValueConst reason, bool handled) {
+-	if (!handled) {
++	if (_parent) {
++		_parent->rejected(promise, reason, handled);
++		return;
++	} else if (!handled) {
+ 		_rejected.emplace_back(
+ 			JS_DupValue(_ctx, promise),
+ 			JS_DupValue(_ctx, reason));
+@@ -2000,6 +2043,10 @@ void Engine::rejected(JSValueConst promise, JSValueConst reason, bool handled) {
+ }
+ 
+ void Engine::flushRejections() {
++	if (_parent) {
++		_parent->flushRejections();
++		return;
++	}
+ 	for (auto &[promise, reason] : base::take(_rejected)) {
+ 		log(
+ 			LogLevel::Fault,
+@@ -2408,6 +2455,9 @@ JSValue Engine::Console(
+ 		JSValueConst *argv,
+ 		int magic) {
+ 	const auto engine = EngineOf(ctx);
++	if (!engine) {
++		return JS_UNDEFINED;
++	}
+ 	auto global = JS_GetGlobalObject(ctx);
+ 	auto format = JS_GetPropertyStr(ctx, global, "__teleFormat");
+ 	JS_FreeValue(ctx, global);
+@@ -2459,6 +2509,9 @@ JSValue Engine::SetTimer(
+ 		return JS_EXCEPTION;
+ 	}
+ 	const auto engine = EngineOf(ctx);
++	if (!engine) {
++		return JS_ThrowInternalError(ctx, "the script was stopped");
++	}
+ 	const auto repeat = (magic == 1);
+ 	const auto id = ++engine->_timerId;
+ 	auto &timer = engine->_timers[id];
+@@ -2486,6 +2539,9 @@ JSValue Engine::ClearTimer(
+ 		return JS_UNDEFINED;
+ 	}
+ 	const auto engine = EngineOf(ctx);
++	if (!engine) {
++		return JS_UNDEFINED;
++	}
+ 	const auto i = engine->_timers.find(id);
+ 	if (i != end(engine->_timers)) {
+ 		auto function = i->second.function;
+@@ -2532,7 +2588,10 @@ JSValue Engine::DefineScript(
+ 		return JS_ThrowTypeError(ctx, "defineScript needs a setup function");
+ 	}
+ 	auto name = JS_GetPropertyStr(ctx, argv[0], "name");
+-	const auto named = JS_IsString(name);
++	const auto named = JS_IsString(name)
++		|| (JS_IsObject(name)
++			&& !JS_IsArray(name)
++			&& !JS_IsFunction(ctx, name));
+ 	JS_FreeValue(ctx, name);
+ 	if (!named) {
+ 		return JS_ThrowTypeError(ctx, "defineScript needs a name");
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_engine.h b/Telegram/SourceFiles/tele/scripting/tele_script_engine.h
+index 05964489b64e81d5e89c8b923b1eeb228343ed73..1f79b4d3d768c76dd4ace3824506b537afa519fc 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_engine.h
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_engine.h
+@@ -33,6 +33,9 @@ public:
+ 		QString root,
+ 		Fn<void(LogLevel, QString, QByteArray)> log,
+ 		EngineKind kind = EngineKind::Script);
++	Engine(
++		not_null<Engine*> parent,
++		Fn<void(LogLevel, QString, QByteArray)> log);
+ 	~Engine();
+ 
+ 	Engine(const Engine &) = delete;
+@@ -64,6 +67,7 @@ public:
+ 		const QByteArray &code,
+ 		QString &error);
+ 	[[nodiscard]] JSValue evaluate(const QByteArray &code, crl::time budget);
++	void unbudgeted(Fn<void()> callback);
+ 
+ public:
+ 	void rejected(JSValueConst promise, JSValueConst reason, bool handled);
+@@ -143,6 +147,7 @@ private:
+ 	const QString _root;
+ 	const Fn<void(LogLevel, QString, QByteArray)> _log;
+ 	const EngineKind _kind;
++	Engine *const _parent = nullptr;
+ 	JSRuntime *_rt = nullptr;
+ 	JSContext *_ctx = nullptr;
+ 	crl::time _deadline = 0;
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_hooks.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_hooks.cpp
+index 37c273947b1e513ced5efe2b8ade526e8289d2c5..24713ef729f2351be5f6d6aeae3ed14df4039323 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_hooks.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_hooks.cpp
+@@ -1,5 +1,6 @@
+ #include "tele/scripting/tele_script_messages.h"
+ #include "tele/scripting/tele_script_hooks.h"
++#include "tele/scripting/tele_script_ai.h"
+ #include "tele/tele_launch_flags.h"
+ #include "tele/tele_notices.h"
+ #include "tele/tele_options.h"
+@@ -11,6 +12,9 @@
+ #include "window/window_controller.h"
+ #include "window/notifications_manager.h"
+ #include "data/data_thread.h"
++#include "data/data_forum_topic.h"
++#include "data/data_saved_sublist.h"
++#include "tele/scripting/tele_script_chatui.h"
+ #include "core/click_handler_types.h"
+ #include "core/application.h"
+ 
+@@ -35,12 +39,14 @@
+ #include "styles/style_menu_icons.h"
+ #include "base/weak_ptr.h"
+ #include "mtproto/sender.h"
++#include "main/main_domain.h"
+ #include "main/main_session.h"
+ #include "mtproto/mtp_instance.h"
+ #include "storage/details/storage_file_utilities.h"
+ #include "storage/serialize_common.h"
+ #include "storage/storage_account.h"
+ #include "tele/scripting/tele_script_instance.h"
++#include "tele/scripting/tele_script_package.h"
+ #include "tele/scripting/tele_script_permissions.h"
+ #include "tele/scripting/tele_script_storage.h"
+ #include "tele/scripting/tele_script_tl.h"
+@@ -72,6 +78,7 @@ namespace {
+ using namespace Storage::details;
+ 
+ constexpr auto kMagic = quint32(0x7E1E5C21);
++constexpr auto kAppMagic = quint32(0x7E1E5C23);
+ constexpr auto kVersion = qint32(3);
+ constexpr auto kMaxGranted = 256;
+ constexpr auto kMaxEntries = quint32(4096);
+@@ -327,6 +334,18 @@ struct PeekedScript {
+ 			result.meta.icon = value;
+ 		} else if (key == u"homepage"_q) {
+ 			result.meta.homepage = value;
++		} else if (key == u"scope"_q) {
++			result.meta.app = (value == u"app"_q);
++		}
++	};
++	auto object = QString();
++	auto innerKey = QString();
++	auto innerExpect = false;
++	const auto assignInner = [&](const QString &value) {
++		if (object == u"name"_q) {
++			result.meta.names.emplace_back(innerKey, value);
++		} else if (object == u"description"_q) {
++			result.meta.descriptions.emplace_back(innerKey, value);
+ 		}
+ 	};
+ 	const auto size = int(text.size());
+@@ -389,6 +408,46 @@ struct PeekedScript {
+ 				expectValue = false;
+ 			} else if (depth == 2 && inGrants && !value.isEmpty()) {
+ 				result.grants.push_back(value);
++			} else if (depth == 2 && !object.isEmpty() && !innerExpect) {
++				const auto colon = nextSolid(i + 1);
++				if (colon < size && text[colon] == ':') {
++					innerKey = value;
++					innerExpect = true;
++					previous = ':';
++					i = colon;
++				}
++			} else if (depth == 2 && !object.isEmpty()) {
++				assignInner(value);
++				innerExpect = false;
++			}
++			continue;
++		} else if (depth == 2
++			&& !object.isEmpty()
++			&& (c.isLetterOrNumber() || c == '_' || c == '$')) {
++			auto end = i;
++			while (end < size
++				&& (text[end].isLetterOrNumber()
++					|| text[end] == '_'
++					|| text[end] == '$')) {
++				++end;
++			}
++			const auto word = text.mid(i, end - i);
++			const auto colon = nextSolid(end);
++			if (!innerExpect && c.isLetter() && colon < size
++				&& text[colon] == ':') {
++				innerKey = word;
++				innerExpect = true;
++				previous = ':';
++				i = colon;
++			} else {
++				if (innerExpect
++					&& object == u"requires"_q
++					&& innerKey == u"tele"_q) {
++					result.meta.tele = word.toInt();
++				}
++				innerExpect = false;
++				previous = 'x';
++				i = end - 1;
+ 			}
+ 			continue;
+ 		} else if (depth == 1 && (c.isLetter() || c == '_' || c == '$')) {
+@@ -415,6 +474,14 @@ struct PeekedScript {
+ 		} else if (c == '{' || c == '[' || c == '(') {
+ 			if (depth == 1 && c == '[' && expectValue && key == u"grants"_q) {
+ 				inGrants = true;
++			} else if (depth == 1
++				&& c == '{'
++				&& expectValue
++				&& (key == u"name"_q
++					|| key == u"description"_q
++					|| key == u"requires"_q)) {
++				object = key;
++				innerExpect = false;
+ 			}
+ 			++depth;
+ 			expectValue = false;
+@@ -423,15 +490,38 @@ struct PeekedScript {
+ 				break;
+ 			} else if (depth == 1) {
+ 				inGrants = false;
++				object = QString();
+ 			}
+ 		} else if (c == ',' && depth == 1) {
+ 			expectValue = false;
++		} else if (c == ',' && depth == 2) {
++			innerExpect = false;
+ 		}
+ 		previous = c;
+ 	}
++	if (result.name.isEmpty()) {
++		result.name = PickLocalized(result.meta.names, QString());
++	}
++	if (result.meta.description.isEmpty()) {
++		result.meta.description = PickLocalized(
++			result.meta.descriptions,
++			QString());
++	}
+ 	return result;
+ }
+ 
++[[nodiscard]] QString SourceVersion(const QByteArray &content, bool package) {
++	if (IsScriptPackage(content) != package) {
++		return QString();
++	} else if (!package) {
++		return PeekText(content).meta.version;
++	}
++	const auto read = ReadScriptPackage(content);
++	return read.error.isEmpty()
++		? PeekText(ScriptPackageEntry(read)).meta.version
++		: QString();
++}
++
+ [[nodiscard]] PeekedScript PeekScript(const QString &path) {
+ 	auto file = QFile(path);
+ 	return file.open(QIODevice::ReadOnly)
+@@ -439,6 +529,33 @@ struct PeekedScript {
+ 		: PeekedScript();
+ }
+ 
++[[nodiscard]] bool IsAppScript(const ScriptFile &file) {
++	struct Cached {
++		QString stamp;
++		bool app = false;
++	};
++	static auto cache = base::flat_map<QString, Cached>();
++	const auto stamp = Stamp(file.entry);
++	auto &cached = cache[file.entry];
++	if (cached.stamp.isEmpty() || cached.stamp != stamp) {
++		cached = Cached{
++			.stamp = stamp,
++			.app = PeekScript(file.entry).meta.app,
++		};
++	}
++	return cached.app;
++}
++
++[[nodiscard]] std::vector<ScriptFile> ScanScope(
++		const QString &folder,
++		bool app) {
++	auto result = Scan(folder);
++	result.erase(ranges::remove_if(result, [&](const ScriptFile &file) {
++		return IsAppScript(file) != app;
++	}), end(result));
++	return result;
++}
++
+ struct ParsedVersion {
+ 	std::vector<qint64> numbers;
+ 	QStringList prerelease;
+@@ -619,8 +736,8 @@ void Updates::check(const QString &only, Fn<void(QString)> done) {
+ 	for (const auto &pair : Folder().sources) {
+ 		const auto id = pair.first;
+ 		const auto &source = pair.second;
+-		if ((!only.isEmpty() && id != only)
+-			|| !QFileInfo(folder.absoluteFilePath(id)).isFile()) {
++		const auto installed = QFileInfo(folder.absoluteFilePath(id));
++		if ((!only.isEmpty() && id != only) || !installed.exists()) {
+ 			continue;
+ 		} else if (!done) {
+ 			const auto i = _checked.find(id);
+@@ -633,7 +750,11 @@ void Updates::check(const QString &only, Fn<void(QString)> done) {
+ 		_checked[id] = now;
+ 		started = true;
+ 		const auto url = source.url;
+-		Fetch(&_network, QUrl(url), source.etag, kMaxUpdateSize, crl::guard(
++		const auto package = installed.isDir();
++		const auto limit = package
++			? kScriptPackageDownloadLimit
++			: kMaxUpdateSize;
++		Fetch(&_network, QUrl(url), source.etag, limit, crl::guard(
+ 			this,
+ 			[=](ScriptDownload result) {
+ 				_checking.remove(id);
+@@ -645,8 +766,9 @@ void Updates::check(const QString &only, Fn<void(QString)> done) {
+ 					const auto i = sources.find(id);
+ 					if (i != end(sources) && i->second.url == url) {
+ 						i->second.etag = result.etag;
+-						i->second.latest = PeekText(
+-							result.content).meta.version;
++						i->second.latest = SourceVersion(
++							result.content,
++							package);
+ 						WriteSettings();
+ 						Folder().sourcesChanged.fire({});
+ 					}
+@@ -772,15 +894,25 @@ void ApplySend(Api::SendAction &action, const SendData &data, MsgId was) {
+ 		std::size_t(size) * sizeof(mtpPrime));
+ }
+ 
++[[nodiscard]] rpl::event_stream<> &AccountsChanged() {
++	static auto result = rpl::event_stream<>();
++	return result;
++}
++
+ class Host final : public base::has_weak_ptr {
+ public:
+-	explicit Host(not_null<Main::Session*> session);
++	explicit Host(Main::Session *session);
+ 	~Host();
+ 
+ 	void rescan();
+ 	[[nodiscard]] static Host *Find(not_null<MTP::Instance*> instance);
+ 	[[nodiscard]] static Host *Find(not_null<Main::Session*> session);
++	[[nodiscard]] static Host *App();
+ 	static void RefreshAll();
++	[[nodiscard]] bool has(const QString &id) const;
++	[[nodiscard]] std::unique_ptr<Instance> attach(
++		not_null<Instance*> app,
++		Fn<void()> gone);
+ 
+ 	[[nodiscard]] bool beforeSend(
+ 		mtpRequestId requestId,
+@@ -840,51 +972,61 @@ public:
+ 	[[nodiscard]] std::vector<ScriptCommandRow> commands(
+ 			not_null<PeerData*> peer) const {
+ 		auto result = std::vector<ScriptCommandRow>();
+-		for (const auto &entry : _entries) {
+-			if (const auto instance = entry.instance.get()) {
+-				for (const auto &command : instance->commands(peer)) {
+-					result.push_back({
+-						.name = command.name,
+-						.description = command.description,
+-						.args = command.args,
+-						.script = instance->name(),
+-					});
+-				}
++		for (const auto &[id, instance] : instances()) {
++			for (const auto &command : instance->commands(peer)) {
++				result.push_back({
++					.name = command.name,
++					.description = command.description,
++					.args = command.args,
++					.script = instance->name(),
++				});
+ 			}
+ 		}
+ 		return result;
+ 	}
+ 	[[nodiscard]] bool runCommand(
+ 			not_null<PeerData*> peer,
++			Data::Thread *thread,
+ 			const QString &name,
+ 			const QString &args,
+ 			const QString &full,
+ 			Fn<void(TextWithTags)> setText) {
+-		for (const auto &entry : _entries) {
+-			const auto instance = entry.instance.get();
+-			if (!instance) {
+-				continue;
+-			}
++		for (const auto &[id, instance] : instances()) {
+ 			for (const auto &command : instance->commands(peer)) {
+ 				if (command.name != name) {
+ 					continue;
+ 				}
+ 				const auto weak = base::make_weak(this);
+ 				const auto history = peer->owner().history(peer);
+-				instance->runCommand(command.id, args, full, peer, setText, [=](
+-						std::optional<TextWithTags> text,
+-						bool failed) {
+-					crl::on_main(weak, [=] {
+-						if (failed) {
+-							setText(TextWithTags{ full });
+-						} else if (text && !text->text.trimmed().isEmpty()) {
+-							auto message = Api::MessageToSend(
+-								Api::SendAction(history));
+-							message.textWithTags = *text;
+-							_session->api().sendMessage(std::move(message));
+-						}
++				const auto topic = thread ? thread->asTopic() : nullptr;
++				const auto sublist = thread ? thread->asSublist() : nullptr;
++				const auto target = base::make_weak(thread
++					? not_null<Data::Thread*>(thread)
++					: not_null<Data::Thread*>(history));
++				instance->runCommand(
++					command.id,
++					args,
++					full,
++					peer,
++					topic ? topic->rootId() : MsgId(),
++					sublist ? sublist->sublistPeer()->id : PeerId(),
++					setText,
++					[=](std::optional<TextWithTags> text, bool failed) {
++						crl::on_main(weak, [=] {
++							const auto to = target.get();
++							if (failed) {
++								setText(TextWithTags{ full });
++							} else if (to
++								&& text
++								&& !text->text.trimmed().isEmpty()) {
++								auto message = Api::MessageToSend(
++									Api::SendAction(not_null(to)));
++								message.textWithTags = *text;
++								to->session().api().sendMessage(
++									std::move(message));
++							}
++						});
+ 					});
+-				});
+ 				return true;
+ 			}
+ 		}
+@@ -969,9 +1111,18 @@ private:
+ 		crl::time toasted = 0;
+ 	};
+ 
++	struct Attached {
++		not_null<Instance*> instance;
++		Fn<void()> gone;
++	};
++
+ 	[[nodiscard]] static base::flat_map<
+ 		not_null<MTP::Instance*>,
+ 		not_null<Host*>> &Registry();
++	[[nodiscard]] static Host *&AppHost();
++	void detach(not_null<Instance*> instance);
++	[[nodiscard]] auto instances() const
++		-> std::vector<std::pair<QString, not_null<Instance*>>>;
+ 
+ 	void refresh();
+ 	void scheduleRefresh();
+@@ -1032,20 +1183,26 @@ private:
+ 		int index,
+ 		Fn<void(bool)> done);
+ 
++	[[nodiscard]] std::vector<not_null<Host*>> storageHosts();
+ 	[[nodiscard]] QString directory() const;
++	[[nodiscard]] MTP::AuthKeyPtr key() const;
++	[[nodiscard]] QString fileName() const;
++	[[nodiscard]] quint32 magic() const;
++	[[nodiscard]] quint64 owner() const;
+ 	void read();
+ 	void write() const;
+ 
+-	const not_null<Main::Session*> _session;
+-	const not_null<MTP::Instance*> _mtp;
++	Main::Session *const _session = nullptr;
++	MTP::Instance *const _mtp = nullptr;
+ 	StorageStore _storage;
++	std::vector<Attached> _attached;
+ 	std::vector<Entry> _entries;
+ 	base::flat_map<QString, QStringList> _grants;
+ 	base::flat_set<mtpRequestId> _listened;
+ 	base::flat_set<mtpRequestId> _held;
+ 	std::deque<QueuedUpdate> _updates;
+ 	base::flat_map<PeerId, std::deque<std::shared_ptr<HeldSend>>> _sends;
+-	MTP::Sender _api;
++	std::optional<MTP::Sender> _api;
+ 	std::unique_ptr<QFileSystemWatcher> _watcher;
+ 	base::Timer _refreshTimer;
+ 	base::Timer _pollTimer;
+@@ -1057,14 +1214,19 @@ private:
+ 
+ };
+ 
+-Host::Host(not_null<Main::Session*> session)
++Host::Host(Main::Session *session)
+ : _session(session)
+-, _mtp(&session->mtp())
++, _mtp(session ? &session->mtp() : nullptr)
+ , _storage(session)
+-, _api(&session->mtp())
+ , _refreshTimer([=] { refresh(); })
+ , _pollTimer([=] { poll(); }) {
+-	Registry().emplace(_mtp, this);
++	if (_mtp) {
++		_api.emplace(_mtp);
++		Registry().emplace(_mtp, this);
++		crl::on_main([] { AccountsChanged().fire({}); });
++	} else {
++		AppHost() = this;
++	}
+ 	read();
+ 	Folder().changes.events() | rpl::on_next([=] {
+ 		refresh();
+@@ -1074,17 +1236,30 @@ Host::Host(not_null<Main::Session*> session)
+ }
+ 
+ Host::~Host() {
+-	Registry().remove(_mtp);
++	if (_mtp) {
++		Registry().remove(_mtp);
++	} else if (AppHost() == this) {
++		AppHost() = nullptr;
++	}
+ 	_watcher = nullptr;
+ 	_repl = nullptr;
++	for (const auto &attached : base::take(_attached)) {
++		attached.gone();
++	}
+ 	for (auto &entry : _entries) {
+ 		entry.instance = nullptr;
+ 	}
+-	ForgetMessages(_session);
++	if (_session) {
++		ForgetMessages(_session);
++		crl::on_main([] { AccountsChanged().fire({}); });
++	}
+ }
+ 
+-[[nodiscard]] Window::SessionController *WindowOf(
+-		not_null<Main::Session*> session) {
++[[nodiscard]] Window::SessionController *WindowOf(Main::Session *session) {
++	if (!session) {
++		const auto window = Core::App().activePrimaryWindow();
++		return window ? window->sessionController() : nullptr;
++	}
+ 	auto result = (Window::SessionController*)nullptr;
+ 	for (const auto &window : session->windows()) {
+ 		if (window->isPrimary()) {
+@@ -1125,20 +1300,95 @@ Host *Host::Find(not_null<Main::Session*> session) {
+ 	return nullptr;
+ }
+ 
++Host *&Host::AppHost() {
++	static auto result = (Host*)nullptr;
++	return result;
++}
++
++Host *Host::App() {
++	return AppHost();
++}
++
++bool Host::has(const QString &id) const {
++	return ranges::contains(_entries, id, [](const Entry &e) {
++		return e.file.id;
++	});
++}
++
++std::unique_ptr<Instance> Host::attach(
++		not_null<Instance*> app,
++		Fn<void()> gone) {
++	if (!_session) {
++		return nullptr;
++	}
++	const auto id = app->file().id;
++	auto result = app->makeAccountView(
++		_session,
++		_storage.storage(id),
++		_storage.storage(id + u"\n#local"_q));
++	if (!result) {
++		return nullptr;
++	}
++	const auto raw = result.get();
++	_attached.push_back({ .instance = raw, .gone = std::move(gone) });
++	raw->setDetach(crl::guard(this, [=] {
++		detach(raw);
++	}));
++	return result;
++}
++
++void Host::detach(not_null<Instance*> instance) {
++	_attached.erase(
++		ranges::remove(_attached, instance, &Attached::instance),
++		end(_attached));
++}
++
++auto Host::instances() const
++-> std::vector<std::pair<QString, not_null<Instance*>>> {
++	auto result = std::vector<std::pair<QString, not_null<Instance*>>>();
++	for (const auto &entry : _entries) {
++		if (const auto instance = entry.instance.get()) {
++			result.emplace_back(entry.file.id, instance);
++		}
++	}
++	for (const auto &attached : _attached) {
++		result.emplace_back(attached.instance->file().id, attached.instance);
++	}
++	return result;
++}
++
+ void Host::RefreshAll() {
+ 	Folder().changes.fire({});
+ }
+ 
+ QString Host::directory() const {
++	if (!_session) {
++		return cWorkingDir() + u"tdata/"_q;
++	}
+ 	const auto support = _session->local().supportModePath();
+ 	return QFileInfo(support).absolutePath() + '/';
+ }
+ 
++MTP::AuthKeyPtr Host::key() const {
++	return _session ? _session->local().peekLegacyLocalKey() : AppLocalKey();
++}
++
++QString Host::fileName() const {
++	return _session ? u"tele_scripts"_q : u"tele_app_scripts"_q;
++}
++
++quint32 Host::magic() const {
++	return _session ? kMagic : kAppMagic;
++}
++
++quint64 Host::owner() const {
++	return _session ? _session->uniqueId() : 0;
++}
++
+ void Host::read() {
+ 	auto file = FileReadDescriptor();
+-	const auto key = _session->local().peekLegacyLocalKey();
+-	if (!key
+-		|| !ReadEncryptedFile(file, u"tele_scripts"_q, directory(), key)) {
++	const auto key = this->key();
++	if (!key || !ReadEncryptedFile(file, fileName(), directory(), key)) {
+ 		return;
+ 	}
+ 	auto magic = quint32();
+@@ -1147,10 +1397,10 @@ void Host::read() {
+ 	auto count = quint32();
+ 	file.stream >> magic >> version >> owner >> count;
+ 	if (file.stream.status() != QDataStream::Ok
+-		|| magic != kMagic
++		|| magic != this->magic()
+ 		|| version < 1
+ 		|| version > kVersion
+-		|| owner != _session->uniqueId()
++		|| owner != this->owner()
+ 		|| count > kMaxEntries) {
+ 		return;
+ 	}
+@@ -1177,7 +1427,7 @@ void Host::read() {
+ }
+ 
+ void Host::write() const {
+-	const auto key = _session->local().peekLegacyLocalKey();
++	const auto key = this->key();
+ 	if (!key) {
+ 		return;
+ 	}
+@@ -1190,14 +1440,14 @@ void Host::write() const {
+ 	}
+ 	auto data = EncryptedDescriptor(size);
+ 	data.stream
+-		<< kMagic
++		<< magic()
+ 		<< kVersion
+-		<< quint64(_session->uniqueId())
++		<< owner()
+ 		<< quint32(_grants.size());
+ 	for (const auto &[id, granted] : _grants) {
+ 		data.stream << id << granted;
+ 	}
+-	auto file = FileWriteDescriptor(u"tele_scripts"_q, directory());
++	auto file = FileWriteDescriptor(fileName(), directory());
+ 	file.writeEncrypted(data, key);
+ }
+ 
+@@ -1214,7 +1464,7 @@ void Host::poll() {
+ 	if (_refreshTimer.isActive()) {
+ 		return;
+ 	}
+-	const auto files = Scan(ScriptsFolder());
++	const auto files = ScanScope(ScriptsFolder(), !_session);
+ 	auto same = (files.size() == _entries.size());
+ 	for (auto i = 0; same && i != int(files.size()); ++i) {
+ 		same = (files[i].id == _entries[i].file.id)
+@@ -1278,7 +1528,7 @@ void Host::watch(const std::vector<ScriptFile> &files) {
+ 
+ void Host::refresh() {
+ 	WriteTypings(ScriptsFolder());
+-	const auto files = Scan(ScriptsFolder());
++	const auto files = ScanScope(ScriptsFolder(), !_session);
+ 	auto entries = std::vector<Entry>();
+ 	entries.reserve(files.size());
+ 	for (const auto &file : files) {
+@@ -1326,6 +1576,15 @@ void Host::start(Entry &entry, bool interactive) {
+ 	entry.approval = false;
+ 	entry.requested = QStringList();
+ 	const auto id = entry.file.id;
++	const auto unmet = TeleRequirementError(
++		PeekScript(entry.file.entry).meta.tele);
++	if (!unmet.isEmpty()) {
++		peek(entry);
++		entry.error = unmet;
++		entry.stamps = Collect(entry.file, {});
++		append(id, LogLevel::Warning, u"can't start: "_q + unmet);
++		return;
++	}
+ 	auto instance = std::make_unique<Instance>(
+ 		_session,
+ 		entry.file,
+@@ -1433,11 +1692,9 @@ int Host::emit(
+ 		const QByteArray &payload,
+ 		const QString &target) {
+ 	auto count = 0;
+-	for (const auto &entry : _entries) {
+-		const auto instance = entry.instance.get();
+-		if (!instance
+-			|| entry.file.id == from
+-			|| (!target.isEmpty() && entry.file.id != target)
++	for (const auto &[id, instance] : instances()) {
++		if (id == from
++			|| (!target.isEmpty() && id != target)
+ 			|| !instance->listens(event)) {
+ 			continue;
+ 		}
+@@ -1520,13 +1777,15 @@ void Host::notify(const QString &id, const QString &text) {
+ 	const auto i = ranges::find(_entries, id, [](const Entry &e) {
+ 		return e.file.id;
+ 	});
+-	ScriptNotice(
+-		_session,
+-		(i != end(_entries) && i->instance)
+-			? i->instance->name()
+-			: QFileInfo(id).completeBaseName(),
+-		NoticeTone::Warning,
+-		TextWithEntities{ text });
++	if (_session) {
++		ScriptNotice(
++			_session,
++			(i != end(_entries) && i->instance)
++				? i->instance->name()
++				: QFileInfo(id).completeBaseName(),
++			NoticeTone::Warning,
++			TextWithEntities{ text });
++	}
+ 	const auto now = crl::now();
+ 	if (i != end(_entries)) {
+ 		if (i->toasted && now - i->toasted < kToastMerge) {
+@@ -1537,6 +1796,10 @@ void Host::notify(const QString &id, const QString &text) {
+ 	crl::on_main(this, [=] {
+ 		if (const auto window = WindowOf(_session)) {
+ 			window->showToast(text);
++		} else if (const auto primary = _session
++				? nullptr
++				: Core::App().activePrimaryWindow()) {
++			primary->showToast(text);
+ 		}
+ 	});
+ }
+@@ -1594,19 +1857,33 @@ void Host::revoke(const QString &id, const QString &grant) {
+ }
+ 
+ ScriptStorageUsage Host::storageUsage(const QString &id) {
+-	const auto storage = _storage.storage(id);
+-	const auto locals = _storage.storage(id + u"\n#local"_q);
+-	return {
+-		.keys = int(storage->keys().size()),
+-		.bytes = storage->size(),
+-		.locals = int(locals->keys().size()),
+-		.localBytes = locals->size(),
+-	};
++	auto result = ScriptStorageUsage();
++	for (const auto host : storageHosts()) {
++		const auto storage = host->_storage.storage(id);
++		const auto locals = host->_storage.storage(id + u"\n#local"_q);
++		result.keys += int(storage->keys().size());
++		result.bytes += storage->size();
++		result.locals += int(locals->keys().size());
++		result.localBytes += locals->size();
++	}
++	return result;
++}
++
++std::vector<not_null<Host*>> Host::storageHosts() {
++	auto result = std::vector<not_null<Host*>>{ this };
++	if (!_session) {
++		for (const auto &[mtp, host] : Registry()) {
++			result.push_back(host);
++		}
++	}
++	return result;
+ }
+ 
+ void Host::clearStorage(const QString &id) {
+-	_storage.storage(id)->clear();
+-	_storage.storage(id + u"\n#local"_q)->clear();
++	for (const auto host : storageHosts()) {
++		host->_storage.storage(id)->clear();
++		host->_storage.storage(id + u"\n#local"_q)->clear();
++	}
+ 	const auto i = ranges::find(_entries, id, [](const Entry &e) {
+ 		return e.file.id;
+ 	});
+@@ -1658,25 +1935,30 @@ std::vector<ScriptState> Host::scripts() const {
+ 				: meta.icon;
+ 		}();
+ 		const auto &sources = Folder().sources;
+-		const auto source = entry.file.folder
+-			? end(sources)
+-			: sources.find(entry.file.id);
++		const auto source = sources.find(entry.file.id);
+ 		const auto sourced = (source != end(sources));
+ 		result.push_back({
+ 			.id = entry.file.id,
+-			.name = (entry.instance
++			.name = (!meta.names.empty()
++				? PickLocalized(meta.names, entry.file.id)
++				: entry.instance
+ 				? entry.instance->name()
+ 				: !entry.name.isEmpty()
+ 				? entry.name
+ 				: entry.file.id),
+ 			.version = meta.version,
+-			.description = meta.description,
++			.description = PickLocalized(
++				meta.descriptions,
++				meta.description),
+ 			.author = meta.author,
+ 			.icon = icon,
+ 			.homepage = meta.homepage,
+ 			.path = entry.file.entry,
+ 			.root = entry.file.root,
+-			.error = entry.error,
++			.error = (entry.error.isEmpty()
++				&& !_grants.contains(entry.file.id))
++				? TeleRequirementError(meta.tele)
++				: entry.error,
+ 			.source = sourced ? source->second.url : QString(),
+ 			.update = (sourced
+ 				&& NewerScriptVersion(meta.version, source->second.latest))
+@@ -1693,6 +1975,7 @@ std::vector<ScriptState> Host::scripts() const {
+ 			.running = (entry.instance != nullptr),
+ 			.approval = entry.approval,
+ 			.settings = entry.instance && entry.instance->hasSettings(),
++			.app = !_session,
+ 		});
+ 	}
+ 	return result;
+@@ -1752,14 +2035,20 @@ Instance *Host::instanceOf(const QString &script) const {
+ 	const auto i = ranges::find(_entries, script, [](const Entry &e) {
+ 		return e.file.id;
+ 	});
+-	return (i != end(_entries)) ? i->instance.get() : nullptr;
++	if (i != end(_entries)) {
++		return i->instance.get();
++	}
++	const auto j = ranges::find_if(_attached, [&](const Attached &a) {
++		return (a.instance->file().id == script);
++	});
++	return (j != end(_attached)) ? j->instance.get() : nullptr;
+ }
+ 
+ std::vector<QString> Host::interceptors() const {
+ 	auto result = std::vector<QString>();
+-	for (const auto &entry : _entries) {
+-		if (entry.instance && entry.instance->interceptsUpdates()) {
+-			result.push_back(entry.file.id);
++	for (const auto &[id, instance] : instances()) {
++		if (instance->interceptsUpdates()) {
++			result.push_back(id);
+ 		}
+ 	}
+ 	return result;
+@@ -1782,8 +2071,8 @@ bool Host::beforeSend(
+ 		return false;
+ 	}
+ 	const auto listened = CarriesUpdates(*method)
+-		&& ranges::any_of(_entries, [](const Entry &entry) {
+-			return entry.instance && entry.instance->listens();
++		&& ranges::any_of(instances(), [](const auto &pair) {
++			return pair.second->listens();
+ 		});
+ 	if (listened) {
+ 		_listened.emplace(requestId);
+@@ -1791,13 +2080,13 @@ bool Host::beforeSend(
+ 	}
+ 	if (Sending > 0) {
+ 		return false;
++	} else if (AiAnswerRequest(_session, method->name, view, deliver)) {
++		return true;
+ 	}
+ 	auto chain = std::vector<Link>();
+-	for (const auto &entry : _entries) {
+-		if (entry.instance) {
+-			for (const auto id : entry.instance->middlewares(method->name)) {
+-				chain.push_back({ .script = entry.file.id, .id = id });
+-			}
++	for (const auto &[script, instance] : instances()) {
++		for (const auto id : instance->middlewares(method->name)) {
++			chain.push_back({ .script = script, .id = id });
+ 		}
+ 	}
+ 	const auto difference = (method->name == "updates.getDifference"
+@@ -1894,7 +2183,7 @@ void Host::forward(std::shared_ptr<Held> held, std::string bytes, Done done) {
+ 	const auto difference = (held->method->name == "updates.getDifference")
+ 		|| (held->method->name == "updates.getChannelDifference");
+ 	const auto scope = SendingFromScript();
+-	_api.request(RawRequest(
++	_api->request(RawRequest(
+ 		QByteArray(bytes.data(), int(bytes.size())))
+ 	).toDC(
+ 		held->shiftedDcId
+@@ -1939,9 +2228,9 @@ void Host::intercept(
+ 
+ std::vector<QString> Host::scriptsWithProfileRows() const {
+ 	auto result = std::vector<QString>();
+-	for (const auto &entry : _entries) {
+-		if (entry.instance && !entry.instance->profileRows().empty()) {
+-			result.push_back(entry.file.id);
++	for (const auto &[id, instance] : instances()) {
++		if (!instance->profileRows().empty()) {
++			result.push_back(id);
+ 		}
+ 	}
+ 	return result;
+@@ -1952,30 +2241,31 @@ Instance *Host::instanceFor(const QString &script) const {
+ }
+ 
+ bool Host::running() const {
+-	return ranges::any_of(_entries, [](const Entry &entry) {
+-		return entry.instance != nullptr;
+-	});
++	return !_attached.empty()
++		|| ranges::any_of(_entries, [](const Entry &entry) {
++			return entry.instance != nullptr;
++		});
+ }
+ 
+ void Host::dispatchMessage(FullMsgId id, const std::string &bytes) {
+-	for (auto &entry : _entries) {
+-		if (entry.instance && entry.instance->decorates()) {
+-			entry.instance->decorate(id, bytes);
++	for (const auto &[script, instance] : instances()) {
++		if (instance->decorates()) {
++			instance->decorate(id, bytes);
+ 		}
+ 	}
+ }
+ 
+ bool Host::interceptsLinks() const {
+-	return ranges::any_of(_entries, [](const Entry &entry) {
+-		return entry.instance && entry.instance->interceptsLinks();
++	return ranges::any_of(instances(), [](const auto &pair) {
++		return pair.second->interceptsLinks();
+ 	});
+ }
+ 
+ void Host::interceptLink(QString url, QVariant context) {
+ 	auto scripts = std::vector<QString>();
+-	for (const auto &entry : _entries) {
+-		if (entry.instance && entry.instance->interceptsLinks()) {
+-			scripts.push_back(entry.file.id);
++	for (const auto &[id, instance] : instances()) {
++		if (instance->interceptsLinks()) {
++			scripts.push_back(id);
+ 		}
+ 	}
+ 	runLinks(std::move(url), std::move(context), std::move(scripts), 0);
+@@ -2008,8 +2298,8 @@ void Host::runLinks(
+ }
+ 
+ bool Host::interceptsDrops() const {
+-	return ranges::any_of(_entries, [](const Entry &entry) {
+-		return entry.instance && entry.instance->interceptsDrops();
++	return ranges::any_of(instances(), [](const auto &pair) {
++		return pair.second->interceptsDrops();
+ 	});
+ }
+ 
+@@ -2018,9 +2308,9 @@ void Host::interceptDrop(
+ 		std::shared_ptr<QMimeData> copy,
+ 		Fn<void(not_null<const QMimeData*>)> replay) {
+ 	auto scripts = std::make_shared<std::vector<QString>>();
+-	for (const auto &entry : _entries) {
+-		if (entry.instance && entry.instance->interceptsDrops()) {
+-			scripts->push_back(entry.file.id);
++	for (const auto &[id, instance] : instances()) {
++		if (instance->interceptsDrops()) {
++			scripts->push_back(id);
+ 		}
+ 	}
+ 	const auto weak = base::make_weak(this);
+@@ -2049,16 +2339,16 @@ void Host::interceptDrop(
+ }
+ 
+ bool Host::interceptsNotifications() const {
+-	return ranges::any_of(_entries, [](const Entry &entry) {
+-		return entry.instance && entry.instance->interceptsNotifications();
++	return ranges::any_of(instances(), [](const auto &pair) {
++		return pair.second->interceptsNotifications();
+ 	});
+ }
+ 
+ void Host::interceptNotification(NotificationData data) {
+ 	auto scripts = std::vector<QString>();
+-	for (const auto &entry : _entries) {
+-		if (entry.instance && entry.instance->interceptsNotifications()) {
+-			scripts.push_back(entry.file.id);
++	for (const auto &[id, instance] : instances()) {
++		if (instance->interceptsNotifications()) {
++			scripts.push_back(id);
+ 		}
+ 	}
+ 	runNotifications(data, std::move(scripts), 0);
+@@ -2127,9 +2417,9 @@ void Host::feedDeleted(PeerId channel, const QVector<MTPint> &ids) {
+ }
+ 
+ void Host::feed(std::string_view bytes) {
+-	for (auto &entry : _entries) {
+-		if (entry.instance && entry.instance->listens()) {
+-			entry.instance->updates(bytes);
++	for (const auto &[id, instance] : instances()) {
++		if (instance->listens()) {
++			instance->updates(bytes);
+ 		}
+ 	}
+ }
+@@ -2177,12 +2467,8 @@ void Host::appendActions(
+ 		return;
+ 	}
+ 	const auto weak = base::make_weak(this);
+-	for (const auto &entry : _entries) {
+-		const auto instance = entry.instance.get();
+-		if (!instance) {
+-			continue;
+-		}
+-		const auto script = entry.file.id;
++	for (const auto &[scriptId, instance] : instances()) {
++		const auto script = scriptId;
+ 		for (const auto &action : instance->actions(index)) {
+ 			if (!instance->actionVisible(action.id, context)) {
+ 				continue;
+@@ -2219,9 +2505,9 @@ void Host::appendActions(
+ 
+ std::vector<QString> Host::senders(const QString &kind) const {
+ 	auto result = std::vector<QString>();
+-	for (const auto &entry : _entries) {
+-		if (entry.instance && entry.instance->interceptsSends(kind)) {
+-			result.push_back(entry.file.id);
++	for (const auto &[id, instance] : instances()) {
++		if (instance->interceptsSends(kind)) {
++			result.push_back(id);
+ 		}
+ 	}
+ 	return result;
+@@ -2623,6 +2909,25 @@ void Host::processUpdates() {
+ 	});
+ }
+ 
++struct AppScripts {
++	std::unique_ptr<Host> host;
++	std::shared_ptr<Updates> updates;
++};
++
++[[nodiscard]] AppScripts &AppScriptsState() {
++	static auto result = AppScripts();
++	return result;
++}
++
++[[nodiscard]] Host *HostFor(
++		not_null<Main::Session*> session,
++		const QString &id) {
++	if (const auto app = Host::App(); app && app->has(id)) {
++		return app;
++	}
++	return Host::Find(session);
++}
++
+ } // namespace
+ 
+ void AppendScriptActions(
+@@ -2630,12 +2935,16 @@ void AppendScriptActions(
+ 		MenuKind kind,
+ 		not_null<PeerData*> peer,
+ 		MsgId messageId,
+-		const QString &text) {
++		const QString &text,
++		MsgId topicId,
++		PeerId sublistPeerId) {
+ 	if (const auto host = Host::Find(&peer->session())) {
+ 		host->appendActions(menu, kind, {
+ 			.peer = peer,
+ 			.messageId = messageId,
+ 			.text = text,
++			.topicId = topicId,
++			.sublistPeerId = sublistPeerId,
+ 		});
+ 	}
+ }
+@@ -2658,6 +2967,13 @@ std::vector<ScriptCommandRow> ScriptCommands(not_null<PeerData*> peer) {
+ 	};
+ }
+ 
++[[nodiscard]] Data::Thread *FieldThread(
++		not_null<PeerData*> peer,
++		not_null<Ui::InputField*> field) {
++	const auto thread = ComposeThreadOf(field);
++	return (thread && thread->peer() == peer) ? thread : nullptr;
++}
++
+ bool RunTypedCommand(
+ 		not_null<PeerData*> peer,
+ 		not_null<Ui::InputField*> field) {
+@@ -2681,9 +2997,11 @@ bool RunTypedCommand(
+ 	if (!known) {
+ 		return false;
+ 	}
++	const auto thread = FieldThread(peer, field);
+ 	field->clear();
+ 	return host->runCommand(
+ 		peer,
++		thread,
+ 		name,
+ 		match.captured(2).trimmed(),
+ 		full,
+@@ -2709,7 +3027,13 @@ bool ChooseScriptCommand(
+ 	}
+ 	field->setTextWithTags(
+ 		field->getTextWithTagsPart(field->textCursor().position()));
+-	return host->runCommand(peer, name, QString(), command, FieldSetter(field));
++	return host->runCommand(
++		peer,
++		FieldThread(peer, field),
++		name,
++		QString(),
++		command,
++		FieldSetter(field));
+ }
+ 
+ bool InterceptSendMessage(
+@@ -3005,7 +3329,7 @@ void RevokeScriptGrant(
+ 		not_null<Main::Session*> session,
+ 		const QString &id,
+ 		const QString &grant) {
+-	if (const auto host = Host::Find(session)) {
++	if (const auto host = HostFor(session, id)) {
+ 		host->revoke(id, grant);
+ 	}
+ }
+@@ -3013,18 +3337,26 @@ void RevokeScriptGrant(
+ ScriptStorageUsage ScriptStorageInfo(
+ 		not_null<Main::Session*> session,
+ 		const QString &id) {
+-	const auto host = Host::Find(session);
++	const auto host = HostFor(session, id);
+ 	return host ? host->storageUsage(id) : ScriptStorageUsage();
+ }
+ 
+ void ClearScriptStorage(
+ 		not_null<Main::Session*> session,
+ 		const QString &id) {
+-	if (const auto host = Host::Find(session)) {
++	if (const auto host = HostFor(session, id)) {
+ 		host->clearStorage(id);
+ 	}
+ }
+ 
++HookTimings ScriptTimingInfo(
++		not_null<Main::Session*> session,
++		const QString &id) {
++	const auto host = HostFor(session, id);
++	const auto instance = host ? host->instanceFor(id) : nullptr;
++	return instance ? instance->timings() : HookTimings();
++}
++
+ QString ScriptInstallTarget(const QString &fileName) {
+ 	const auto name = QFileInfo(fileName).fileName();
+ 	const auto lower = name.toLower();
+@@ -3072,6 +3404,8 @@ ScriptPeek PeekScriptContent(const QByteArray &content) {
+ 		.name = std::move(peeked.name),
+ 		.version = std::move(peeked.meta.version),
+ 		.grants = std::move(peeked.grants),
++		.tele = peeked.meta.tele,
++		.app = peeked.meta.app,
+ 	};
+ }
+ 
+@@ -3149,7 +3483,7 @@ void CheckScriptUpdates(const QString &id, Fn<void(QString)> done) {
+ }
+ 
+ QString RemoveScript(not_null<Main::Session*> session, const QString &id) {
+-	const auto host = Host::Find(session);
++	const auto host = HostFor(session, id);
+ 	return host
+ 		? host->remove(id)
+ 		: Lower(u"Scripts aren't available."_q);
+@@ -3158,7 +3492,7 @@ QString RemoveScript(not_null<Main::Session*> session, const QString &id) {
+ std::optional<ScriptPageView> ScriptSettingsView(
+ 		not_null<Main::Session*> session,
+ 		const QString &id) {
+-	const auto host = Host::Find(session);
++	const auto host = HostFor(session, id);
+ 	return host ? host->settingsView(id) : std::nullopt;
+ }
+ 
+@@ -3168,6 +3502,38 @@ void SetupScripts(not_null<Main::Session*> session) {
+ 		AcquireUpdates());
+ }
+ 
++void StartAppScripts(rpl::lifetime &lifetime) {
++	auto &domain = Core::App().domain();
++	domain.activeValue(
++	) | rpl::to_empty | rpl::filter([&domain] {
++		return domain.started() && !AppScriptsState().host;
++	}) | rpl::take(1) | rpl::on_next([] {
++		auto &state = AppScriptsState();
++		state.updates = AcquireUpdates();
++		state.host = std::make_unique<Host>(nullptr);
++	}, lifetime);
++}
++
++void FinishAppScripts() {
++	auto &state = AppScriptsState();
++	state.host = nullptr;
++	state.updates = nullptr;
++}
++
++std::unique_ptr<Instance> AttachAppScript(
++		not_null<Main::Session*> session,
++		not_null<Instance*> app,
++		Fn<void()> gone) {
++	const auto host = Host::Find(session);
++	return host ? host->attach(app, std::move(gone)) : nullptr;
++}
++
++rpl::producer<> ScriptAccountsChanges() {
++	return rpl::merge(
++		AccountsChanged().events(),
++		Core::App().domain().activeSessionChanges() | rpl::to_empty);
++}
++
+ QString DefaultScriptsFolder() {
+ 	return WithSlash(cWorkingDir() + u"scripts"_q);
+ }
+@@ -3197,17 +3563,35 @@ void PrepareScriptsFolder() {
+ }
+ 
+ std::vector<ScriptState> Scripts(not_null<Main::Session*> session) {
+-	if (const auto host = Host::Find(session)) {
+-		return host->scripts();
++	const auto host = Host::Find(session);
++	if (!host) {
++		return {};
+ 	}
+-	return {};
++	auto result = host->scripts();
++	if (const auto app = Host::App()) {
++		const auto before = [](const ScriptState &a, const ScriptState &b) {
++			return a.id.compare(b.id, Qt::CaseInsensitive) < 0;
++		};
++		auto scripts = app->scripts();
++		const auto middle = result.size();
++		result.insert(
++			end(result),
++			std::make_move_iterator(begin(scripts)),
++			std::make_move_iterator(end(scripts)));
++		std::inplace_merge(
++			begin(result),
++			begin(result) + middle,
++			end(result),
++			before);
++	}
++	return result;
+ }
+ 
+ void SetScriptEnabled(
+ 		not_null<Main::Session*> session,
+ 		const QString &id,
+ 		bool enabled) {
+-	if (const auto host = Host::Find(session)) {
++	if (const auto host = HostFor(session, id)) {
+ 		host->setEnabled(id, enabled);
+ 	}
+ }
+@@ -3215,7 +3599,7 @@ void SetScriptEnabled(
+ std::vector<ScriptLogLine> ScriptLog(
+ 		not_null<Main::Session*> session,
+ 		const QString &id) {
+-	if (const auto host = Host::Find(session)) {
++	if (const auto host = HostFor(session, id)) {
+ 		return host->log(id);
+ 	}
+ 	return {};
+@@ -3223,10 +3607,13 @@ std::vector<ScriptLogLine> ScriptLog(
+ 
+ rpl::producer<ScriptLogged> ScriptLogChanges(
+ 		not_null<Main::Session*> session) {
+-	if (const auto host = Host::Find(session)) {
+-		return host->logChanges();
++	const auto host = Host::Find(session);
++	if (!host) {
++		return rpl::never<ScriptLogged>();
++	} else if (const auto app = Host::App()) {
++		return rpl::merge(host->logChanges(), app->logChanges());
+ 	}
+-	return rpl::never<ScriptLogged>();
++	return host->logChanges();
+ }
+ 
+ int EmitScriptEvent(
+@@ -3241,7 +3628,7 @@ int EmitScriptEvent(
+ }
+ 
+ void ClearScriptLog(not_null<Main::Session*> session, const QString &id) {
+-	if (const auto host = Host::Find(session)) {
++	if (const auto host = HostFor(session, id)) {
+ 		host->clearLog(id);
+ 	}
+ }
+@@ -3250,10 +3637,13 @@ void RescanScripts(not_null<Main::Session*> session) {
+ 	if (const auto host = Host::Find(session)) {
+ 		host->rescan();
+ 	}
++	if (const auto app = Host::App()) {
++		app->rescan();
++	}
+ }
+ 
+ void ReloadScript(not_null<Main::Session*> session, const QString &id) {
+-	if (const auto host = Host::Find(session)) {
++	if (const auto host = HostFor(session, id)) {
+ 		host->reload(id);
+ 	}
+ }
+@@ -3263,7 +3653,10 @@ void EvaluateInScript(
+ 		const QString &target,
+ 		const QString &code,
+ 		Fn<void(bool, QString, QByteArray)> done) {
+-	if (const auto host = Host::Find(session)) {
++	const auto host = target.isEmpty()
++		? Host::Find(session)
++		: HostFor(session, target);
++	if (host) {
+ 		host->evaluate(target, code, std::move(done));
+ 	} else {
+ 		done(false, Lower(u"Scripts aren't available."_q), {});
+@@ -3271,15 +3664,17 @@ void EvaluateInScript(
+ }
+ 
+ void ApproveScript(not_null<Main::Session*> session, const QString &id) {
+-	if (const auto host = Host::Find(session)) {
++	if (const auto host = HostFor(session, id)) {
+ 		host->approve(id);
+ 	}
+ }
+ 
+ rpl::producer<> ScriptsChanged(not_null<Main::Session*> session) {
+ 	if (const auto host = Host::Find(session)) {
++		const auto app = Host::App();
+ 		return rpl::merge(
+ 			host->changes(),
++			app ? app->changes() : rpl::producer<>(rpl::never<>()),
+ 			Folder().sourcesChanged.events());
+ 	}
+ 	return rpl::never<>();
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_hooks.h b/Telegram/SourceFiles/tele/scripting/tele_script_hooks.h
+index 8765ffada14c066f8161aa9e65803029adaca0b3..31c1148acb21b3051b611ea2ffb49740041c4637 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_hooks.h
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_hooks.h
+@@ -2,6 +2,7 @@
+ 
+ #include "data/data_types.h"
+ #include "mtproto/mtproto_response.h"
++#include "tele/scripting/tele_script_timing.h"
+ #include "tele/scripting/tele_script_ui.h"
+ #include "tele/tele_notices.h"
+ 
+@@ -53,6 +54,8 @@ enum class MenuKind : uchar;
+ 
+ namespace Tele::Scripting {
+ 
++class Instance;
++
+ [[nodiscard]] bool BeforeSend(
+ 	not_null<MTP::Instance*> instance,
+ 	mtpRequestId requestId,
+@@ -115,7 +118,9 @@ void AppendScriptActions(
+ 	MenuKind kind,
+ 	not_null<PeerData*> peer,
+ 	MsgId messageId = 0,
+-	const QString &text = QString());
++	const QString &text = QString(),
++	MsgId topicId = 0,
++	PeerId sublistPeerId = 0);
+ 
+ struct ScriptCommandRow {
+ 	QString name;
+@@ -135,6 +140,13 @@ struct ScriptCommandRow {
+ 	const QString &command);
+ 
+ void SetupScripts(not_null<Main::Session*> session);
++void StartAppScripts(rpl::lifetime &lifetime);
++void FinishAppScripts();
++[[nodiscard]] std::unique_ptr<Instance> AttachAppScript(
++	not_null<Main::Session*> session,
++	not_null<Instance*> app,
++	Fn<void()> gone);
++[[nodiscard]] rpl::producer<> ScriptAccountsChanges();
+ 
+ void ScriptNotice(
+ 	not_null<Main::Session*> session,
+@@ -186,6 +198,7 @@ struct ScriptState {
+ 	bool running = false;
+ 	bool approval = false;
+ 	bool settings = false;
++	bool app = false;
+ 
+ 	friend inline bool operator==(
+ 		const ScriptState &,
+@@ -219,6 +232,9 @@ struct ScriptStorageUsage {
+ 	not_null<Main::Session*> session,
+ 	const QString &id);
+ void ClearScriptStorage(not_null<Main::Session*> session, const QString &id);
++[[nodiscard]] HookTimings ScriptTimingInfo(
++	not_null<Main::Session*> session,
++	const QString &id);
+ 
+ [[nodiscard]] QString ScriptInstallTarget(const QString &fileName);
+ [[nodiscard]] QString InstallScript(
+@@ -235,6 +251,8 @@ struct ScriptPeek {
+ 	QString name;
+ 	QString version;
+ 	QStringList grants;
++	int tele = 0;
++	bool app = false;
+ };
+ [[nodiscard]] ScriptPeek PeekScriptContent(const QByteArray &content);
+ [[nodiscard]] bool NewerScriptVersion(
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_icons.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_icons.cpp
+index ec23ac28c96444ef8a5ae4a9aea96fcc2ca7aed4..25bfaa5681edb004edd3ec234613eefa1eec40d1 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_icons.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_icons.cpp
+@@ -341,6 +341,9 @@ std::optional<ScriptIcon> ReadScriptIcon(
+ 	if (JS_IsUndefined(value) || JS_IsNull(value)) {
+ 		return ScriptIcon();
+ 	} else if (JS_IsBigInt(value)) {
++		if (instance->app()) {
++			return fail(u"app scripts can't use custom emoji icons"_q);
++		}
+ 		auto id = std::int64_t();
+ 		if (JS_ToBigInt64(ctx, &id, value) < 0 || id <= 0) {
+ 			JS_FreeValue(ctx, JS_GetException(ctx));
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_instance.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_instance.cpp
+index dd6413a333351d7d0f3e1d6d6d3c0d5cec1132fe..f84a2cbe8bea989ef3060aa1dd9cdc6e6f188959 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_instance.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_instance.cpp
+@@ -36,6 +36,9 @@
+ #include "mtproto/mtp_instance.h"
+ #include "data/data_drafts.h"
+ #include "data/data_folder.h"
++#include "data/data_forum_topic.h"
++#include "data/data_saved_sublist.h"
++#include "tele/scripting/tele_script_navigation.h"
+ #include "dialogs/dialogs_indexed_list.h"
+ #include "dialogs/dialogs_main_list.h"
+ #include "dialogs/dialogs_row.h"
+@@ -97,6 +100,8 @@
+ #include "tele/tele_raw_request.h"
+ #include "tele/tele_tl_runtime.h"
+ 
++#include <crl/crl_async.h>
++
+ #include <QtCore/QDateTime>
+ #include <QtWidgets/QApplication>
+ #include <QtCore/QFileInfo>
+@@ -294,8 +299,11 @@ constexpr auto kUnwrap = R"js((() => {
+ 	return std::nullopt;
+ }
+ 
+-[[nodiscard]] Window::SessionController *WindowOf(
+-		not_null<Main::Session*> session) {
++[[nodiscard]] Window::SessionController *WindowOf(Main::Session *session) {
++	if (!session) {
++		const auto window = Core::App().activePrimaryWindow();
++		return window ? window->sessionController() : nullptr;
++	}
+ 	auto result = (Window::SessionController*)nullptr;
+ 	for (const auto &window : session->windows()) {
+ 		if (window->isPrimary()) {
+@@ -307,6 +315,24 @@ constexpr auto kUnwrap = R"js((() => {
+ 	return result;
+ }
+ 
++[[nodiscard]] Main::Account *ActiveAccount() {
++	auto result = (Main::Account*)nullptr;
++	auto lifetime = rpl::lifetime();
++	Core::App().domain().activeValue(
++	) | rpl::take(1) | rpl::on_next([&](Main::Account *account) {
++		result = account;
++	}, lifetime);
++	return result;
++}
++
++[[nodiscard]] Window::Controller *ToastWindow(Main::Session *session) {
++	if (!session) {
++		return Core::App().activePrimaryWindow();
++	}
++	const auto window = WindowOf(session);
++	return window ? &window->window() : nullptr;
++}
++
+ void AppendTextWithTags(TextWithTags &to, const TextWithTags &from) {
+ 	const auto shift = int(to.text.size());
+ 	to.text.append(from.text);
+@@ -469,7 +495,7 @@ void UnreferenceAction(int menu, const QString &key, const QString &text) {
+ } // namespace
+ 
+ Instance::Instance(
+-	not_null<Main::Session*> session,
++	Main::Session *session,
+ 	ScriptFile file,
+ 	not_null<ScriptStorage*> storage,
+ 	not_null<ScriptStorage*> localStorage,
+@@ -480,15 +506,232 @@ Instance::Instance(
+ , _output(std::move(output))
+ , _failed(std::move(failed))
+ , _storage(storage)
+-, _local(std::make_unique<LocalMessages>(session, localStorage))
+-, _api(&session->mtp())
++, _local(session
++	? std::make_unique<LocalMessages>(session, localStorage)
++	: nullptr)
+ , _name(_file.id) {
++	if (session) {
++		_api.emplace(&session->mtp());
++	}
+ }
+ 
+ Instance::~Instance() {
++	if (const auto detach = base::take(_detach)) {
++		detach();
++	}
+ 	stop();
+ }
+ 
++bool Instance::app() const {
++	return !_session;
++}
++
++void Instance::setDetach(Fn<void()> detach) {
++	_detach = std::move(detach);
++}
++
++std::unique_ptr<Instance> Instance::makeAccountView(
++		not_null<Main::Session*> session,
++		not_null<ScriptStorage*> storage,
++		not_null<ScriptStorage*> localStorage) {
++	if (!_engine || !app()) {
++		return nullptr;
++	}
++	auto result = std::make_unique<Instance>(
++		session,
++		_file,
++		storage,
++		localStorage,
++		_output,
++		_failed);
++	return result->attach(this) ? std::move(result) : nullptr;
++}
++
++bool Instance::attach(not_null<Instance*> app) {
++	_engine = std::make_unique<Engine>(
++		app->_engine.get(),
++		[=](LogLevel level, QString text, QByteArray values) {
++			log(level, std::move(text), std::move(values));
++		});
++	_engine->setOwner(this);
++	const auto ctx = _engine->ctx();
++	_unwrap = JS_Eval(
++		ctx,
++		kUnwrap,
++		std::strlen(kUnwrap),
++		"<tele>",
++		JS_EVAL_TYPE_GLOBAL);
++	if (JS_IsException(_unwrap)) {
++		_unwrap = JS_UNDEFINED;
++		_engine->report(u"starting"_q);
++		return false;
++	}
++	_name = app->_name;
++	_meta = app->_meta;
++	_permissions = app->_permissions;
++	_local->restore();
++	_engine->unbudgeted([&] {
++		_tg = makeTg();
++	});
++	_started = true;
++	return true;
++}
++
++JSValue Instance::accountTg(not_null<Main::Session*> session) {
++	if (_stopping) {
++		return JS_NULL;
++	}
++	const auto ctx = _engine->ctx();
++	auto i = ranges::find(_accountViews, session, &AccountView::session);
++	if (i == end(_accountViews)) {
++		const auto weak = base::make_weak(this);
++		auto view = AttachAppScript(session, this, [=] {
++			if (const auto strong = weak.get()) {
++				strong->dropAccount(session);
++			}
++		});
++		if (!view) {
++			return JS_NULL;
++		}
++		_accountViews.push_back({
++			.session = session,
++			.instance = std::move(view),
++		});
++		i = end(_accountViews) - 1;
++	}
++	return JS_DupValue(ctx, i->instance->_tg);
++}
++
++void Instance::dropAccount(not_null<Main::Session*> session) {
++	const auto i = ranges::find(_accountViews, session, &AccountView::session);
++	if (i == end(_accountViews)) {
++		return;
++	}
++	auto view = std::move(i->instance);
++	_accountViews.erase(i);
++	view = nullptr;
++}
++
++Instance::AccountsSnapshot Instance::snapshotAccounts() const {
++	auto result = AccountsSnapshot();
++	auto &domain = Core::App().domain();
++	if (!domain.started()) {
++		return result;
++	}
++	for (const auto &[index, owned] : domain.accounts()) {
++		if (owned->sessionExists()) {
++			result.ids.push_back(MarkedId(owned->session().userPeerId()));
++		}
++	}
++	const auto active = ActiveAccount();
++	if (active && active->sessionExists()) {
++		result.active = MarkedId(active->session().userPeerId());
++	}
++	return result;
++}
++
++void Instance::watchAccounts() {
++	if (_watchingAccounts) {
++		return;
++	}
++	_watchingAccounts = true;
++	_accounts = snapshotAccounts();
++	ScriptAccountsChanges(
++	) | rpl::on_next([=] {
++		crl::on_main(this, [=] {
++			checkAccounts();
++		});
++	}, _accountsLifetime);
++}
++
++void Instance::checkAccounts() {
++	if (!_engine) {
++		return;
++	}
++	auto now = snapshotAccounts();
++	auto events = std::vector<std::pair<const char*, std::int64_t>>();
++	for (const auto id : _accounts.ids) {
++		if (!ranges::contains(now.ids, id)) {
++			events.emplace_back("removed", id);
++		}
++	}
++	for (const auto id : now.ids) {
++		if (!ranges::contains(_accounts.ids, id)) {
++			events.emplace_back("added", id);
++		}
++	}
++	if (now.active && now.active != _accounts.active) {
++		events.emplace_back("switched", now.active);
++	}
++	_accounts = std::move(now);
++	for (const auto &[type, id] : events) {
++		if (!_engine) {
++			return;
++		}
++		const auto ctx = _engine->ctx();
++		auto payload = JS_NewObject(ctx);
++		JS_SetPropertyStr(ctx, payload, "type", JS_NewString(ctx, type));
++		JS_SetPropertyStr(ctx, payload, "id", JS_NewBigInt64(ctx, id));
++		callRegistered(Kind::Accounts, payload, u"accounts.onChange"_q);
++	}
++}
++
++JSValue Instance::TgAccounts(
++		JSContext *ctx,
++		JSValueConst self,
++		int argc,
++		JSValueConst *argv,
++		int magic) {
++	const auto instance = Permitted(
++		ctx,
++		Capability::Accounts,
++		std::string_view(),
++		magic ? "tg.accounts.onChange" : "tg.account");
++	if (!instance) {
++		return JS_EXCEPTION;
++	} else if (magic) {
++		if (argc < 1 || !JS_IsFunction(ctx, argv[0])) {
++			return JS_ThrowTypeError(ctx, "tg.accounts.onChange(function)");
++		}
++		const auto id = NextRegistrationId();
++		instance->_registrations.emplace(id, Registration{
++			.kind = Kind::Accounts,
++			.fn = JS_DupValue(ctx, argv[0]),
++		});
++		instance->watchAccounts();
++		return instance->disposer(id);
++	} else if (!instance->app()) {
++		return ThrowTeleError(
++			ctx,
++			"unsupported",
++			u"tg.account is for app scripts"_q);
++	}
++	const auto value = (argc > 0) ? argv[0] : JS_UNDEFINED;
++	auto id = std::int64_t();
++	auto number = 0.;
++	if (JS_IsBigInt(value)) {
++		if (JS_ToBigInt64(ctx, &id, value) < 0) {
++			return JS_EXCEPTION;
++		}
++	} else if (JS_IsNumber(value)
++		&& !JS_ToFloat64(ctx, &number, value)
++		&& std::isfinite(number)
++		&& std::trunc(number) == number) {
++		id = std::int64_t(number);
++	} else {
++		return JS_ThrowTypeError(
++			ctx,
++			"tg.account needs an account id from tg.accounts.list()");
++	}
++	for (const auto &[index, owned] : Core::App().domain().accounts()) {
++		if (owned->sessionExists()
++			&& MarkedId(owned->session().userPeerId()) == id) {
++			return instance->accountTg(&owned->session());
++		}
++	}
++	return JS_NULL;
++}
++
+ Instance *Instance::From(JSContext *ctx) {
+ 	const auto engine = EngineOf(ctx);
+ 	return engine ? static_cast<Instance*>(engine->owner()) : nullptr;
+@@ -548,17 +791,65 @@ bool Instance::load() {
+ 		return false;
+ 	}
+ 	auto name = JS_GetPropertyStr(ctx, _definition, "name");
++	const auto names = ReadLocalized(ctx, name);
+ 	if (JS_IsString(name)) {
+ 		_name = FromStd(ToStd(ctx, name));
++	} else if (names) {
++		_name = PickLocalized(*names, _name);
+ 	}
+ 	JS_FreeValue(ctx, name);
++	auto description = JS_GetPropertyStr(ctx, _definition, "description");
++	const auto descriptions = ReadLocalized(ctx, description);
++	JS_FreeValue(ctx, description);
+ 	_meta = ScriptMeta{
+ 		.version = StringProperty(ctx, _definition, "version"),
+-		.description = StringProperty(ctx, _definition, "description"),
++		.description = (descriptions
++			? PickLocalized(*descriptions, QString())
++			: StringProperty(ctx, _definition, "description")),
+ 		.author = StringProperty(ctx, _definition, "author"),
+ 		.icon = StringProperty(ctx, _definition, "icon"),
+ 		.homepage = StringProperty(ctx, _definition, "homepage"),
++		.names = names.value_or(LocalizedText()),
++		.descriptions = descriptions.value_or(LocalizedText()),
+ 	};
++	auto scope = JS_GetPropertyStr(ctx, _definition, "scope");
++	const auto scopeName = JS_IsUndefined(scope)
++		? std::string("account")
++		: JS_IsString(scope)
++		? ToStd(ctx, scope)
++		: std::string();
++	JS_FreeValue(ctx, scope);
++	if (scopeName != "account" && scopeName != "app") {
++		_error = u"scope is 'account' or 'app'"_q;
++		return false;
++	}
++	_meta.app = (scopeName == "app");
++	if (_meta.app != app()) {
++		_error = _meta.app
++			? u"write scope: 'app' as a string in defineScript({ ... })"_q
++			: u"scope isn't 'app' any more, reload the script"_q;
++		return false;
++	}
++	auto required = JS_GetPropertyStr(ctx, _definition, "requires");
++	if (JS_IsObject(required)) {
++		auto tele = JS_GetPropertyStr(ctx, required, "tele");
++		auto number = 0.;
++		if (JS_IsNumber(tele) && !JS_ToFloat64(ctx, &number, tele)) {
++			_meta.tele = int(std::clamp(number, 0., 1e9));
++		}
++		JS_FreeValue(ctx, tele);
++	}
++	const auto requiredValid = JS_IsUndefined(required)
++		|| JS_IsObject(required);
++	JS_FreeValue(ctx, required);
++	const auto unmet = TeleRequirementError(_meta.tele);
++	if (!requiredValid) {
++		_error = u"requires is { tele: <release number> }"_q;
++		return false;
++	} else if (!unmet.isEmpty()) {
++		_error = unmet;
++		return false;
++	}
+ 	if (HasProperty(ctx, _definition, "permissions")) {
+ 		_error = u"'permissions' is now 'grants'"_q;
+ 		return false;
+@@ -722,7 +1013,9 @@ const Permissions &Instance::permissions() const {
+ 
+ bool Instance::run() {
+ 	const auto ctx = _engine->ctx();
+-	_local->restore();
++	if (_local) {
++		_local->restore();
++	}
+ 	auto setup = JS_GetPropertyStr(ctx, _definition, "setup");
+ 	_tg = makeTg();
+ 	JSValueConst args[] = { _tg };
+@@ -823,6 +1116,12 @@ void Instance::stop() {
+ 	}
+ 	release(unloads);
+ 	_engine->drain();
++	_stopping = true;
++	for (auto &view : base::take(_accountViews)) {
++		view.instance = nullptr;
++	}
++	_accountsLifetime.destroy();
++	_watchingAccounts = false;
+ 	for (auto &[id, registration] : base::take(_registrations)) {
+ 		release(registration);
+ 	}
+@@ -845,7 +1144,7 @@ void Instance::stop() {
+ 		JS_FreeValue(ctx, page->rendered);
+ 	}
+ 	for (auto &[key, transfer] : base::take(_transfers)) {
+-		if (transfer.upload) {
++		if (transfer.upload && _session) {
+ 			_session->uploader().cancel(transfer.upload);
+ 		}
+ 	}
+@@ -1048,11 +1347,26 @@ JSValue Instance::makeTg() {
+ 		JS_NewCFunction(ctx, ParseText, "__teleParse", 2),
+ 		0);
+ 	JS_FreeValue(ctx, global);
+-	JS_SetPropertyStr(
+-		ctx,
+-		tg,
+-		"selfId",
+-		JS_NewBigInt64(ctx, std::int64_t(_session->userId().bare)));
++	if (_session) {
++		JS_SetPropertyStr(
++			ctx,
++			tg,
++			"selfId",
++			JS_NewBigInt64(ctx, std::int64_t(_session->userId().bare)));
++	} else {
++		JS_SetPropertyStr(
++			ctx,
++			tg,
++			"account",
++			JS_NewCFunctionMagic(
++				ctx,
++				TgAccounts,
++				"account",
++				1,
++				JS_CFUNC_generic_magic,
++				0));
++	}
++	JS_SetPropertyStr(ctx, tg, "version", MakeVersion(ctx));
+ 	const auto name = _name.toUtf8();
+ 	JS_SetPropertyStr(
+ 		ctx,
+@@ -1061,6 +1375,22 @@ JSValue Instance::makeTg() {
+ 		JS_NewStringLen(ctx, name.constData(), name.size()));
+ 	auto natives = makeNatives();
+ 	AddExtensionNatives(ctx, natives);
++	JS_SetPropertyStr(
++		ctx,
++		natives,
++		"accountsOnChange",
++		JS_NewCFunctionMagic(
++			ctx,
++			TgAccounts,
++			"accountsOnChange",
++			1,
++			JS_CFUNC_generic_magic,
++			1));
++	auto building = std::optional<AppScopeBuild>();
++	if (!_session) {
++		RestrictToApp(ctx, natives);
++		building.emplace();
++	}
+ 	JSValueConst globalArgs[] = { natives };
+ 	auto globals = CallGlobal(ctx, "__teleExtendGlobals", globalArgs);
+ 	if (JS_IsException(globals)) {
+@@ -1074,6 +1404,11 @@ JSValue Instance::makeTg() {
+ 	}
+ 	JS_FreeValue(ctx, extended);
+ 	JS_FreeValue(ctx, natives);
++	if (!_session) {
++		building.reset();
++		DefineAppScopeGetter(ctx, tg, "selfId");
++		return MakeAppTg(ctx, tg);
++	}
+ 	return tg;
+ }
+ 
+@@ -1502,6 +1837,8 @@ JSValue Instance::TgRegister(
+ 		: "tg.interceptUpdate";
+ 	if (!instance) {
+ 		return JS_ThrowInternalError(ctx, "the script was stopped");
++	} else if (instance->app()) {
++		return ThrowAppScope(ctx);
+ 	} else if (argc < 2 || !JS_IsFunction(ctx, argv[1])) {
+ 		return JS_ThrowTypeError(ctx, "%s(name or names, function)", what);
+ 	}
+@@ -2383,6 +2720,8 @@ JSValue Instance::TgPeersGet(
+ 		"tg.peers.get");
+ 	if (!instance) {
+ 		return JS_EXCEPTION;
++	} else if (instance->app()) {
++		return ThrowAppScope(ctx);
+ 	}
+ 	const auto session = instance->_session;
+ 	const auto id = (argc > 0)
+@@ -2407,9 +2746,11 @@ JSValue Instance::TgPeersSelf(
+ 		Capability::AccountRead,
+ 		"self",
+ 		"tg.peers.self");
+-	return instance
+-		? instance->peerInfo(instance->_session->user())
+-		: JS_EXCEPTION;
++	return !instance
++		? JS_EXCEPTION
++		: instance->app()
++		? ThrowAppScope(ctx)
++		: instance->peerInfo(instance->_session->user());
+ }
+ 
+ JSValue Instance::TgPeersResolve(
+@@ -2424,6 +2765,8 @@ JSValue Instance::TgPeersResolve(
+ 		"tg.peers.resolve");
+ 	if (!instance) {
+ 		return JS_EXCEPTION;
++	} else if (instance->app()) {
++		return ThrowAppScope(ctx);
+ 	}
+ 	auto username = (argc > 0 && JS_IsString(argv[0]))
+ 		? FromStd(ToStd(ctx, argv[0])).trimmed()
+@@ -2460,7 +2803,7 @@ JSValue Instance::resolve(QString username) {
+ 
+ void Instance::resolveRemote(int key, QString username) {
+ 	const auto scope = SendingFromScript();
+-	_api.request(MTPcontacts_ResolveUsername(
++	_api->request(MTPcontacts_ResolveUsername(
+ 		MTP_flags(0),
+ 		MTP_string(username),
+ 		MTP_string()
+@@ -2553,14 +2896,22 @@ JSValue Instance::TgUi(
+ 			}
+ 			JS_FreeValue(ctx, button);
+ 		}
+-		ScriptNotice(
+-			session,
+-			instance->_name,
+-			NoticeTone::None,
+-			TextWithEntities{ text });
++		if (session) {
++			ScriptNotice(
++				session,
++				instance->_name,
++				NoticeTone::None,
++				TextWithEntities{ text });
++		}
+ 		const auto weak = base::make_weak(instance);
+-		crl::on_main(session, [=] {
+-			const auto window = WindowOf(session);
++		const auto sessionWeak = session
++			? base::make_weak(session)
++			: base::weak_ptr<Main::Session>();
++		crl::on_main([=] {
++			if (session && !sessionWeak.get()) {
++				return;
++			}
++			const auto window = ToastWindow(session);
+ 			if (!window) {
+ 				return;
+ 			}
+@@ -2607,7 +2958,7 @@ JSValue Instance::TgUi(
+ 				.duration = shown,
+ 			});
+ 			if (action) {
+-				base::call_delayed(shown + 2000, session, [=] {
++				base::call_delayed(shown + 2000, weak, [=] {
+ 					if (const auto strong = weak.get()) {
+ 						const auto i = strong->_registrations.find(action);
+ 						if (i != end(strong->_registrations)) {
+@@ -2621,6 +2972,9 @@ JSValue Instance::TgUi(
+ 		});
+ 	} break;
+ 	case kUiNotify: {
++		if (!session) {
++			return ThrowAppScope(ctx);
++		}
+ 		const auto title = argument(0);
+ 		const auto text = argument(1);
+ 		ScriptNotice(
+@@ -2643,6 +2997,9 @@ JSValue Instance::TgUi(
+ 		});
+ 	} break;
+ 	case kUiNotice: {
++		if (!session) {
++			return ThrowAppScope(ctx);
++		}
+ 		const auto options = (argc > 0) ? argv[0] : JS_UNDEFINED;
+ 		auto title = QString();
+ 		auto tone = NoticeTone::None;
+@@ -2718,7 +3075,13 @@ JSValue Instance::TgUi(
+ 		if (link.isEmpty()) {
+ 			return JS_ThrowTypeError(ctx, "tg.openUrl needs a link");
+ 		}
+-		crl::on_main(session, [=] {
++		const auto sessionWeak = session
++			? base::make_weak(session)
++			: base::weak_ptr<Main::Session>();
++		crl::on_main([=] {
++			if (session && !sessionWeak.get()) {
++				return;
++			}
+ 			const auto window = WindowOf(session);
+ 			UrlClickHandler::Open(link, QVariant::fromValue(ClickHandlerContext{
+ 				.sessionWindow = window
+@@ -3102,7 +3465,7 @@ std::optional<std::vector<PageRow>> Instance::renderPage(int id) {
+ 			row.height = int(number(item, "height", 0.));
+ 		} else if (row.type == u"progress"_q) {
+ 			row.progress = number(item, "value", -1.);
+-		} else if (row.type == u"peer"_q) {
++		} else if (row.type == u"peer"_q && _session) {
+ 			auto peer = JS_GetPropertyStr(ctx, item, "peer");
+ 			if (const auto id = PeerFromValue(
+ 					ctx,
+@@ -3326,6 +3689,18 @@ JSValue Instance::actionContext(const ActionContext &context) {
+ 			JS_NewBigInt64(ctx, MarkedId(context.peer->id)));
+ 		JS_SetPropertyStr(ctx, result, "chat", peerInfo(context.peer));
+ 	}
++	JS_SetPropertyStr(
++		ctx,
++		result,
++		"topicId",
++		context.topicId ? JS_NewInt64(ctx, context.topicId.bare) : JS_NULL);
++	JS_SetPropertyStr(
++		ctx,
++		result,
++		"sublistPeerId",
++		(context.sublistPeerId
++			? JS_NewBigInt64(ctx, MarkedId(context.sublistPeerId))
++			: JS_NULL));
+ 	if (context.messageId) {
+ 		JS_SetPropertyStr(
+ 			ctx,
+@@ -3820,6 +4195,8 @@ void Instance::runCommand(
+ 		QString args,
+ 		QString full,
+ 		not_null<PeerData*> peer,
++		MsgId topicId,
++		PeerId sublistPeerId,
+ 		Fn<void(TextWithTags)> setText,
+ 		Fn<void(std::optional<TextWithTags>, bool)> done) {
+ 	const auto i = _registrations.find(id);
+@@ -3842,6 +4219,18 @@ void Instance::runCommand(
+ 		context,
+ 		"chatId",
+ 		JS_NewBigInt64(ctx, MarkedId(peer->id)));
++	JS_SetPropertyStr(
++		ctx,
++		context,
++		"topicId",
++		topicId ? JS_NewInt64(ctx, topicId.bare) : JS_NULL);
++	JS_SetPropertyStr(
++		ctx,
++		context,
++		"sublistPeerId",
++		(sublistPeerId
++			? JS_NewBigInt64(ctx, MarkedId(sublistPeerId))
++			: JS_NULL));
+ 	JS_SetPropertyStr(ctx, context, "text", NewString(ctx, full));
+ 	JS_SetPropertyStr(
+ 		ctx,
+@@ -4100,15 +4489,16 @@ JSValue Instance::NativeDownload(
+ 			u"tg.downloadMedia: the file is over 10 MB, pass { saveTo } "
+ 			"to save it to disk"_q);
+ 	}
+-	const auto checked = (saveTo.isEmpty() || toDownloads)
+-		? std::make_optional(saveTo)
+-		: CheckSaveTarget(
++	auto check = Fn<SaveTarget()>();
++	if (!saveTo.isEmpty() && !toDownloads) {
++		check = PrepareSaveTarget(
+ 			ctx,
+ 			saveTo,
+ 			document ? document->size : qint64(),
+ 			u"tg.downloadMedia"_q);
+-	if (!checked) {
+-		return JS_EXCEPTION;
++		if (!check) {
++			return JS_EXCEPTION;
++		}
+ 	}
+ 	auto origin = Data::FileOrigin();
+ 	const auto peer = (argc > 1)
+@@ -4121,134 +4511,159 @@ JSValue Instance::NativeDownload(
+ 	if (peer && msgId > 0) {
+ 		origin = Data::FileOriginMessage(FullMsgId(*peer, MsgId(msgId)));
+ 	}
+-	const auto target = [&] {
+-		if (saveTo.isEmpty()) {
+-			return QString();
+-		}
+-		auto folder = *checked;
+-		if (toDownloads) {
+-			const auto path = Core::App().settings().downloadPath();
+-			folder = (path.isEmpty() || path == u"tmp"_q)
+-				? File::DefaultDownloadPath(session)
+-				: path;
+-			if (peer) {
+-				folder = ChatDownloadPath(session, *peer, folder);
+-			}
+-		} else if (!QFileInfo(*checked).isDir()) {
+-			QDir().mkpath(QFileInfo(*checked).absolutePath());
+-			return *checked;
+-		}
+-		QDir().mkpath(folder);
++	const auto nameIn = [=](const QString &folder) {
+ 		return document
+ 			? DocumentFileNameForSave(document, false, QString(), QDir(folder))
+ 			: QDir(folder).filePath(u"photo_%1.jpg"_q.arg(photo->id));
+-	}();
++	};
+ 	auto created = instance->newPromise();
+ 	const auto key = created.first;
+ 	if (!key) {
+ 		return created.second;
+ 	}
+-	auto &transfer = instance->_transfers[key];
+ 	const auto weak = base::make_weak(instance);
+-	const auto finish = [=](QByteArray bytes, QString error) {
+-		crl::on_main(weak, [=] {
+-			const auto strong = weak.get();
+-			if (!strong) {
+-				return;
+-			} else if (target.isEmpty() || bytes.isEmpty()) {
+-				strong->finishTransfer(key, bytes, error);
+-				return;
+-			}
+-			auto file = QFile(target);
+-			const auto written = file.open(QIODevice::WriteOnly)
+-				&& (file.write(bytes) == bytes.size());
+-			strong->finishSave(
+-				key,
+-				written ? target : QString(),
+-				u"can't write %1"_q.arg(QDir::toNativeSeparators(target)));
+-		});
+-	};
+-	if (document && !target.isEmpty()) {
+-		transfer.document = document->createMediaView();
+-		const auto done = [=] {
++	const auto start = [=](const QString &target) {
++		const auto owner = weak.get();
++		if (!owner) {
++			return;
++		}
++		auto &transfer = owner->_transfers[key];
++		const auto finish = [=](QByteArray bytes, QString error) {
+ 			crl::on_main(weak, [=] {
+-				const auto info = QFileInfo(target);
+-				if (const auto strong = weak.get()) {
+-					strong->finishSave(
+-						key,
+-						(info.exists() && info.size() > 0) ? target : QString(),
+-						u"the download failed"_q);
++				const auto strong = weak.get();
++				if (!strong) {
++					return;
++				} else if (target.isEmpty() || bytes.isEmpty()) {
++					strong->finishTransfer(key, bytes, error);
++					return;
+ 				}
++				auto file = QFile(target);
++				const auto written = file.open(QIODevice::WriteOnly)
++					&& (file.write(bytes) == bytes.size());
++				strong->finishSave(
++					key,
++					written ? target : QString(),
++					u"can't write %1"_q.arg(QDir::toNativeSeparators(target)));
+ 			});
+ 		};
+-		document->save(origin, target);
+-		if (!document->loading()) {
+-			done();
+-		} else {
+-			session->downloaderTaskFinished(
+-			) | rpl::filter([=] {
+-				return !document->loading();
+-			}) | rpl::take(1) | rpl::on_next(done, transfer.lifetime);
+-		}
+-	} else if (document) {
+-		const auto media = document->createMediaView();
+-		transfer.document = media;
+-		const auto read = [=] {
+-			auto bytes = media->bytes();
+-			if (bytes.isEmpty()) {
+-				auto file = QFile(document->filepath(true));
+-				if (file.open(QIODevice::ReadOnly)) {
+-					bytes = file.readAll();
++		if (document && !target.isEmpty()) {
++			transfer.document = document->createMediaView();
++			const auto done = [=] {
++				crl::on_main(weak, [=] {
++					const auto info = QFileInfo(target);
++					if (const auto strong = weak.get()) {
++						strong->finishSave(
++							key,
++							(info.exists() && info.size() > 0) ? target : QString(),
++							u"the download failed"_q);
++					}
++				});
++			};
++			document->save(origin, target);
++			if (!document->loading()) {
++				done();
++			} else {
++				session->downloaderTaskFinished(
++				) | rpl::filter([=] {
++					return !document->loading();
++				}) | rpl::take(1) | rpl::on_next(done, transfer.lifetime);
++			}
++		} else if (document) {
++			const auto media = document->createMediaView();
++			transfer.document = media;
++			const auto read = [=] {
++				auto bytes = media->bytes();
++				if (bytes.isEmpty()) {
++					auto file = QFile(document->filepath(true));
++					if (file.open(QIODevice::ReadOnly)) {
++						bytes = file.readAll();
++					}
+ 				}
++				return bytes;
++			};
++			if (!media->loaded(true)) {
++				document->save(origin, QString());
++			}
++			if (media->loaded(true)) {
++				finish(read(), QString());
++			} else if (!document->loading()) {
++				finish(QByteArray(), u"tele couldn't start the download"_q);
++			} else {
++				session->downloaderTaskFinished(
++				) | rpl::filter([=] {
++					return media->loaded(true) || !document->loading();
++				}) | rpl::take(1) | rpl::on_next([=] {
++					finish(
++						media->loaded(true) ? read() : QByteArray(),
++						u"the download failed"_q);
++				}, transfer.lifetime);
+ 			}
+-			return bytes;
+-		};
+-		if (!media->loaded(true)) {
+-			document->save(origin, QString());
+-		}
+-		if (media->loaded(true)) {
+-			finish(read(), QString());
+-		} else if (!document->loading()) {
+-			finish(QByteArray(), u"tele couldn't start the download"_q);
+ 		} else {
+-			session->downloaderTaskFinished(
+-			) | rpl::filter([=] {
+-				return media->loaded(true) || !document->loading();
+-			}) | rpl::take(1) | rpl::on_next([=] {
+-				finish(
+-					media->loaded(true) ? read() : QByteArray(),
+-					u"the download failed"_q);
+-			}, transfer.lifetime);
++			const auto media = photo->createMediaView();
++			transfer.photo = media;
++			const auto read = [=] {
++				return media->imageBytes(Data::PhotoSize::Large);
++			};
++			media->wanted(Data::PhotoSize::Large, origin);
++			if (media->loaded()) {
++				finish(read(), QString());
++			} else {
++				session->downloaderTaskFinished(
++				) | rpl::filter([=] {
++					return media->loaded()
++						|| photo->failed(Data::PhotoSize::Large);
++				}) | rpl::take(1) | rpl::on_next([=] {
++					finish(
++						media->loaded() ? read() : QByteArray(),
++						u"the download failed"_q);
++				}, transfer.lifetime);
++			}
+ 		}
+-	} else {
+-		const auto media = photo->createMediaView();
+-		transfer.photo = media;
+-		const auto read = [=] {
+-			return media->imageBytes(Data::PhotoSize::Large);
+-		};
+-		media->wanted(Data::PhotoSize::Large, origin);
+-		if (media->loaded()) {
+-			finish(read(), QString());
+-		} else {
+-			session->downloaderTaskFinished(
+-			) | rpl::filter([=] {
+-				return media->loaded()
+-					|| photo->failed(Data::PhotoSize::Large);
+-			}) | rpl::take(1) | rpl::on_next([=] {
+-				finish(
+-					media->loaded() ? read() : QByteArray(),
+-					u"the download failed"_q);
+-			}, transfer.lifetime);
+-		}
+-	}
+-	const auto timeout = (document && !target.isEmpty())
+-		? std::max(kTransferTimeout, crl::time(document->size / kSlowestBytesPerMs))
+-		: kTransferTimeout;
+-	base::call_delayed(timeout, instance, [=] {
+-		if (const auto strong = weak.get()) {
+-			strong->finishTransfer(key, QByteArray(), u"timed out"_q);
++		const auto timeout = (document && !target.isEmpty())
++			? std::max(kTransferTimeout, crl::time(document->size / kSlowestBytesPerMs))
++			: kTransferTimeout;
++		base::call_delayed(timeout, owner, [=] {
++			if (const auto strong = weak.get()) {
++				strong->finishTransfer(key, QByteArray(), u"timed out"_q);
++			}
++		});
++	};
++	if (check) {
++		crl::async([=] {
++			const auto result = check();
++			crl::on_main(weak, [=] {
++				const auto strong = weak.get();
++				if (!strong || !strong->_engine) {
++					return;
++				} else if (result.code) {
++					strong->settle(key, false, MakeTeleError(
++						strong->_engine->ctx(),
++						result.code,
++						result.error));
++					return;
++				}
++				auto target = result.folder
++					? nameIn(result.path)
++					: result.path;
++				if (ShortcutName(target)) {
++					target += u".download"_q;
++				}
++				start(target);
++			});
++		});
++	} else if (toDownloads) {
++		const auto path = Core::App().settings().downloadPath();
++		auto folder = (path.isEmpty() || path == u"tmp"_q)
++			? File::DefaultDownloadPath(session)
++			: path;
++		if (peer) {
++			folder = ChatDownloadPath(session, *peer, folder);
+ 		}
+-	});
++		QDir().mkpath(folder);
++		start(nameIn(folder));
++	} else {
++		start(QString());
++	}
+ 	return created.second;
+ }
+ 
+@@ -4362,12 +4777,21 @@ JSValue Instance::NativeApp(
+ 			return JS_ThrowTypeError(ctx, "this peer isn't in tele's cache");
+ 		}
+ 		auto msg = std::int64_t();
++		auto topic = std::int64_t();
+ 		if (magic == 0 && given(1) && JS_ToInt64(ctx, &msg, argv[1])) {
+ 			return JS_EXCEPTION;
++		} else if (magic == 0 && given(2) && JS_ToInt64(ctx, &topic, argv[2])) {
++			return JS_EXCEPTION;
++		} else if (topic && !peer->isForum()) {
++			return JS_ThrowTypeError(
++				ctx,
++				"tg.ui.openChat: this chat has no topics");
+ 		}
+ 		const auto peerId = peer->id;
+ 		return later([=](not_null<Window::SessionController*> window) {
+-			if (magic == 0) {
++			if (topic) {
++				OpenTopic(window, peer, MsgId(topic), MsgId(msg));
++			} else if (magic == 0) {
+ 				window->showPeerHistory(
+ 					peerId,
+ 					Window::SectionShow::Way::ClearStack,
+@@ -4377,40 +4801,12 @@ JSValue Instance::NativeApp(
+ 			}
+ 		});
+ 	}
+-	case 2: {
+-		using Factory = Settings::Type (*)();
+-		static const auto sections = std::array<
+-			std::pair<std::string_view, Factory>,
+-			13>{ {
+-			{ "main", Settings::MainId },
+-			{ "chat", Settings::ChatId },
+-			{ "notifications", Settings::NotificationsId },
+-			{ "privacy", Settings::PrivacySecurityId },
+-			{ "advanced", Settings::AdvancedId },
+-			{ "folders", Settings::FoldersId },
+-			{ "calls", Settings::CallsId },
+-			{ "information", Settings::InformationId },
+-			{ "premium", Settings::PremiumId },
+-			{ "sessions", Settings::SessionsId },
+-			{ "blocked", Settings::BlockedPeersId },
+-			{ "shortcuts", Settings::ShortcutsId },
+-			{ "tele", Settings::TeleNewSectionId },
+-		} };
+-		const auto name = given(0) ? ToStd(ctx, argv[0]) : std::string("main");
+-		const auto i = ranges::find(sections, name, [](const auto &pair) {
+-			return pair.first;
+-		});
+-		if (i == end(sections)) {
+-			return JS_ThrowTypeError(
+-				ctx,
+-				"tg.ui.openSettings: %s isn't a settings section",
+-				name.c_str());
+-		}
+-		const auto factory = i->second;
+-		return later([=](not_null<Window::SessionController*> window) {
+-			window->showSettings(factory());
+-		});
+-	}
++	case 2:
++		return OpenSettings(
++			ctx,
++			session,
++			window,
++			given(0) ? ToStd(ctx, argv[0]) : std::string("main"));
+ 	case 3:
+ 		return later([](not_null<Window::SessionController*> window) {
+ 			window->showBackFromStack();
+@@ -4418,11 +4814,26 @@ JSValue Instance::NativeApp(
+ 	case 4: {
+ 		auto result = JS_NewObject(ctx);
+ 		const auto peer = activePeer();
++		const auto key = window ? window->activeChatCurrent() : Dialogs::Key();
++		const auto topic = key.topic();
++		const auto sublist = key.sublist();
+ 		JS_SetPropertyStr(
+ 			ctx,
+ 			result,
+ 			"chatId",
+ 			peer ? JS_NewBigInt64(ctx, MarkedId(peer->id)) : JS_NULL);
++		JS_SetPropertyStr(
++			ctx,
++			result,
++			"topicId",
++			topic ? JS_NewInt64(ctx, topic->rootId().bare) : JS_NULL);
++		JS_SetPropertyStr(
++			ctx,
++			result,
++			"sublistPeerId",
++			(sublist
++				? JS_NewBigInt64(ctx, MarkedId(sublist->sublistPeer()->id))
++				: JS_NULL));
+ 		JS_SetPropertyStr(
+ 			ctx,
+ 			result,
+@@ -4982,7 +5393,7 @@ JSValue Instance::NativeData(
+ 			: JS_ThrowInternalError(ctx, "the script was stopped");
+ 	}
+ 	const auto session = instance->_session;
+-	const auto owner = &session->data();
++	const auto owner = session ? &session->data() : nullptr;
+ 	const auto setInt = [&](JSValueConst object, const char *name, int value) {
+ 		JS_SetPropertyStr(ctx, object, name, JS_NewInt32(ctx, value));
+ 	};
+@@ -5559,7 +5970,7 @@ JSValue Instance::playerValue(JSContext *ctx) {
+ 
+ JSValue Instance::callValue(JSContext *ctx) {
+ 	const auto call = Core::App().calls().currentCall();
+-	if (!call || &call->user()->session() != _session.get()) {
++	if (!call || &call->user()->session() != _session) {
+ 		return JS_NULL;
+ 	}
+ 	auto result = JS_NewObject(ctx);
+@@ -5627,7 +6038,7 @@ void Instance::syncSurfaces() {
+ 					}
+ 				},
+ 				.script = _file.id,
+-				.session = session.get(),
++				.session = session,
+ 			};
+ 			((registration.key == u"tray"_q) ? tray : main).push_back(
+ 				std::move(item));
+@@ -5652,7 +6063,7 @@ void Instance::syncSurfaces() {
+ 							u"settings entry"_q);
+ 					}
+ 				},
+-				.session = session.get(),
++				.session = session,
+ 			});
+ 		} else if (registration.kind == Kind::QuickAction) {
+ 			const auto chats = registration.key;
+@@ -5662,7 +6073,7 @@ void Instance::syncSurfaces() {
+ 				.tooltip = registration.text,
+ 				.visible = [=](not_null<HistoryItem*> item) {
+ 					const auto peer = item->history()->peer;
+-					if (&peer->session() != session.get()) {
++					if (&peer->session() != session) {
+ 						return false;
+ 					}
+ 					return chats.isEmpty()
+@@ -5766,7 +6177,7 @@ void Instance::watchCalls() {
+ 	_watchingCalls = true;
+ 	const auto key = [=] {
+ 		const auto call = Core::App().calls().currentCall();
+-		return (!call || &call->user()->session() != _session.get())
++		return (!call || &call->user()->session() != _session)
+ 			? QString()
+ 			: (QString::number(call->user()->id.value)
+ 				+ CallStateName(call->state())
+@@ -6060,7 +6471,7 @@ JSValue Instance::NativeSystem(
+ 		return instance->callValue(ctx);
+ 	case 12: {
+ 		const auto call = Core::App().calls().currentCall();
+-		if (!call || &call->user()->session() != instance->_session.get()) {
++		if (!call || &call->user()->session() != instance->_session) {
+ 			return JS_FALSE;
+ 		}
+ 		const auto action = string(0).value_or(QString());
+@@ -6112,17 +6523,23 @@ JSValue Instance::NativeSystem(
+ 				accounts.push_back(owned.get());
+ 			}
+ 		}
+-		const auto own = &instance->_session->account();
+-		if (!ranges::contains(accounts, own, &not_null<Main::Account*>::get)) {
++		const auto own = instance->_session
++			? &instance->_session->account()
++			: nullptr;
++		if (own
++			&& !ranges::contains(
++				accounts,
++				own,
++				&not_null<Main::Account*>::get)) {
+ 			accounts.insert(begin(accounts), own);
+ 		}
+ 		for (const auto &account : accounts) {
+-			const auto self = (account.get() == &instance->_session->account());
++			const auto self = own && (account.get() == own);
+ 			if (!self && !account->sessionExists()) {
+ 				continue;
+ 			}
+ 			const auto session = self
+-				? instance->_session.get()
++				? instance->_session
+ 				: &account->session();
+ 			const auto user = session->user();
+ 			auto item = JS_NewObject(ctx);
+@@ -6838,7 +7255,7 @@ void Instance::watchCompose() {
+ 	_watchingCompose = true;
+ 	ComposeChanges(
+ 	) | rpl::filter([=](const ComposeField &field) {
+-		return (&field.peer->session() == _session.get());
++		return (&field.peer->session() == _session);
+ 	}) | rpl::on_next([=](const ComposeField &field) {
+ 		const auto peerId = field.peer->id;
+ 		const auto text = field.field->getLastText();
+@@ -7788,8 +8205,17 @@ JSValue Instance::ParseText(
+ 		? TextUtilities::TextWithTagsFromHtml(text).value_or(
+ 			TextWithTags{ text, {} })
+ 		: ApplyMarkdown(text);
++	const auto active = instance->_session ? nullptr : ActiveAccount();
++	const auto session = instance->_session
++		? instance->_session
++		: active
++		? active->maybeSession()
++		: nullptr;
++	if (!session) {
++		return ThrowAppScope(ctx);
++	}
+ 	const auto entities = Api::EntitiesToMTP(
+-		instance->_session,
++		session,
+ 		TextUtilities::ConvertTextTagsToEntities(tagged.tags),
+ 		Api::ConvertOption::SkipLocal);
+ 	auto buffer = mtpBuffer();
+@@ -8092,6 +8518,8 @@ JSValue Instance::TgCall(
+ 	const auto instance = From(ctx);
+ 	if (!instance) {
+ 		return JS_ThrowInternalError(ctx, "the script was stopped");
++	} else if (instance->app()) {
++		return ThrowAppScope(ctx);
+ 	} else if (argc < 1 || !JS_IsObject(argv[0])) {
+ 		return JS_ThrowTypeError(ctx, "tg.call needs a request object");
+ 	}
+@@ -8178,7 +8606,7 @@ void Instance::transmit(int key, QByteArray bytes) {
+ 	const auto scope = SendingFromScript();
+ 	const auto call = _calls.find(key);
+ 	const auto dc = (call != end(_calls)) ? call->second.dc : 0;
+-	_api.request(RawRequest(bytes)).toDC(dc).done([=](const RawResult &result) {
++	_api->request(RawRequest(bytes)).toDC(dc).done([=](const RawResult &result) {
+ 		const auto i = _calls.find(key);
+ 		if (i == end(_calls) || !_engine) {
+ 			return;
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_instance.h b/Telegram/SourceFiles/tele/scripting/tele_script_instance.h
+index 26deddf9207df728beeeabc6d0d40264377dfef2..87208032e58050958824dd6a7d2ac932a7a17018 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_instance.h
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_instance.h
+@@ -7,6 +7,7 @@
+ #include "tele/scripting/tele_script_engine.h"
+ #include "tele/scripting/tele_script_messages.h"
+ #include "tele/scripting/tele_script_permissions.h"
++#include "tele/scripting/tele_script_scope.h"
+ #include "tele/scripting/tele_script_storage.h"
+ #include "tele/scripting/tele_script_tl.h"
+ #include "tele/scripting/tele_script_ui.h"
+@@ -60,6 +61,10 @@ struct ScriptMeta {
+ 	QString author;
+ 	QString icon;
+ 	QString homepage;
++	LocalizedText names;
++	LocalizedText descriptions;
++	int tele = 0;
++	bool app = false;
+ 
+ 	friend inline bool operator==(
+ 		const ScriptMeta &,
+@@ -70,6 +75,8 @@ struct ActionContext {
+ 	PeerData *peer = nullptr;
+ 	MsgId messageId = 0;
+ 	QString text;
++	MsgId topicId = 0;
++	PeerId sublistPeerId = 0;
+ };
+ 
+ struct ScriptIcon;
+@@ -156,7 +163,7 @@ using MiddlewareFinish = Fn<void(MiddlewareOutcome)>;
+ class Instance final : public base::has_weak_ptr {
+ public:
+ 	Instance(
+-		not_null<Main::Session*> session,
++		Main::Session *session,
+ 		ScriptFile file,
+ 		not_null<ScriptStorage*> storage,
+ 		not_null<ScriptStorage*> localStorage,
+@@ -166,6 +173,12 @@ public:
+ 
+ 	[[nodiscard]] bool load();
+ 	[[nodiscard]] bool run();
++	[[nodiscard]] bool app() const;
++	[[nodiscard]] std::unique_ptr<Instance> makeAccountView(
++		not_null<Main::Session*> session,
++		not_null<ScriptStorage*> storage,
++		not_null<ScriptStorage*> localStorage);
++	void setDetach(Fn<void()> detach);
+ 	void startScratch();
+ 	void evaluate(QString code, Fn<void(bool, QString, QByteArray)> done);
+ 	[[nodiscard]] const Permissions &permissions() const;
+@@ -202,6 +215,8 @@ public:
+ 		QString args,
+ 		QString full,
+ 		not_null<PeerData*> peer,
++		MsgId topicId,
++		PeerId sublistPeerId,
+ 		Fn<void(TextWithTags)> setText,
+ 		Fn<void(std::optional<TextWithTags>, bool)> done);
+ 	[[nodiscard]] bool hasSettings() const;
+@@ -283,6 +298,7 @@ private:
+ 		QuickAction,
+ 		WidgetObserve,
+ 		WidgetChange,
++		Accounts,
+ 	};
+ 	struct Registration {
+ 		Kind kind = Kind::Listener;
+@@ -332,6 +348,14 @@ private:
+ 		Fn<void(std::optional<SendData>)> done;
+ 		SendData data;
+ 	};
++	struct AccountView {
++		not_null<Main::Session*> session;
++		std::unique_ptr<Instance> instance;
++	};
++	struct AccountsSnapshot {
++		std::vector<std::int64_t> ids;
++		std::int64_t active = 0;
++	};
+ 	struct Transfer {
+ 		std::shared_ptr<Data::DocumentMedia> document;
+ 		std::shared_ptr<Data::PhotoMedia> photo;
+@@ -562,6 +586,12 @@ private:
+ 		JSValueConst self,
+ 		int argc,
+ 		JSValueConst *argv);
++	static JSValue TgAccounts(
++		JSContext *ctx,
++		JSValueConst self,
++		int argc,
++		JSValueConst *argv,
++		int magic);
+ 	static JSValue Evaluated(
+ 		JSContext *ctx,
+ 		JSValueConst self,
+@@ -570,6 +600,12 @@ private:
+ 		int magic);
+ 
+ 	[[nodiscard]] JSValue makeTg();
++	[[nodiscard]] bool attach(not_null<Instance*> app);
++	[[nodiscard]] JSValue accountTg(not_null<Main::Session*> session);
++	void dropAccount(not_null<Main::Session*> session);
++	void watchAccounts();
++	void checkAccounts();
++	[[nodiscard]] AccountsSnapshot snapshotAccounts() const;
+ 	[[nodiscard]] JSValue makeNatives();
+ 	[[nodiscard]] JSValue peerInfo(not_null<PeerData*> peer);
+ 	[[nodiscard]] JSValue resolve(QString username);
+@@ -663,7 +699,7 @@ private:
+ 	void log(LogLevel level, QString text, QByteArray values = {});
+ 	void stop();
+ 
+-	const not_null<Main::Session*> _session;
++	Main::Session *const _session = nullptr;
+ 	const ScriptFile _file;
+ 	const Fn<void(LogLevel, QString, QString, QByteArray)> _output;
+ 	const Fn<void()> _failed;
+@@ -673,7 +709,13 @@ private:
+ 	base::flat_map<int, QPointer<QNetworkReply>> _abortable;
+ 	base::flat_set<int> _aborted;
+ 	std::unique_ptr<Engine> _engine;
+-	MTP::Sender _api;
++	std::optional<MTP::Sender> _api;
++	std::vector<AccountView> _accountViews;
++	Fn<void()> _detach;
++	AccountsSnapshot _accounts;
++	rpl::lifetime _accountsLifetime;
++	bool _watchingAccounts = false;
++	bool _stopping = false;
+ 	JSValue _definition = JS_UNDEFINED;
+ 	JSValue _tg = JS_UNDEFINED;
+ 	JSValue _cleanup = JS_UNDEFINED;
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_manager.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_manager.cpp
+index 086a1fdc35f6ebe85066eefaa92993bdad911754..82e751b963c49492d04f47462229f795b51c393a 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_manager.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_manager.cpp
+@@ -10,6 +10,7 @@
+ #include "tele/scripting/tele_script_box.h"
+ #include "tele/scripting/tele_script_hooks.h"
+ #include "tele/scripting/tele_script_permissions.h"
++#include "tele/scripting/tele_script_scope.h"
+ #include "tele/scripting/tele_script_ui.h"
+ #include "tele/scripting/tele_script_widgets.h"
+ #include "tele/tele_lowercase.h"
+@@ -772,9 +773,13 @@ void Install(
+ 		const QString &source,
+ 		const QString &etag) {
+ 	const auto target = ScriptInstallTarget(name);
++	const auto unmet = TeleRequirementError(PeekScriptContent(bytes).tele);
+ 	if (target.isEmpty()) {
+ 		Toast(manager, Lower(u"A script is a .ts or .js file."_q));
+ 		return;
++	} else if (!unmet.isEmpty()) {
++		Toast(manager, unmet);
++		return;
+ 	}
+ 	const auto shown = QFileInfo(target).fileName();
+ 	const auto write = [=] {
+@@ -1065,6 +1070,9 @@ void AddHeader(
+ 	if (!state.author.isEmpty()) {
+ 		details.push_back(Lower(u"by %1"_q).arg(state.author));
+ 	}
++	if (state.app) {
++		details.push_back(Lower(u"for the whole app"_q));
++	}
+ 	details.push_back(QFileInfo(state.folder ? state.root : state.path)
+ 		.fileName());
+ 	const auto line = details.join(u" \u00B7 "_q);
+@@ -1153,6 +1161,10 @@ void ConfirmUpdate(
+ 		return;
+ 	}
+ 	const auto peek = PeekScriptContent(download.content);
++	if (const auto unmet = TeleRequirementError(peek.tele); !unmet.isEmpty()) {
++		Toast(manager, unmet);
++		return;
++	}
+ 	const auto added = GrantsBeyond(state->declared, peek.grants);
+ 	const auto removed = GrantsBeyond(peek.grants, state->declared);
+ 	auto paragraphs = QStringList();
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_menus.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_menus.cpp
+index 7aca5027206ec0db6b183c46ee4839a37ef1b9e9..abea212293d7b802b11976f9c628ede6a09ab37a 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_menus.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_menus.cpp
+@@ -62,7 +62,8 @@ void SetItems(
+ 		Main::Session *session) {
+ 	auto result = std::vector<AppMenuItem>();
+ 	for (const auto &entry : registry.owners) {
+-		if (entry.items.front().session == session) {
++		const auto owner = entry.items.front().session;
++		if (!owner || owner == session) {
+ 			result.insert(end(result), begin(entry.items), end(entry.items));
+ 		}
+ 	}
+@@ -80,6 +81,9 @@ void SetItems(
+ 		: nullptr;
+ 	auto chosen = base::flat_map<QString, const OwnerItems*>();
+ 	for (const auto &entry : owners) {
++		if (!entry.items.front().session) {
++			continue;
++		}
+ 		auto &already = chosen[entry.items.front().script];
+ 		if (!already || entry.items.front().session == active) {
+ 			already = &entry;
+@@ -87,7 +91,8 @@ void SetItems(
+ 	}
+ 	auto result = std::vector<AppMenuItem>();
+ 	for (const auto &entry : owners) {
+-		if (chosen[entry.items.front().script] == &entry) {
++		if (!entry.items.front().session
++			|| chosen[entry.items.front().script] == &entry) {
+ 			result.insert(end(result), begin(entry.items), end(entry.items));
+ 		}
+ 	}
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_scope.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_scope.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..663020c9bb9801aa2f7d7ee273eeabf541a6cde3
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_scope.cpp
+@@ -0,0 +1,285 @@
++#include "tele/scripting/tele_script_scope.h"
++
++#include "core/version.h"
++#include "tele/scripting/tele_script_crypto.h"
++#include "tele/scripting/tele_script_data.h"
++#include "tele/scripting/tele_script_intl.h"
++#include "tele/scripting/tele_script_native.h"
++#include "tele/scripting/tele_script_web.h"
++#include "tele/scripting/tele_script_websocket.h"
++#include "tele/scripting/tele_script_worker.h"
++#include "tele/tele_build.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_translations.h"
++
++namespace Tele::Scripting {
++namespace {
++
++constexpr auto kAppNatives = std::array<std::string_view, 45>{
++	"page",
++	"invalidatePage",
++	"disposePage",
++	"openPage",
++	"registerSettings",
++	"unregisterSettings",
++	"fetchAbort",
++	"openSettings",
++	"openFile",
++	"saveFile",
++	"optionsList",
++	"optionsGet",
++	"optionsSet",
++	"optionsOnChange",
++	"onWake",
++	"themeGet",
++	"themeSetDark",
++	"themeColor",
++	"themeSetColors",
++	"themeOnChange",
++	"windowSetTitle",
++	"windowSetBadge",
++	"windowFlash",
++	"playerCurrent",
++	"playerControl",
++	"playerOnChange",
++	"accountsList",
++	"accountsSwitch",
++	"accountsOnChange",
++	"exec",
++	"registerMenuItem",
++	"registerSettingsEntry",
++	"openSection",
++	"widgetRoots",
++	"widgetInfo",
++	"widgetChildren",
++	"widgetParent",
++	"widgetsFind",
++	"widgetsObserve",
++	"widgetSetVisible",
++	"widgetSetText",
++	"widgetInsert",
++	"widgetInsertRow",
++	"widgetClick",
++	"widgetAddMenuItem",
++};
++
++constexpr auto kAppMembers = std::array<std::string_view, 18>{
++	"version",
++	"scriptName",
++	"storage",
++	"toast",
++	"ui",
++	"openUrl",
++	"clipboard",
++	"randomId",
++	"app",
++	"options",
++	"unsafe",
++	"accounts",
++	"account",
++	"onWake",
++	"schedule",
++	"registerSettings",
++	"onUnload",
++	"Message",
++};
++
++constexpr auto kAppProxy = R"js((tg, allowed) => new Proxy(tg, {
++	get(target, key, receiver) {
++		if (typeof key === 'string' && !allowed.includes(key) && Object.hasOwn(target, key)) {
++			throw new TeleError('unsupported', 'app scripts use tg.account(id) for this');
++		}
++		return Reflect.get(target, key, receiver);
++	},
++}))js";
++
++int Building = 0;
++
++[[nodiscard]] std::vector<std::string> PropertyNames(
++		JSContext *ctx,
++		JSValueConst object) {
++	auto result = std::vector<std::string>();
++	auto properties = (JSPropertyEnum*)nullptr;
++	auto count = uint32_t();
++	if (JS_GetOwnPropertyNames(
++			ctx,
++			&properties,
++			&count,
++			object,
++			JS_GPN_STRING_MASK) < 0) {
++		return result;
++	}
++	result.reserve(count);
++	for (auto i = uint32_t(); i != count; ++i) {
++		if (const auto name = JS_AtomToCString(ctx, properties[i].atom)) {
++			result.emplace_back(name);
++			JS_FreeCString(ctx, name);
++		}
++	}
++	JS_FreePropertyEnum(ctx, properties, count);
++	return result;
++}
++
++JSValue AppOnly(
++		JSContext *ctx,
++		JSValueConst self,
++		int argc,
++		JSValueConst *argv) {
++	return Building ? JS_UNDEFINED : ThrowAppScope(ctx);
++}
++
++} // namespace
++
++QString PickLocalized(const LocalizedText &list, const QString &fallback) {
++	if (list.empty()) {
++		return fallback;
++	}
++	const auto find = [&](const QString &language) {
++		return ranges::find_if(list, [&](const auto &pair) {
++			return !pair.first.compare(language, Qt::CaseInsensitive);
++		});
++	};
++	auto languages = UiLanguages();
++	languages.push_back(u"en"_q);
++	for (const auto &language : languages) {
++		if (const auto i = find(language); i != end(list)) {
++			return i->second;
++		}
++	}
++	return list.front().second;
++}
++
++std::optional<LocalizedText> ReadLocalized(
++		JSContext *ctx,
++		JSValueConst value) {
++	if (!JS_IsObject(value)
++		|| JS_IsArray(value)
++		|| JS_IsFunction(ctx, value)) {
++		return std::nullopt;
++	}
++	auto result = LocalizedText();
++	for (const auto &name : PropertyNames(ctx, value)) {
++		auto text = JS_GetPropertyStr(ctx, value, name.c_str());
++		if (JS_IsString(text)) {
++			result.emplace_back(
++				QString::fromStdString(name),
++				FromStd(ToStd(ctx, text)));
++		}
++		JS_FreeValue(ctx, text);
++	}
++	return result;
++}
++
++QString TeleRequirementError(int tele) {
++	const auto build = BuildNumber();
++	return (build > 0 && tele > build)
++		? Lower(u"Needs tele %1 or newer."_q).arg(tele)
++		: QString();
++}
++
++JSValue MakeVersion(JSContext *ctx) {
++	const auto telegram = u"%1.%2.%3"_q.arg(
++		AppVersion / 1000000).arg(
++		(AppVersion / 1000) % 1000).arg(
++		AppVersion % 1000);
++	auto result = JS_NewObject(ctx);
++	JS_SetPropertyStr(ctx, result, "tele", JS_NewInt32(ctx, BuildNumber()));
++	JS_SetPropertyStr(ctx, result, "telegram", NewString(ctx, telegram));
++	JS_SetPropertyStr(
++		ctx,
++		result,
++		"layer",
++		JS_NewInt32(ctx, int(MTP::details::kCurrentLayer)));
++	JS_FreezeObject(ctx, result);
++	return result;
++}
++
++JSValue ThrowAppScope(JSContext *ctx) {
++	return ThrowTeleError(
++		ctx,
++		"unsupported",
++		u"app scripts use tg.account(id) for this"_q);
++}
++
++void RestrictToApp(JSContext *ctx, JSValueConst natives) {
++	auto allowed = std::vector<std::string>(
++		begin(kAppNatives),
++		end(kAppNatives));
++	auto safe = JS_NewObject(ctx);
++	AddWebNatives(ctx, safe);
++	AddIntlNatives(ctx, safe);
++	AddWebSocketNatives(ctx, safe);
++	AddDataNatives(ctx, safe);
++	AddCryptoNatives(ctx, safe);
++	AddWorkerNatives(ctx, safe);
++	for (auto &name : PropertyNames(ctx, safe)) {
++		allowed.push_back(std::move(name));
++	}
++	JS_FreeValue(ctx, safe);
++	for (const auto &name : PropertyNames(ctx, natives)) {
++		if (!ranges::contains(allowed, name)) {
++			JS_SetPropertyStr(
++				ctx,
++				natives,
++				name.c_str(),
++				JS_NewCFunction(ctx, AppOnly, name.c_str(), 0));
++		}
++	}
++}
++
++void DefineAppScopeGetter(
++		JSContext *ctx,
++		JSValueConst object,
++		const char *name) {
++	const auto atom = JS_NewAtom(ctx, name);
++	JS_DefinePropertyGetSet(
++		ctx,
++		object,
++		atom,
++		JS_NewCFunction(ctx, AppOnly, name, 0),
++		JS_UNDEFINED,
++		JS_PROP_CONFIGURABLE);
++	JS_FreeAtom(ctx, atom);
++}
++
++JSValue MakeAppTg(JSContext *ctx, JSValue tg) {
++	auto factory = JS_Eval(
++		ctx,
++		kAppProxy,
++		std::strlen(kAppProxy),
++		"<tele app scope>",
++		JS_EVAL_TYPE_GLOBAL);
++	if (JS_IsException(factory)) {
++		JS_FreeValue(ctx, JS_GetException(ctx));
++		return tg;
++	}
++	auto allowed = JS_NewArray(ctx);
++	auto index = uint32_t();
++	for (const auto &name : kAppMembers) {
++		JS_SetPropertyUint32(
++			ctx,
++			allowed,
++			index++,
++			JS_NewStringLen(ctx, name.data(), name.size()));
++	}
++	JSValueConst args[] = { tg, allowed };
++	auto result = JS_Call(ctx, factory, JS_UNDEFINED, 2, args);
++	JS_FreeValue(ctx, allowed);
++	JS_FreeValue(ctx, factory);
++	if (JS_IsException(result)) {
++		JS_FreeValue(ctx, JS_GetException(ctx));
++		return tg;
++	}
++	JS_FreeValue(ctx, tg);
++	return result;
++}
++
++AppScopeBuild::AppScopeBuild() {
++	++Building;
++}
++
++AppScopeBuild::~AppScopeBuild() {
++	--Building;
++}
++
++} // namespace Tele::Scripting
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_scope.h b/Telegram/SourceFiles/tele/scripting/tele_script_scope.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..1e0015d9ea26c1cdf660bea6eae718332ce5d96f
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_scope.h
+@@ -0,0 +1,35 @@
++#pragma once
++
++#include <quickjs.h>
++
++namespace Tele::Scripting {
++
++using LocalizedText = std::vector<std::pair<QString, QString>>;
++
++[[nodiscard]] QString PickLocalized(
++	const LocalizedText &list,
++	const QString &fallback);
++[[nodiscard]] std::optional<LocalizedText> ReadLocalized(
++	JSContext *ctx,
++	JSValueConst value);
++[[nodiscard]] QString TeleRequirementError(int tele);
++[[nodiscard]] JSValue MakeVersion(JSContext *ctx);
++JSValue ThrowAppScope(JSContext *ctx);
++void RestrictToApp(JSContext *ctx, JSValueConst natives);
++void DefineAppScopeGetter(
++	JSContext *ctx,
++	JSValueConst object,
++	const char *name);
++[[nodiscard]] JSValue MakeAppTg(JSContext *ctx, JSValue tg);
++
++class AppScopeBuild final {
++public:
++	AppScopeBuild();
++	~AppScopeBuild();
++
++	AppScopeBuild(const AppScopeBuild &) = delete;
++	AppScopeBuild &operator=(const AppScopeBuild &) = delete;
++
++};
++
++} // namespace Tele::Scripting
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_section.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_section.cpp
+index c91f74e3f197a5b9c41bc098a359a65f660e1a2d..eb07f73687ddb74a9f6f5b94bcea9da932a3cde4 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_section.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_section.cpp
+@@ -56,7 +56,7 @@ void FillEntries(
+ 	const auto session = &controller->session();
+ 	for (const auto &group : Groups()) {
+ 		for (const auto &entry : group.entries) {
+-			if (entry.session != session) {
++			if (entry.session && entry.session != session) {
+ 				continue;
+ 			} else if (!std::exchange(any, true)) {
+ 				Ui::AddSkip(container);
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_storage.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_storage.cpp
+index 939a8744bc720654e97906418320985b4b51ca91..0f20b7350935922b973f6dbd1d623bb1f2734c85 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_storage.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_storage.cpp
+@@ -1,10 +1,14 @@
+ #include "tele/scripting/tele_script_storage.h"
+ 
++#include "core/application.h"
++#include "main/main_account.h"
++#include "main/main_domain.h"
+ #include "main/main_session.h"
+ #include "storage/details/storage_file_utilities.h"
+ #include "storage/serialize_common.h"
+ #include "storage/storage_account.h"
+ 
++#include <QtCore/QDir>
+ #include <QtCore/QFileInfo>
+ 
+ namespace Tele::Scripting {
+@@ -94,7 +98,7 @@ qint64 ScriptStorage::SizeOf(const QString &key, const QByteArray &value) {
+ 	return qint64(key.toUtf8().size()) + value.size();
+ }
+ 
+-StorageStore::StorageStore(not_null<Main::Session*> session)
++StorageStore::StorageStore(Main::Session *session)
+ : _session(session)
+ , _saveTimer([=] { write(); }) {
+ 	read();
+@@ -121,17 +125,36 @@ not_null<ScriptStorage*> StorageStore::storage(const QString &id) {
+ }
+ 
+ QString StorageStore::directory() const {
++	if (!_session) {
++		return cWorkingDir() + u"tdata/"_q;
++	}
+ 	const auto support = _session->local().supportModePath();
+ 	return QFileInfo(support).absolutePath() + '/';
+ }
+ 
++MTP::AuthKeyPtr StorageStore::key() const {
++	return _session
++		? _session->local().peekLegacyLocalKey()
++		: AppLocalKey();
++}
++
++quint64 StorageStore::owner() const {
++	return _session ? _session->uniqueId() : 0;
++}
++
++QString StorageStore::fileName() const {
++	return _session
++		? u"tele_script_storage"_q
++		: u"tele_app_script_storage"_q;
++}
++
+ void StorageStore::read() {
+ 	auto file = FileReadDescriptor();
+-	const auto key = _session->local().peekLegacyLocalKey();
++	const auto key = this->key();
+ 	if (!key
+ 		|| !ReadEncryptedFile(
+ 			file,
+-			u"tele_script_storage"_q,
++			fileName(),
+ 			directory(),
+ 			key)) {
+ 		return;
+@@ -144,7 +167,7 @@ void StorageStore::read() {
+ 	if (file.stream.status() != QDataStream::Ok
+ 		|| magic != kMagic
+ 		|| version != kVersion
+-		|| owner != _session->uniqueId()
++		|| owner != this->owner()
+ 		|| count > kMaxScripts) {
+ 		return;
+ 	}
+@@ -171,7 +194,7 @@ void StorageStore::read() {
+ 
+ void StorageStore::write() {
+ 	_dirty = false;
+-	const auto key = _session->local().peekLegacyLocalKey();
++	const auto key = this->key();
+ 	if (!key) {
+ 		return;
+ 	}
+@@ -192,7 +215,7 @@ void StorageStore::write() {
+ 	data.stream
+ 		<< kMagic
+ 		<< kVersion
+-		<< quint64(_session->uniqueId())
++		<< quint64(owner())
+ 		<< count;
+ 	for (const auto &[id, storage] : _scripts) {
+ 		if (storage.values().empty()) {
+@@ -203,8 +226,21 @@ void StorageStore::write() {
+ 			data.stream << name << value;
+ 		}
+ 	}
+-	auto file = FileWriteDescriptor(u"tele_script_storage"_q, directory());
++	QDir().mkpath(directory());
++	auto file = FileWriteDescriptor(fileName(), directory());
+ 	file.writeEncrypted(data, key);
+ }
+ 
++MTP::AuthKeyPtr AppLocalKey() {
++	if (!Core::IsAppLaunched()) {
++		return nullptr;
++	}
++	for (const auto &[index, account] : Core::App().domain().accounts()) {
++		if (auto key = account->local().peekLegacyLocalKey()) {
++			return key;
++		}
++	}
++	return nullptr;
++}
++
+ } // namespace Tele::Scripting
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_storage.h b/Telegram/SourceFiles/tele/scripting/tele_script_storage.h
+index fcdf9ee81ef9b0db66f73af1ffc7f5bed5ab29db..e9553b18265b51d5c2c822062fff9a2ad459474f 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_storage.h
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_storage.h
+@@ -8,6 +8,11 @@ namespace Main {
+ class Session;
+ } // namespace Main
+ 
++namespace MTP {
++class AuthKey;
++using AuthKeyPtr = std::shared_ptr<AuthKey>;
++} // namespace MTP
++
+ namespace Tele::Scripting {
+ 
+ class ScriptStorage final {
+@@ -36,17 +41,20 @@ private:
+ 
+ class StorageStore final {
+ public:
+-	explicit StorageStore(not_null<Main::Session*> session);
++	explicit StorageStore(Main::Session *session);
+ 	~StorageStore();
+ 
+ 	[[nodiscard]] not_null<ScriptStorage*> storage(const QString &id);
+ 
+ private:
+ 	[[nodiscard]] QString directory() const;
++	[[nodiscard]] MTP::AuthKeyPtr key() const;
++	[[nodiscard]] quint64 owner() const;
++	[[nodiscard]] QString fileName() const;
+ 	void read();
+ 	void write();
+ 
+-	const not_null<Main::Session*> _session;
++	Main::Session *const _session = nullptr;
+ 	std::map<QString, ScriptStorage> _scripts;
+ 	base::Timer _saveTimer;
+ 	bool _dirty = false;
+@@ -55,4 +63,6 @@ private:
+ 
+ inline constexpr auto kStorageQuota = qint64(16 * 1024 * 1024);
+ 
++[[nodiscard]] MTP::AuthKeyPtr AppLocalKey();
++
+ } // namespace Tele::Scripting
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_typings.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_typings.cpp
+index 4f112afd9289694bbd94b9cda09b1c44be883a28..27f9139569d526b92d2075cbf235315e2d35edd2 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_typings.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_typings.cpp
+@@ -94,6 +94,7 @@ declare module 'tele' {
+       | 'notify'
+       | 'stories'
+       | 'gifts'
++      | 'polls'
+     >})`
+     | 'fetch'
+     | `fetch(${string})`
+@@ -121,6 +122,8 @@ declare module 'tele' {
+     | `fs.write(${string})`
+     | 'unsafe.automate'
+     | 'unsafe.disableApiFiltering'
++    | 'ai.provide'
++    | 'money.read'
+ 
+   export interface Disposer {
+     (): void
+@@ -593,6 +596,8 @@ constexpr auto kModuleMore = R"ts(
+   export interface CommandContext {
+     chat: PeerInfo
+     chatId: bigint
++    topicId: number | null
++    sublistPeerId: bigint | null
+     text: string
+     setText(text: InputText): void
+   }
+@@ -613,6 +618,8 @@ constexpr auto kModuleMore = R"ts(
+   export interface ActionContext {
+     chatId: bigint
+     chat: PeerInfo
++    topicId: number | null
++    sublistPeerId: bigint | null
+   }
+ 
+   export interface MessageActionContext extends ActionContext {
+@@ -649,6 +656,45 @@ constexpr auto kModuleMore = R"ts(
+     style?: 'default' | 'primary' | 'danger'
+   }
+ 
++  export interface PollAnswerState {
++    index: number
++    text: Required<TextWithEntities>
++    voters: number | null
++    percent: number | null
++    chosen: boolean
++    correct: boolean
++  }
++
++  export interface PollState {
++    id: bigint
++    question: Required<TextWithEntities>
++    answers: PollAnswerState[]
++    totalVoters: number | null
++    chosen: number[]
++    closed: boolean
++    quiz: boolean
++    multipleChoice: boolean
++    publicVoters: boolean
++    closeDate: number | null
++    raw: tl.RawMessageMediaPoll
++  }
++
++  export interface TodoItemState {
++    id: number
++    text: Required<TextWithEntities>
++    done: boolean
++    doneBy: bigint | null
++    doneAt: number | null
++  }
++
++  export interface TodoState {
++    title: Required<TextWithEntities>
++    items: TodoItemState[]
++    othersCanAppend: boolean
++    othersCanComplete: boolean
++    raw: tl.RawMessageMediaToDo
++  }
++
+   export class Message {
+     constructor(raw: tl.TypeMessage)
+     readonly raw: tl.TypeMessage
+@@ -689,23 +735,33 @@ constexpr auto kModuleMore = R"ts(
+     react(reaction: Reaction | null, options?: { big?: boolean }): Promise<void>
+     forward(to: InputPeerLike, options?: ForwardOptions): Promise<Message | null>
+     read(): Promise<void>
++    readonly poll: PollState | null
++    readonly todo: TodoState | null
++    vote(answers: number | number[]): Promise<PollState | null>
++    retractVote(): Promise<PollState | null>
++    refreshPoll(): Promise<PollState>
++    closePoll(): Promise<Message>
++    toggleTodo(done?: number | number[], undone?: number | number[]): Promise<TodoState | null>
+     toJSON(): tl.TypeMessage
+   }
+ 
+ )ts";
+ 
+ constexpr auto kModuleTg = R"ts(
+-  export type SettingsSection =
+-    | 'main' | 'chat' | 'notifications' | 'privacy' | 'advanced' | 'folders'
+-    | 'calls' | 'information' | 'premium' | 'sessions' | 'blocked'
+-    | 'shortcuts' | 'tele'
+-
+   export interface Ui {
+-    openChat(peer: InputPeerLike, options?: { message?: number }): Promise<void>
++    openChat(
++      peer: InputPeerLike,
++      options?: { message?: number, topic?: number },
++    ): Promise<void>
+     openProfile(peer: InputPeerLike): Promise<void>
+     openSettings(section?: SettingsSection): void
+     back(): void
+-    current(): { chatId: bigint | null, windowActive: boolean }
++    current(): {
++      chatId: bigint | null
++      topicId: number | null
++      sublistPeerId: bigint | null
++      windowActive: boolean
++    }
+     onChatOpened(
+       callback: (opened: { chatId: bigint | null, chat: PeerInfo | null }) => unknown,
+     ): Disposer
+@@ -822,6 +878,23 @@ constexpr auto kModuleTg = R"ts(
+     unread: number
+   }
+ 
++  export interface AccountChange {
++    readonly type: 'added' | 'removed' | 'switched'
++    readonly id: bigint
++  }
++
++  export interface Accounts {
++    list(): AccountInfo[]
++    switchTo(id: bigint): boolean
++    onChange(callback: (change: AccountChange) => unknown): Disposer
++  }
++
++  export interface TeleVersion {
++    readonly tele: number
++    readonly telegram: string
++    readonly layer: number
++  }
++
+   export interface ExecResult {
+     code: number
+     crashed: boolean
+@@ -935,6 +1008,7 @@ constexpr auto kModuleTg = R"ts(
+ )ts" R"ts(  export interface Tg {
+     readonly selfId: bigint
+     readonly scriptName: string
++    readonly version: TeleVersion
+     readonly storage: Storage
+     readonly peers: PeerCache
+     toast(text: string, options?: ToastOptions): void
+@@ -1067,7 +1141,7 @@ constexpr auto kModuleTg = R"ts(
+     readonly scripts: Scripts
+     readonly app: App
+     readonly calls: Calls
+-    readonly accounts: { list(): AccountInfo[], switchTo(id: bigint): boolean }
++    readonly accounts: Accounts
+     readonly unsafe: Unsafe
+     readonly tele: TeleFeatures
+     registerQuickAction(options: {
+@@ -1129,17 +1203,57 @@ constexpr auto kModuleTg = R"ts(
+ 
+   export type Cleanup = () => void
+ 
+-  export interface ScriptDefinition {
+-    name: string
++  export type LocalizedText = string | { readonly [language: string]: string }
++
++  export interface ScriptRequirements {
++    tele?: number
++  }
++
++  export interface AppTg extends Pick<
++    Tg,
++    | 'scriptName'
++    | 'version'
++    | 'storage'
++    | 'toast'
++    | 'ui'
++    | 'openUrl'
++    | 'clipboard'
++    | 'randomId'
++    | 'app'
++    | 'options'
++    | 'unsafe'
++    | 'accounts'
++    | 'onWake'
++    | 'schedule'
++    | 'registerSettings'
++    | 'onUnload'
++    | 'Message'
++  > {
++    account(id: bigint): Tg | null
++  }
++
++  export interface ScriptDefinitionBase {
++    name: LocalizedText
+     version?: string
+-    description?: string
++    description?: LocalizedText
+     author?: string
+     icon?: string
+     homepage?: string
+     grants?: Grant[]
++    requires?: ScriptRequirements
++  }
++
++  export interface ScriptDefinition extends ScriptDefinitionBase {
++    scope?: 'account'
+     setup(this: ScriptDefinition, tg: Tg): void | Cleanup | Promise<void | Cleanup>
+   }
+ 
++  export interface AppScriptDefinition extends ScriptDefinitionBase {
++    scope: 'app'
++    setup(this: AppScriptDefinition, tg: AppTg): void | Cleanup | Promise<void | Cleanup>
++  }
++
++  export function defineScript<T extends AppScriptDefinition>(definition: T): T
+   export function defineScript<T extends ScriptDefinition>(definition: T): T
+ }
+ 
+@@ -1169,6 +1283,9 @@ declare class RpcError extends Error {
+   readonly seconds?: number
+ }
+ 
++declare function defineScript<T extends import('tele').AppScriptDefinition>(
++  definition: T,
++): T
+ declare function defineScript<T extends import('tele').ScriptDefinition>(
+   definition: T,
+ ): T
+diff --git a/Telegram/SourceFiles/tele/tele_translations.cpp b/Telegram/SourceFiles/tele/tele_translations.cpp
+index fd20046999e3a82f4782efc82e9f6f525cc620f3..3dfa059b7e66ef3a43f77f112bc0902137460ee7 100644
+--- a/Telegram/SourceFiles/tele/tele_translations.cpp
++++ b/Telegram/SourceFiles/tele/tele_translations.cpp
+@@ -194,4 +194,26 @@ QString Plural(const QString &one, const QString &other, int64 count) {
+ 	return (count == 1 || count == -1) ? one : other;
+ }
+ 
++QStringList UiLanguages() {
++	const auto chosen = TeleLanguage();
++	if (!chosen.isEmpty()) {
++		return { chosen };
++	} else if (!Core::IsAppLaunched()) {
++		return {};
++	}
++	const auto &instance = Lang::GetInstance();
++	auto result = QStringList();
++	for (auto id : { instance.id(), instance.baseId() }) {
++		id = id.toLower();
++		const auto dash = int(id.indexOf('-'));
++		const auto base = (dash > 0) ? id.left(dash) : QString();
++		for (const auto &candidate : { id, base }) {
++			if (!candidate.isEmpty() && !result.contains(candidate)) {
++				result.push_back(candidate);
++			}
++		}
++	}
++	return result;
++}
++
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_translations.h b/Telegram/SourceFiles/tele/tele_translations.h
+index b0f6ce42cb237eed8abb887584deb5ced39630e7..82680b686f8b9ae382b34185a245348f2efc08f9 100644
+--- a/Telegram/SourceFiles/tele/tele_translations.h
++++ b/Telegram/SourceFiles/tele/tele_translations.h
+@@ -7,5 +7,6 @@ namespace Tele {
+ 	const QString &one,
+ 	const QString &other,
+ 	int64 count);
++[[nodiscard]] QStringList UiLanguages();
+ 
+ } // namespace Tele

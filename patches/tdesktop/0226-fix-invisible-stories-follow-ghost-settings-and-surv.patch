@@ -1,0 +1,703 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 4 Oct 2026 12:04:41 +0300
+Subject: [PATCH] fix: invisible stories follow ghost settings and survive a
+ restart
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ Telegram/SourceFiles/data/data_stories.cpp    |  17 +-
+ .../stories/media_stories_controller.cpp      |  13 +-
+ .../media/stories/media_stories_reply.cpp     |   9 +
+ .../media/view/media_view_overlay_widget.cpp  |  16 +-
+ Telegram/SourceFiles/tele/tele_ghost.cpp      |   4 +
+ Telegram/SourceFiles/tele/tele_ghost.h        |   1 +
+ .../tele/tele_invisible_stories.cpp           | 362 ++++++++++++++++++
+ .../SourceFiles/tele/tele_invisible_stories.h |  53 +++
+ Telegram/SourceFiles/tele/tele_options.cpp    |  19 +-
+ Telegram/SourceFiles/tele/tele_options.h      |   4 +-
+ 11 files changed, 483 insertions(+), 17 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_invisible_stories.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_invisible_stories.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 168292568ae6464241534df8e8f36d531eeee426..cab4eab6bf1b628ed001951203054cc51aed6bc7 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3141,6 +3141,8 @@ PRIVATE
+     tele/tele_inline_via.h
+     tele/tele_invisible.cpp
+     tele/tele_invisible.h
++    tele/tele_invisible_stories.cpp
++    tele/tele_invisible_stories.h
+     tele/tele_kept_store.cpp
+     tele/tele_kept_store.h
+     tele/tele_list_keys.cpp
+diff --git a/Telegram/SourceFiles/data/data_stories.cpp b/Telegram/SourceFiles/data/data_stories.cpp
+index c406ea2e90a81680ee541a6c884c570d8453d8b6..cc904a6420bc7a07e705dd3d55f89411d69ab6ed 100644
+--- a/Telegram/SourceFiles/data/data_stories.cpp
++++ b/Telegram/SourceFiles/data/data_stories.cpp
+@@ -29,6 +29,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "main/main_session.h"
+ #include "storage/storage_account.h"
+ #include "ui/layers/show.h"
++#include "tele/tele_ghost.h"
++#include "tele/tele_invisible_stories.h"
+ #include "tele/tele_options.h"
+ 
+ namespace Data {
+@@ -457,9 +459,11 @@ void Stories::parseAndApply(
+ 	const auto &data = stories.data();
+ 	const auto peerId = peerFromMTP(data.vpeer());
+ 	const auto already = _readTill.find(peerId);
+-	const auto readTill = std::max(
++	const auto readTill = std::max({
+ 		data.vmax_read_id().value_or_empty(),
+-		(already != end(_readTill) ? already->second : 0));
++		(already != end(_readTill) ? already->second : 0),
++		Tele::LocalStoryReadTill(&_owner->session(), peerId),
++	});
+ 	const auto peer = _owner->peer(peerId);
+ 	auto result = StoriesSource{
+ 		.peer = peer,
+@@ -1268,13 +1272,16 @@ void Stories::markAsRead(FullStoryId id, bool viewed) {
+ 		return;
+ 	}
+ 	const auto story = *maybeStory;
+-	const auto invisible = Tele::InvisibleStories();
++	const auto invisible = Tele::InvisibleStories(story->peer());
+ 	if (!invisible && story->expired() && story->inProfile()) {
+ 		_incrementViewsPending[id.peer].emplace(id.story);
+ 		if (!_incrementViewsTimer.isActive()) {
+ 			_incrementViewsTimer.callOnce(kIncrementViewsDelay);
+ 		}
+ 	}
++	if (invisible) {
++		Tele::RememberStoryRead(&_owner->session(), id);
++	}
+ 	if (!bumpReadTill(id.peer, id.story) || invisible) {
+ 		return;
+ 	}
+@@ -2401,6 +2408,10 @@ void Stories::requestReadTills() {
+ 	)).done([=](const MTPUpdates &result) {
+ 		_readTillReceived = true;
+ 		api->applyUpdates(result);
++		for (const auto &[peerId, till]
++			: Tele::LocalStoryReads(&_owner->session())) {
++			bumpReadTill(peerId, till);
++		}
+ 		for (auto &[peer, recent] : base::take(_pendingPeerRecentState)) {
+ 			updatePeerStoriesState(peer, recent);
+ 		}
+diff --git a/Telegram/SourceFiles/media/stories/media_stories_controller.cpp b/Telegram/SourceFiles/media/stories/media_stories_controller.cpp
+index 780d969a77444e8726edc481abcd2525767be3b7..bf62bd8289620634dc8bc9cefda15e74394dde90 100644
+--- a/Telegram/SourceFiles/media/stories/media_stories_controller.cpp
++++ b/Telegram/SourceFiles/media/stories/media_stories_controller.cpp
+@@ -49,6 +49,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "media/stories/media_stories_view.h"
+ #include "payments/payments_reaction_process.h"
+ #include "settings/settings_credits_graphics.h"
++#include "tele/tele_invisible_stories.h"
+ #include "tele/tele_peer_id.h"
+ #include "ui/boxes/confirm_box.h"
+ #include "ui/boxes/report_box_graphics.h"
+@@ -666,6 +667,14 @@ void Controller::toggleLiked() {
+ }
+ 
+ bool Controller::reactionChosen(ReactionsMode mode, ChosenReaction chosen) {
++	if (mode == ReactionsMode::Reaction
++		&& !Tele::StoryRevealAllowed(
++			uiShow(),
++			shownPeer(),
++			crl::guard(this, [=] { reactionChosen(mode, chosen); }))) {
++		unfocusReply();
++		return false;
++	}
+ 	auto result = true;
+ 	if (mode == ReactionsMode::Message) {
+ 		result = _replyArea->sendReaction(chosen.id);
+@@ -1316,9 +1325,7 @@ ClickHandlerPtr Controller::lookupAreaHandler(QPoint point) const {
+ 					raw->playEffect();
+ 					if (const auto now = story()) {
+ 						if (now->sentReactionId() != id) {
+-							now->owner().stories().sendReaction(
+-								now->fullId(),
+-								id);
++							Tele::SendStoryReaction(uiShow(), now, id);
+ 						}
+ 					}
+ 				}),
+diff --git a/Telegram/SourceFiles/media/stories/media_stories_reply.cpp b/Telegram/SourceFiles/media/stories/media_stories_reply.cpp
+index 20045720db909250ec3f3e4e2b3b1b502e408fb0..44ec31f5fae400494b53fdab26a5fe354a0493f5 100644
+--- a/Telegram/SourceFiles/media/stories/media_stories_reply.cpp
++++ b/Telegram/SourceFiles/media/stories/media_stories_reply.cpp
+@@ -51,6 +51,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "storage/localimageloader.h"
+ #include "storage/storage_account.h"
+ #include "storage/storage_media_prepare.h"
++#include "tele/tele_invisible_stories.h"
+ #include "ui/chat/attach/attach_prepare.h"
+ #include "ui/text/format_values.h"
+ #include "ui/round_rect.h"
+@@ -326,6 +327,14 @@ bool ReplyArea::checkSendPayment(
+ 		int messagesCount,
+ 		Api::SendOptions options,
+ 		Fn<void(int)> withPaymentApproved) {
++	if (!Tele::StoryRevealAllowed(
++			_controller->uiShow(),
++			_data.peer,
++			crl::guard(this, [=] {
++				withPaymentApproved(options.starsApproved);
++			}))) {
++		return false;
++	}
+ 	const auto st1 = ::Settings::DarkCreditsEntryBoxStyle();
+ 	const auto st2 = st1.shareBox.get();
+ 	const auto st3 = st2 ? st2->scheduleBox.get() : nullptr;
+diff --git a/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp b/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
+index 5df49e7becdc05dab22731d970823c1c4a495fa3..37101cd2f5433d840a77daa3be89c8ce4eb9ae8e 100644
+--- a/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
++++ b/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
+@@ -122,6 +122,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "styles/style_menu_icons.h"
+ #include "styles/style_ttl_media.h"
+ #include "tele/tele_download_folders.h"
++#include "tele/tele_invisible_stories.h"
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_options.h"
+ #include "tele/tele_peer_id.h"
+@@ -4826,8 +4827,11 @@ void OverlayWidget::show(OpenRequest request) {
+ 	const auto story = request.story();
+ 	if (story && Tele::HideStories()) {
+ 		return;
+-	} else if (story && story->call() && Tele::InvisibleStories()) {
+-		Ui::Toast::Show(Tele::Lower(u"Live stories can't be watched invisibly."_q));
++	} else if (story && !Tele::LiveStoryAllowed(
++			isHidden() ? nullptr : uiShow(),
++			request.controller(),
++			story,
++			[=] { show(request); })) {
+ 		return;
+ 	}
+ 	const auto document = story ? story->document() : request.document();
+@@ -5237,9 +5241,11 @@ void OverlayWidget::displayDocument(
+ void OverlayWidget::displayVideoStream(
+ 		const std::shared_ptr<Data::GroupCall> &call,
+ 		anim::activation activation) {
+-	if (_stories && Tele::InvisibleStories()) {
+-		Ui::Toast::Show(Tele::Lower(u"Live stories can't be watched invisibly."_q));
+-		close();
++	if (_stories && Tele::SkipLiveStory(
++			_stories->story(),
++			_stories->uiShow(),
++			[=] { return _stories->subjumpFor(1); },
++			[=] { close(); })) {
+ 		return;
+ 	}
+ 	_fullScreenVideo = false;
+diff --git a/Telegram/SourceFiles/tele/tele_ghost.cpp b/Telegram/SourceFiles/tele/tele_ghost.cpp
+index d557bed783d2690131062d88c80f5e027058dcf8..a323dc12974f3fb6ad7d71d2a41d8cdb14eb98fe 100644
+--- a/Telegram/SourceFiles/tele/tele_ghost.cpp
++++ b/Telegram/SourceFiles/tele/tele_ghost.cpp
+@@ -344,6 +344,10 @@ bool HideTyping(not_null<PeerData*> peer) {
+ 	return GhostTyping() && Ghosted(peer);
+ }
+ 
++bool InvisibleStories(not_null<PeerData*> peer) {
++	return WatchStoriesInvisibly() || (GhostStories() && Ghosted(peer));
++}
++
+ bool HideOnline() {
+ 	Get();
+ 	return Ghost() && GhostOnline();
+diff --git a/Telegram/SourceFiles/tele/tele_ghost.h b/Telegram/SourceFiles/tele/tele_ghost.h
+index 4a9c6b14344d3fd622ef1baf26c95ae2b508a27e..651903b7cabd95a62ad212f8534ba32ba29fcc6a 100644
+--- a/Telegram/SourceFiles/tele/tele_ghost.h
++++ b/Telegram/SourceFiles/tele/tele_ghost.h
+@@ -44,6 +44,7 @@ struct GhostChat {
+ [[nodiscard]] bool HideRead(not_null<PeerData*> peer);
+ [[nodiscard]] bool HideTyping(not_null<PeerData*> peer);
+ [[nodiscard]] bool HideOnline();
++[[nodiscard]] bool InvisibleStories(not_null<PeerData*> peer);
+ [[nodiscard]] bool SkipReadInbox(not_null<History*> history, MsgId tillId);
+ [[nodiscard]] bool HideContentsRead(not_null<HistoryItem*> item);
+ void ApplyLocalReactionsRead(
+diff --git a/Telegram/SourceFiles/tele/tele_invisible_stories.cpp b/Telegram/SourceFiles/tele/tele_invisible_stories.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..5872112a59a11001eab0bdaeb9dea115781be9e2
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_invisible_stories.cpp
+@@ -0,0 +1,362 @@
++#include "tele/tele_invisible_stories.h"
++
++#include "base/unixtime.h"
++#include "core/application.h"
++#include "data/data_message_reaction_id.h"
++#include "data/data_peer.h"
++#include "data/data_session.h"
++#include "data/data_stories.h"
++#include "data/data_story.h"
++#include "main/main_session.h"
++#include "storage/details/storage_file_utilities.h"
++#include "storage/storage_account.h"
++#include "tele/tele_ghost.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_options.h"
++#include "lang/lang_keys.h"
++#include "ui/boxes/confirm_box.h"
++#include "ui/layers/show.h"
++#include "ui/toast/toast.h"
++#include "window/window_controller.h"
++#include "window/window_session_controller.h"
++#include "styles/style_media_view.h"
++
++namespace Tele {
++namespace {
++
++using namespace Storage::details;
++
++constexpr auto kMagic = quint32(0x7E1E5701);
++constexpr auto kVersion = qint32(1);
++constexpr auto kMaxEntries = 4096;
++constexpr auto kExpiry = TimeId(48 * 3600);
++
++bool RevealConfirmed = false;
++
++struct LocalRead {
++	StoryId till = 0;
++	TimeId date = 0;
++};
++
++class Store final {
++public:
++	explicit Store(not_null<Main::Session*> session);
++	~Store();
++
++	[[nodiscard]] static Store &Get(not_null<Main::Session*> session);
++
++	[[nodiscard]] StoryId till(PeerId peer) const;
++	[[nodiscard]] std::vector<std::pair<PeerId, StoryId>> list() const;
++	void remember(FullStoryId id);
++
++private:
++	[[nodiscard]] static base::flat_map<
++		not_null<Main::Session*>,
++		not_null<Store*>> &Registry();
++
++	[[nodiscard]] bool active(PeerId peer, const LocalRead &read) const;
++	[[nodiscard]] QString directory() const;
++	bool prune();
++	void read();
++	void write() const;
++
++	const not_null<Main::Session*> _session;
++	base::flat_map<PeerId, LocalRead> _reads;
++	rpl::lifetime _lifetime;
++
++};
++
++Store::Store(not_null<Main::Session*> session)
++: _session(session) {
++	Registry().emplace(session, this);
++	read();
++	if (prune()) {
++		write();
++	}
++	rpl::merge(
++		InvisibleStoriesChanges(),
++		GhostChatsChanges()
++	) | rpl::on_next([=] {
++		if (prune()) {
++			write();
++		}
++	}, _lifetime);
++}
++
++Store::~Store() {
++	Registry().remove(_session);
++}
++
++base::flat_map<
++		not_null<Main::Session*>,
++		not_null<Store*>> &Store::Registry() {
++	static auto result = base::flat_map<
++		not_null<Main::Session*>,
++		not_null<Store*>>();
++	return result;
++}
++
++Store &Store::Get(not_null<Main::Session*> session) {
++	const auto &registry = Registry();
++	const auto i = registry.find(session);
++	return (i != end(registry))
++		? *i->second
++		: *session->lifetime().make_state<Store>(session);
++}
++
++bool Store::active(PeerId peer, const LocalRead &read) const {
++	const auto now = base::unixtime::now();
++	return (read.date + kExpiry > now)
++		&& (read.date <= now + kExpiry)
++		&& InvisibleStories(_session->data().peer(peer));
++}
++
++StoryId Store::till(PeerId peer) const {
++	const auto i = _reads.find(peer);
++	return (i != end(_reads) && active(peer, i->second))
++		? i->second.till
++		: StoryId();
++}
++
++std::vector<std::pair<PeerId, StoryId>> Store::list() const {
++	auto result = std::vector<std::pair<PeerId, StoryId>>();
++	result.reserve(_reads.size());
++	for (const auto &[peer, read] : _reads) {
++		if (active(peer, read)) {
++			result.emplace_back(peer, read.till);
++		}
++	}
++	return result;
++}
++
++void Store::remember(FullStoryId id) {
++	if (!id.valid()) {
++		return;
++	}
++	auto &read = _reads[id.peer];
++	if (read.till >= id.story && active(id.peer, read)) {
++		return;
++	}
++	read = { .till = id.story, .date = base::unixtime::now() };
++	if (int(_reads.size()) > kMaxEntries) {
++		_reads.erase(ranges::min_element(
++			_reads,
++			ranges::less(),
++			[](const auto &pair) { return pair.second.date; }));
++	}
++	write();
++}
++
++bool Store::prune() {
++	const auto was = _reads.size();
++	for (auto i = begin(_reads); i != end(_reads);) {
++		if (active(i->first, i->second)) {
++			++i;
++		} else {
++			i = _reads.erase(i);
++		}
++	}
++	return (_reads.size() != was);
++}
++
++QString Store::directory() const {
++	const auto support = _session->local().supportModePath();
++	return QFileInfo(support).absolutePath() + '/';
++}
++
++void Store::read() {
++	auto file = FileReadDescriptor();
++	const auto key = _session->local().peekLegacyLocalKey();
++	if (!key
++		|| !ReadEncryptedFile(
++			file,
++			u"tele_story_reads"_q,
++			directory(),
++			key)) {
++		return;
++	}
++	auto magic = quint32();
++	auto version = qint32();
++	auto owner = quint64();
++	auto count = quint32();
++	file.stream >> magic >> version >> owner >> count;
++	if (file.stream.status() != QDataStream::Ok
++		|| magic != kMagic
++		|| version != kVersion
++		|| owner != _session->uniqueId()
++		|| count > quint32(kMaxEntries)) {
++		return;
++	}
++	auto reads = base::flat_map<PeerId, LocalRead>();
++	for (auto i = quint32(); i != count; ++i) {
++		auto peer = quint64();
++		auto till = qint32();
++		auto date = qint32();
++		file.stream >> peer >> till >> date;
++		if (file.stream.status() != QDataStream::Ok) {
++			return;
++		} else if (peer && till > 0) {
++			reads.emplace(
++				PeerId(PeerIdHelper(peer)),
++				LocalRead{ .till = till, .date = date });
++		}
++	}
++	_reads = std::move(reads);
++}
++
++void Store::write() const {
++	const auto key = _session->local().peekLegacyLocalKey();
++	if (!key) {
++		return;
++	}
++	const auto size = sizeof(quint32) * 3
++		+ sizeof(quint64)
++		+ _reads.size() * (sizeof(quint64) + sizeof(qint32) * 2);
++	auto data = EncryptedDescriptor(size);
++	data.stream
++		<< kMagic
++		<< kVersion
++		<< quint64(_session->uniqueId())
++		<< quint32(_reads.size());
++	for (const auto &[peer, read] : _reads) {
++		data.stream
++			<< quint64(peer.value)
++			<< qint32(read.till)
++			<< qint32(read.date);
++	}
++	auto file = FileWriteDescriptor(u"tele_story_reads"_q, directory());
++	file.writeEncrypted(data, key);
++}
++
++[[nodiscard]] base::flat_set<FullStoryId> &AllowedLive() {
++	static auto result = base::flat_set<FullStoryId>();
++	return result;
++}
++
++[[nodiscard]] bool HiddenLive(not_null<Data::Story*> story) {
++	return story->call()
++		&& InvisibleStories(story->peer())
++		&& !AllowedLive().contains(story->fullId());
++}
++
++[[nodiscard]] std::shared_ptr<Ui::Show> ConfirmShow(
++		std::shared_ptr<Ui::Show> viewerShow,
++		Window::SessionController *controller) {
++	if (viewerShow) {
++		return viewerShow;
++	} else if (controller) {
++		return controller->uiShow();
++	} else if (const auto window = Core::App().activeWindow()) {
++		return window->uiShow();
++	}
++	return nullptr;
++}
++
++} // namespace
++
++bool LiveStoryAllowed(
++		std::shared_ptr<Ui::Show> viewerShow,
++		Window::SessionController *controller,
++		not_null<Data::Story*> story,
++		Fn<void()> open) {
++	if (!HiddenLive(story)) {
++		return true;
++	}
++	const auto show = ConfirmShow(viewerShow, controller);
++	if (!show) {
++		return false;
++	}
++	const auto id = story->fullId();
++	const auto weak = base::make_weak(&story->session());
++	show->showBox(Ui::MakeConfirmBox({
++		.text = Lower(u"Watching a live story shows you to its author."_q),
++		.confirmed = [=](Fn<void()> close) {
++			close();
++			if (const auto session = weak.get()) {
++				if (session->data().stories().lookup(id)) {
++					AllowedLive().emplace(id);
++					open();
++				}
++			}
++		},
++		.confirmText = Lower(u"Watch anyway"_q),
++		.labelStyle = viewerShow ? &st::storiesBoxLabel : nullptr,
++	}));
++	return false;
++}
++
++bool SkipLiveStory(
++		Data::Story *story,
++		std::shared_ptr<Ui::Show> show,
++		Fn<bool()> jump,
++		Fn<void()> close) {
++	if (!story || !HiddenLive(story)) {
++		return false;
++	}
++	const auto text = Lower(
++		u"Live story skipped: watching it shows you to its author."_q);
++	if (jump()) {
++		show->showToast(text);
++	} else {
++		close();
++		Ui::Toast::Show(text);
++	}
++	return true;
++}
++
++StoryId LocalStoryReadTill(
++		not_null<Main::Session*> session,
++		PeerId peer) {
++	return Store::Get(session).till(peer);
++}
++
++std::vector<std::pair<PeerId, StoryId>> LocalStoryReads(
++		not_null<Main::Session*> session) {
++	return Store::Get(session).list();
++}
++
++void RememberStoryRead(not_null<Main::Session*> session, FullStoryId id) {
++	Store::Get(session).remember(id);
++}
++
++bool StoryRevealAllowed(
++		std::shared_ptr<Ui::Show> show,
++		PeerData *peer,
++		Fn<void()> proceed) {
++	if (RevealConfirmed
++		|| !peer
++		|| peer->isSelf()
++		|| !InvisibleStories(peer)) {
++		return true;
++	}
++	show->showBox(Ui::MakeConfirmBox({
++		.text = Lower(u"Reacting or replying shows the author that you "
++			"viewed the story."_q),
++		.confirmed = [=](Fn<void()> close) {
++			RevealConfirmed = true;
++			close();
++			proceed();
++		},
++		.confirmText = tr::lng_continue(),
++		.labelStyle = &st::storiesBoxLabel,
++	}));
++	return false;
++}
++
++void SendStoryReaction(
++		std::shared_ptr<Ui::Show> show,
++		not_null<Data::Story*> story,
++		const Data::ReactionId &id) {
++	const auto fullId = story->fullId();
++	const auto weak = base::make_weak(&story->session());
++	const auto send = [=] {
++		if (const auto session = weak.get()) {
++			session->data().stories().sendReaction(fullId, id);
++		}
++	};
++	if (StoryRevealAllowed(show, story->peer(), send)) {
++		send();
++	}
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_invisible_stories.h b/Telegram/SourceFiles/tele/tele_invisible_stories.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..2a33c30881913776706a39ce41b801744657f1d5
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_invisible_stories.h
+@@ -0,0 +1,53 @@
++#pragma once
++
++#include "data/data_msg_id.h"
++
++class PeerData;
++
++namespace Data {
++class Story;
++struct ReactionId;
++} // namespace Data
++
++namespace Main {
++class Session;
++} // namespace Main
++
++namespace Ui {
++class Show;
++} // namespace Ui
++
++namespace Window {
++class SessionController;
++} // namespace Window
++
++namespace Tele {
++
++[[nodiscard]] bool LiveStoryAllowed(
++	std::shared_ptr<Ui::Show> viewerShow,
++	Window::SessionController *controller,
++	not_null<Data::Story*> story,
++	Fn<void()> open);
++[[nodiscard]] bool SkipLiveStory(
++	Data::Story *story,
++	std::shared_ptr<Ui::Show> show,
++	Fn<bool()> jump,
++	Fn<void()> close);
++
++[[nodiscard]] StoryId LocalStoryReadTill(
++	not_null<Main::Session*> session,
++	PeerId peer);
++[[nodiscard]] std::vector<std::pair<PeerId, StoryId>> LocalStoryReads(
++	not_null<Main::Session*> session);
++void RememberStoryRead(not_null<Main::Session*> session, FullStoryId id);
++
++[[nodiscard]] bool StoryRevealAllowed(
++	std::shared_ptr<Ui::Show> show,
++	PeerData *peer,
++	Fn<void()> proceed);
++void SendStoryReaction(
++	std::shared_ptr<Ui::Show> show,
++	not_null<Data::Story*> story,
++	const Data::ReactionId &id);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 02787072aad0a542ce54dfd98241c5ec57193e08..27ac2473b04c4d821037bf4179a357d33024465f 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -220,8 +220,7 @@ base::options::toggle HideStoriesOption({
+ base::options::toggle InvisibleStoriesOption({
+ 	.id = kOptionInvisibleStories,
+ 	.name = "Watch stories invisibly",
+-	.description = "Reactions and replies still reveal you, live stories won't "
+-		"open.",
++	.description = "Reactions, replies and live stories still reveal you.",
+ });
+ 
+ base::options::toggle GhostOption({
+@@ -1477,9 +1476,19 @@ bool HideStories() {
+ 	return HideStoriesOption.value();
+ }
+ 
+-bool InvisibleStories() {
+-	return InvisibleStoriesOption.value()
+-		|| (GhostOption.value() && GhostStoriesOption.value());
++bool WatchStoriesInvisibly() {
++	return InvisibleStoriesOption.value();
++}
++
++bool GhostStories() {
++	return GhostStoriesOption.value();
++}
++
++rpl::producer<> InvisibleStoriesChanges() {
++	return rpl::merge(
++		InvisibleStoriesOption.changes(),
++		GhostOption.changes(),
++		GhostStoriesOption.changes());
+ }
+ 
+ bool Ghost() {
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index e359b35c55406b293c8b3ee7a6051611d35861b4..cda3f9b174c5b69df35ce615a4c6b2eafefe6d8a 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -205,7 +205,9 @@ extern const char kOptionInvisibleNamesPhrase[];
+ extern const char kOptionShowHiddenChars[];
+ 
+ [[nodiscard]] bool HideStories();
+-[[nodiscard]] bool InvisibleStories();
++[[nodiscard]] bool WatchStoriesInvisibly();
++[[nodiscard]] bool GhostStories();
++[[nodiscard]] rpl::producer<> InvisibleStoriesChanges();
+ [[nodiscard]] bool Ghost();
+ [[nodiscard]] rpl::producer<bool> GhostValue();
+ void SetGhost(bool enabled);

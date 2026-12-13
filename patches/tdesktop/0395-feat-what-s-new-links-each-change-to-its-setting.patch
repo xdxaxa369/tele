@@ -1,0 +1,398 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Mon, 7 Dec 2026 01:12:22 +0300
+Subject: [PATCH] feat: what's new links each change to its setting
+
+---
+ .../SourceFiles/settings/settings_tele.cpp    | 101 ++++++++++++++++++
+ Telegram/SourceFiles/settings/settings_tele.h |   9 ++
+ Telegram/SourceFiles/tele/tele_changelog.cpp  |  57 ++++++++--
+ .../SourceFiles/tele/tele_changelog_chat.cpp  |   3 +
+ .../tele/tele_changelog_history.cpp           |  29 ++++-
+ .../SourceFiles/tele/tele_changelog_history.h |   1 +
+ 6 files changed, 188 insertions(+), 12 deletions(-)
+
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index def517512baec31e9dc14b11f11346a7f66452de..49de328f92c05e16cee044002d42f16be8b5f206 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -5690,6 +5690,85 @@ void TeleSection::applyQuery(const QString &query) {
+ 	list->resizeToWidth(list->width());
+ }
+ 
++struct WherePage {
++	Type id;
++	QString title;
++	QString path;
++	std::vector<SearchEntry> entries;
++};
++
++[[nodiscard]] QStringList WhereSegments(const QString &where) {
++	auto result = QStringList();
++	for (const auto &part : where.section(QChar(','), 0, 0).split(
++			QChar(0x2192))) {
++		result.push_back(part.trimmed());
++	}
++	return result;
++}
++
++[[nodiscard]] const SearchEntry *FindWhereEntry(
++		const std::vector<SearchEntry> &entries,
++		const QString &segment) {
++	static const auto separators = QRegularExpression(u"[^a-z0-9]+"_q);
++	const auto slug = segment.toLower().split(
++		separators,
++		Qt::SkipEmptyParts).join(QChar('-'));
++	if (slug.isEmpty()) {
++		return nullptr;
++	}
++	const auto id = u"tele-"_q + slug;
++	const auto translated = ::Tele::Lower(segment.left(1).toUpper()
++		+ segment.mid(1));
++	const auto i = ranges::find_if(entries, [&](const SearchEntry &entry) {
++		return (entry.id == id)
++			|| !entry.title.compare(segment, Qt::CaseInsensitive)
++			|| !entry.title.compare(translated, Qt::CaseInsensitive);
++	});
++	return (i != end(entries)) ? &*i : nullptr;
++}
++
++[[nodiscard]] QString WhereLink(
++		const std::vector<WherePage> &pages,
++		const std::vector<QString> &options,
++		const QString &where) {
++	const auto segments = WhereSegments(where);
++	if (segments.front().compare(u"tele"_q, Qt::CaseInsensitive)) {
++		return QString();
++	}
++	const auto optionOn = [&](const WherePage &page) {
++		for (const auto &option : options) {
++			const auto id = CurrentControlId(option);
++			if (ranges::contains(page.entries, id, &SearchEntry::id)) {
++				return Core::DeepLinks::SettingsDeepLink(page.id, id);
++			}
++		}
++		return QString();
++	};
++	const auto category = (segments.size() > 1)
++		? ranges::find_if(pages, [&](const WherePage &page) {
++			return !page.path.isEmpty()
++				&& (!page.title.compare(segments[1], Qt::CaseInsensitive)
++					|| !page.path.compare(segments[1], Qt::CaseInsensitive));
++		})
++		: end(pages);
++	const auto found = (category != end(pages));
++	const auto &page = found ? *category : pages.back();
++	if (auto link = optionOn(page); !link.isEmpty()) {
++		return link;
++	}
++	for (auto i = int(segments.size()) - 1; i >= (found ? 2 : 1); --i) {
++		if (const auto entry = FindWhereEntry(page.entries, segments[i])) {
++			return Core::DeepLinks::SettingsDeepLink(page.id, entry->id);
++		}
++	}
++	for (const auto &other : pages) {
++		if (auto link = optionOn(other); !link.isEmpty()) {
++			return link;
++		}
++	}
++	return Core::DeepLinks::SettingsDeepLink(page.id, QString());
++}
++
+ } // namespace
+ 
+ std::vector<std::pair<QString, Type>> TeleSettingsPaths() {
+@@ -5725,6 +5804,28 @@ Type TeleNewSectionId() {
+ 	return NewSection::Id();
+ }
+ 
++TeleWhereLink TeleWhereLinks(not_null<::Main::Session*> session) {
++	auto pages = std::vector<WherePage>();
++	for (const auto &category : Categories()) {
++		pages.push_back({
++			.id = category.id,
++			.title = category.title,
++			.path = category.path,
++			.entries = category.helper->index(session),
++		});
++	}
++	pages.push_back({
++		.id = TeleSection::Id(),
++		.title = u"tele"_q,
++		.entries = kMeta.index(session),
++	});
++	const auto shared = std::make_shared<std::vector<WherePage>>(
++		std::move(pages));
++	return [=](const std::vector<QString> &options, const QString &where) {
++		return WhereLink(*shared, options, where);
++	};
++}
++
+ std::vector<QString> TeleCategoryIds() {
+ 	auto result = std::vector<QString>();
+ 	for (const auto &category : Categories()) {
+diff --git a/Telegram/SourceFiles/settings/settings_tele.h b/Telegram/SourceFiles/settings/settings_tele.h
+index 58261b06703c42978d7b9b0a1a5af6091612de45..8013a484f33ea0f5e65786de2ceb90c5c3a454ea 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.h
++++ b/Telegram/SourceFiles/settings/settings_tele.h
+@@ -2,6 +2,10 @@
+ 
+ #include "settings/settings_type.h"
+ 
++namespace Main {
++class Session;
++} // namespace Main
++
+ namespace Settings::Builder {
+ class SectionBuilder;
+ } // namespace Settings::Builder
+@@ -19,6 +23,11 @@ struct TeleSettingsPage {
+ [[nodiscard]] std::vector<TeleSettingsPage> TeleSettingsPages();
+ [[nodiscard]] std::vector<QString> TeleCategoryIds();
+ [[nodiscard]] Type TeleNewSectionId();
++using TeleWhereLink = Fn<QString(
++	const std::vector<QString> &options,
++	const QString &where)>;
++[[nodiscard]] TeleWhereLink TeleWhereLinks(
++	not_null<::Main::Session*> session);
+ void AddTeleSectionButton(Builder::SectionBuilder &builder);
+ void AddScriptSettingsButtons(Builder::SectionBuilder &builder);
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_changelog.cpp b/Telegram/SourceFiles/tele/tele_changelog.cpp
+index c44d3a60e667093ea496a5fabe9f6c90742e0ee0..6537fef87b24f75b5d7ad3fb7b4b4b380af54284 100644
+--- a/Telegram/SourceFiles/tele/tele_changelog.cpp
++++ b/Telegram/SourceFiles/tele/tele_changelog.cpp
+@@ -9,6 +9,7 @@
+ #include "main/main_account.h"
+ #include "main/main_domain.h"
+ #include "main/main_session.h"
++#include "settings/settings_tele.h"
+ #include "tele/tele_build.h"
+ #include "tele/tele_changelog_chat.h"
+ #include "tele/tele_changelog_history.h"
+@@ -42,6 +43,7 @@ constexpr auto kTransferTimeout = 60 * 1000;
+ constexpr auto kMaxSize = qint64(256 * 1024);
+ constexpr auto kMaxItems = 100;
+ constexpr auto kMaxCategories = 16;
++constexpr auto kMaxOptions = 16;
+ constexpr auto kMaxTitleLength = 64;
+ constexpr auto kMaxItemLength = 1024;
+ constexpr auto kMaxMessageLength = 4096;
+@@ -53,6 +55,7 @@ constexpr auto kReleasesPrefix = "https://github.com/nitreojs/tele/releases/";
+ struct Entry {
+ 	QString text;
+ 	QString where;
++	std::vector<QString> options;
+ };
+ 
+ struct Group {
+@@ -184,6 +187,25 @@ void ShowFallback(
+ 	return (result.size() > kMaxTitleLength) ? QString() : result;
+ }
+ 
++[[nodiscard]] std::vector<QString> ItemOptions(const QJsonObject &item) {
++	auto result = std::vector<QString>();
++	const auto add = [&](const QJsonValue &value) {
++		const auto option = value.toString();
++		if (int(result.size()) < kMaxOptions
++			&& !option.isEmpty()
++			&& !ranges::contains(result, option)) {
++			result.push_back(option);
++		}
++	};
++	add(item.value(u"option"_q));
++	for (const auto &value : item.value(u"options"_q).toArray()) {
++		add(value);
++	}
++	return result.empty()
++		? ChangelogItemOptions(item.value(u"url"_q).toString())
++		: result;
++}
++
+ [[nodiscard]] std::optional<Notes> Parse(const QByteArray &data) {
+ 	auto error = QJsonParseError();
+ 	const auto document = QJsonDocument::fromJson(data, &error);
+@@ -234,6 +256,7 @@ void ShowFallback(
+ 			.text = text.left(kMaxItemLength),
+ 			.where = item.value(
+ 				u"where"_q).toString().trimmed().left(kMaxItemLength),
++			.options = ItemOptions(item),
+ 		});
+ 	}
+ 	result.groups.erase(ranges::remove_if(result.groups, [](
+@@ -262,10 +285,16 @@ void AddButtons(ChangelogMessage &message, const Notes &notes) {
+ 	}
+ }
+ 
+-[[nodiscard]] TextWithEntities EntryText(const Entry &entry) {
++[[nodiscard]] TextWithEntities EntryText(
++		const Entry &entry,
++		const ::Settings::TeleWhereLink &whereLink) {
+ 	auto result = TextWithEntities{ Lower(entry.text) };
+ 	if (!entry.where.isEmpty()) {
+-		result.append('\n').append(Ui::Text::Italic(Lower(entry.where)));
++		auto where = Ui::Text::Italic(Lower(entry.where));
++		const auto link = whereLink(entry.options, entry.where);
++		result.append('\n').append(link.isEmpty()
++			? std::move(where)
++			: Ui::Text::Link(std::move(where), link));
+ 	}
+ 	return result;
+ }
+@@ -283,7 +312,8 @@ void AddButtons(ChangelogMessage &message, const Notes &notes) {
+ 
+ [[nodiscard]] std::shared_ptr<const Iv::RichPage> RichNotes(
+ 		not_null<Main::Session*> session,
+-		const Notes &notes) {
++		const Notes &notes,
++		const ::Settings::TeleWhereLink &whereLink) {
+ 	using Kind = Iv::RichPage::BlockKind;
+ 	auto result = std::make_shared<Iv::RichPage>();
+ 	auto &blocks = result->blocks;
+@@ -301,7 +331,7 @@ void AddButtons(ChangelogMessage &message, const Notes &notes) {
+ 		list.listItems.reserve(group.entries.size());
+ 		for (const auto &entry : group.entries) {
+ 			auto item = Iv::RichPage::ListItem();
+-			item.text.text = EntryText(entry);
++			item.text.text = EntryText(entry, whereLink);
+ 			list.listItems.push_back(std::move(item));
+ 		}
+ 		blocks.push_back(std::move(list));
+@@ -313,13 +343,15 @@ void AddButtons(ChangelogMessage &message, const Notes &notes) {
+ 	return result;
+ }
+ 
+-[[nodiscard]] TextWithEntities GroupText(const Group &group) {
++[[nodiscard]] TextWithEntities GroupText(
++		const Group &group,
++		const ::Settings::TeleWhereLink &whereLink) {
+ 	auto result = TextWithEntities();
+ 	if (!group.name.isEmpty()) {
+ 		result.append(Ui::Text::Bold(Lower(group.name))).append('\n');
+ 	}
+ 	for (const auto &entry : group.entries) {
+-		result.append(Ui::kQBullet + ' ').append(EntryText(entry));
++		result.append(Ui::kQBullet + ' ').append(EntryText(entry, whereLink));
+ 		result.append('\n');
+ 	}
+ 	return result;
+@@ -335,10 +367,12 @@ void AppendMessages(
+ 	}
+ }
+ 
+-[[nodiscard]] std::vector<ChangelogMessage> PlainNotes(const Notes &notes) {
++[[nodiscard]] std::vector<ChangelogMessage> PlainNotes(
++		const Notes &notes,
++		const ::Settings::TeleWhereLink &whereLink) {
+ 	auto whole = Ui::Text::Bold(Title(notes).text);
+ 	for (const auto &group : notes.groups) {
+-		whole.append('\n').append(GroupText(group));
++		whole.append('\n').append(GroupText(group, whereLink));
+ 	}
+ 	auto result = std::vector<ChangelogMessage>();
+ 	if (whole.text.size() <= kMaxSplitLength) {
+@@ -349,7 +383,7 @@ void AppendMessages(
+ 		auto text = i
+ 			? TextWithEntities()
+ 			: Ui::Text::Bold(Title(notes).text).append(u"\n\n"_q);
+-		text.append(GroupText(notes.groups[i]));
++		text.append(GroupText(notes.groups[i], whereLink));
+ 		AppendMessages(result, std::move(text));
+ 	}
+ 	return result;
+@@ -358,11 +392,12 @@ void AppendMessages(
+ [[nodiscard]] std::vector<ChangelogMessage> Messages(
+ 		not_null<Main::Session*> session,
+ 		const Notes &notes) {
++	const auto whereLink = ::Settings::TeleWhereLinks(session);
+ 	auto result = std::vector<ChangelogMessage>();
+-	if (auto rich = RichNotes(session, notes)) {
++	if (auto rich = RichNotes(session, notes, whereLink)) {
+ 		result.push_back({ .rich = std::move(rich) });
+ 	} else {
+-		result = PlainNotes(notes);
++		result = PlainNotes(notes, whereLink);
+ 	}
+ 	if (!result.empty()) {
+ 		AddButtons(result.back(), notes);
+diff --git a/Telegram/SourceFiles/tele/tele_changelog_chat.cpp b/Telegram/SourceFiles/tele/tele_changelog_chat.cpp
+index b3caec8d8d1126a9da0dda844bdc77dcbe2bd4b4..d1697d50bc0dd176a9ba50779f44d39ceb685fd3 100644
+--- a/Telegram/SourceFiles/tele/tele_changelog_chat.cpp
++++ b/Telegram/SourceFiles/tele/tele_changelog_chat.cpp
+@@ -79,6 +79,9 @@ constexpr auto kUserpicSize = 320;
+ 	if (user->notify().settingsUnknown()) {
+ 		user->notify().resetToDefault();
+ 	}
++	if (!user->barSettings()) {
++		user->setBarSettings(PeerBarSettings());
++	}
+ 	return user;
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_changelog_history.cpp b/Telegram/SourceFiles/tele/tele_changelog_history.cpp
+index e2de8c37f04add89d619883756c5ddd7f4c73ea5..ff92abd361cd99eab21bdfa96463ba729e792bff 100644
+--- a/Telegram/SourceFiles/tele/tele_changelog_history.cpp
++++ b/Telegram/SourceFiles/tele/tele_changelog_history.cpp
+@@ -62,6 +62,13 @@ using Release = ChangelogHistoryRelease;
+ 	return match.hasMatch() ? match.captured(1).toInt() : 0;
+ }
+ 
++[[nodiscard]] QString PatchPath(const QString &url) {
++	static const auto regex = QRegularExpression(
++		u"/blob/[^/]+/(patches/.+\\.patch)$"_q);
++	const auto match = regex.match(url);
++	return match.hasMatch() ? match.captured(1) : QString();
++}
++
+ [[nodiscard]] QString Field(const QJsonObject &object, const QString &key) {
+ 	return object.value(key).toString().trimmed().left(kMaxItemLength);
+ }
+@@ -82,11 +89,15 @@ using Release = ChangelogHistoryRelease;
+ 	if (result.number <= 0) {
+ 		result.number = NumberFromUrl(result.url);
+ 	}
++	const auto preferred = object.value(u"option"_q).toString();
++	if (!preferred.isEmpty()) {
++		result.options.push_back(preferred);
++	}
+ 	for (const auto &value : object.value(u"options"_q).toArray()) {
+ 		const auto option = value.toString();
+ 		if (int(result.options.size()) >= kMaxOptions) {
+ 			break;
+-		} else if (!option.isEmpty()) {
++		} else if (!option.isEmpty() && option != preferred) {
+ 			result.options.push_back(option);
+ 		}
+ 	}
+@@ -461,4 +472,20 @@ rpl::producer<> ChangelogHistoryChanges() {
+ 	return Current()->changes();
+ }
+ 
++std::vector<QString> ChangelogItemOptions(const QString &url) {
++	const auto path = PatchPath(url);
++	if (path.isEmpty()) {
++		return {};
++	}
++	for (const auto &release : ChangelogHistory()) {
++		const auto i = ranges::find_if(release.items, [&](const Item &item) {
++			return !item.options.empty() && (PatchPath(item.url) == path);
++		});
++		if (i != end(release.items)) {
++			return i->options;
++		}
++	}
++	return {};
++}
++
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_changelog_history.h b/Telegram/SourceFiles/tele/tele_changelog_history.h
+index 87f6d462c9c791ee572b422c11528c0b764840b0..94e0bf28f1d55344d4cb6a9df8895073cf0006e3 100644
+--- a/Telegram/SourceFiles/tele/tele_changelog_history.h
++++ b/Telegram/SourceFiles/tele/tele_changelog_history.h
+@@ -25,5 +25,6 @@ void RememberChangelogRelease(const QByteArray &data);
+ 
+ [[nodiscard]] const std::vector<ChangelogHistoryRelease> &ChangelogHistory();
+ [[nodiscard]] rpl::producer<> ChangelogHistoryChanges();
++[[nodiscard]] std::vector<QString> ChangelogItemOptions(const QString &url);
+ 
+ } // namespace Tele

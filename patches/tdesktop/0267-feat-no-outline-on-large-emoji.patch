@@ -1,0 +1,210 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 7 Oct 2026 19:03:46 +0300
+Subject: [PATCH] feat: no outline on large emoji
+
+---
+ Telegram/CMakeLists.txt                            |  2 ++
+ .../chat_helpers/stickers_emoji_image_loader.cpp   |  6 ++++--
+ .../chat_helpers/stickers_emoji_pack.cpp           |  5 ++++-
+ Telegram/SourceFiles/settings/settings_tele.cpp    |  4 ++++
+ Telegram/SourceFiles/tele/tele_emoji_outline.cpp   | 11 +++++++++++
+ Telegram/SourceFiles/tele/tele_emoji_outline.h     |  7 +++++++
+ Telegram/SourceFiles/tele/tele_options.cpp         | 14 ++++++++++++++
+ Telegram/SourceFiles/tele/tele_options.h           |  3 +++
+ Telegram/SourceFiles/tele/tele_settings_io.cpp     |  1 +
+ 9 files changed, 50 insertions(+), 3 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_emoji_outline.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_emoji_outline.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index f6c4d38bdf73349c096584cc1a63735931a6ad9a..7a7c5d29454f658c3a305ae705832335da17f058 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3068,6 +3068,8 @@ PRIVATE
+     tele/tele_editor_brush.h
+     tele/tele_editor_eyedropper.cpp
+     tele/tele_editor_eyedropper.h
++    tele/tele_emoji_outline.cpp
++    tele/tele_emoji_outline.h
+     tele/tele_emoji_panel.cpp
+     tele/tele_emoji_panel.h
+     tele/tele_export.cpp
+diff --git a/Telegram/SourceFiles/chat_helpers/stickers_emoji_image_loader.cpp b/Telegram/SourceFiles/chat_helpers/stickers_emoji_image_loader.cpp
+index 74fdf75c08a05706e7c3b776f0b9bd114dcf5ca2..4084b6194ad551520995be58e94bbfa8b8122cdd 100644
+--- a/Telegram/SourceFiles/chat_helpers/stickers_emoji_image_loader.cpp
++++ b/Telegram/SourceFiles/chat_helpers/stickers_emoji_image_loader.cpp
+@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "chat_helpers/stickers_emoji_image_loader.h"
+ 
++#include "tele/tele_emoji_outline.h"
+ #include "styles/style_chat.h"
+ 
+ #include <QtCore/QtMath>
+@@ -53,6 +54,7 @@ QImage EmojiImageLoader::prepare(EmojiPtr emoji) const {
+ 	if (loaded) {
+ 		QPainter p(&result);
+ 		const auto delta = st::largeEmojiOutline * factor;
++		const auto outline = Tele::LargeEmojiOutline(delta);
+ 		const auto planar = std::array<QPoint, 4>{ {
+ 			{ 0, -1 },
+ 			{ -1, 0 },
+@@ -60,7 +62,7 @@ QImage EmojiImageLoader::prepare(EmojiPtr emoji) const {
+ 			{ 0, 1 },
+ 		} };
+ 		for (const auto &shift : planar) {
+-			for (auto i = 0; i != delta; ++i) {
++			for (auto i = 0; i != outline; ++i) {
+ 				p.drawImage(QPoint(delta, delta) + shift * (i + 1), tinted);
+ 			}
+ 		}
+@@ -70,7 +72,7 @@ QImage EmojiImageLoader::prepare(EmojiPtr emoji) const {
+ 			{ -1, 1 },
+ 			{ 1, 1 },
+ 		} };
+-		const auto corrected = int(base::SafeRound(delta / M_SQRT2));
++		const auto corrected = int(base::SafeRound(outline / M_SQRT2));
+ 		for (const auto &shift : diagonal) {
+ 			for (auto i = 0; i != corrected; ++i) {
+ 				p.drawImage(QPoint(delta, delta) + shift * (i + 1), tinted);
+diff --git a/Telegram/SourceFiles/chat_helpers/stickers_emoji_pack.cpp b/Telegram/SourceFiles/chat_helpers/stickers_emoji_pack.cpp
+index 87e426ac0bb19482d9b5622c1d55080f4ae678e8..781d4334ebee8a5736fa271cd6495804ee2a5ea5 100644
+--- a/Telegram/SourceFiles/chat_helpers/stickers_emoji_pack.cpp
++++ b/Telegram/SourceFiles/chat_helpers/stickers_emoji_pack.cpp
+@@ -26,6 +26,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/text/text_isolated_emoji.h"
+ #include "ui/emoji_config.h"
+ #include "ui/rect.h"
++#include "tele/tele_options.h"
+ 
+ #include "styles/style_chat.h"
+ 
+@@ -113,7 +114,9 @@ EmojiPack::EmojiPack(not_null<Main::Session*> session)
+ 		refreshAll();
+ 	}, _lifetime);
+ 
+-	Ui::Emoji::Updated(
++	rpl::merge(
++		Ui::Emoji::Updated(),
++		Tele::NoEmojiOutlineChanges()
+ 	) | rpl::on_next([=] {
+ 		_images.clear();
+ 		refreshAll();
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index e0fe171835d6a04266b1740a3a523737d727045c..9c60f7bd20e3ed32abde04cd4a654d3ed9f43203 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3101,6 +3101,10 @@ void FillMessages(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionHideBubbleTails,
+ 		{ u"tail"_q, u"corner"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionNoEmojiOutline,
++		{ u"emoji"_q, u"stroke"_q, u"border"_q, u"white"_q });
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Bookmarks"_q);
+ 	AddOptionToggle(
+diff --git a/Telegram/SourceFiles/tele/tele_emoji_outline.cpp b/Telegram/SourceFiles/tele/tele_emoji_outline.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..0ace409e309bb3e228f2505e42de386893c1f598
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_emoji_outline.cpp
+@@ -0,0 +1,11 @@
++#include "tele/tele_emoji_outline.h"
++
++#include "tele/tele_options.h"
++
++namespace Tele {
++
++int LargeEmojiOutline(int outline) {
++	return NoEmojiOutline() ? 0 : outline;
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_emoji_outline.h b/Telegram/SourceFiles/tele/tele_emoji_outline.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..d63f70bcabc8a00e65b2e2fc82b1394b3a87cc1c
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_emoji_outline.h
+@@ -0,0 +1,7 @@
++#pragma once
++
++namespace Tele {
++
++[[nodiscard]] int LargeEmojiOutline(int outline);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index bdd694240fe8faecf4749b34080b6427629844e3..5805f0d32917f249173c442506bebeb0ba8fd251 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -107,6 +107,7 @@ const char kOptionSavedHistoryPeriod[] = "tele-saved-history-period";
+ const char kOptionRevealSpoilers[] = "tele-reveal-spoilers";
+ const char kOptionCodeLineNumbers[] = "tele-code-line-numbers";
+ const char kOptionHideBubbleTails[] = "tele-hide-bubble-tails";
++const char kOptionNoEmojiOutline[] = "tele-no-emoji-outline";
+ const char kOptionCopyProtected[] = "tele-copy-protected";
+ const char kOptionRichQuote[] = "tele-rich-quote";
+ const char kOptionMultiQuote[] = "tele-multi-quote";
+@@ -850,6 +851,11 @@ base::options::toggle HideBubbleTailsOption({
+ 	.name = "Hide bubble tails",
+ });
+ 
++base::options::toggle NoEmojiOutlineOption({
++	.id = kOptionNoEmojiOutline,
++	.name = "No outline on large emoji",
++});
++
+ base::options::toggle CopyProtectedOption({
+ 	.id = kOptionCopyProtected,
+ 	.name = "Forward protected messages as copies",
+@@ -2466,6 +2472,14 @@ rpl::producer<> HideBubbleTailsChanges() {
+ 	return HideBubbleTailsOption.changes() | rpl::to_empty;
+ }
+ 
++bool NoEmojiOutline() {
++	return NoEmojiOutlineOption.value();
++}
++
++rpl::producer<> NoEmojiOutlineChanges() {
++	return NoEmojiOutlineOption.changes() | rpl::to_empty;
++}
++
+ bool CopyProtected() {
+ 	return CopyProtectedOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 0b250fc98fb952861f1755a7396ae5bf9191daef..103c0bd730d8f214ab392b15b7047c026d199654 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -102,6 +102,7 @@ extern const char kOptionSavedHistoryPeriod[];
+ extern const char kOptionRevealSpoilers[];
+ extern const char kOptionCodeLineNumbers[];
+ extern const char kOptionHideBubbleTails[];
++extern const char kOptionNoEmojiOutline[];
+ extern const char kOptionCopyProtected[];
+ extern const char kOptionRichQuote[];
+ extern const char kOptionMultiQuote[];
+@@ -386,6 +387,8 @@ void SetSavedHistoryPeriod(const QString &value);
+ [[nodiscard]] bool CodeLineNumbers();
+ [[nodiscard]] bool HideBubbleTails();
+ [[nodiscard]] rpl::producer<> HideBubbleTailsChanges();
++[[nodiscard]] bool NoEmojiOutline();
++[[nodiscard]] rpl::producer<> NoEmojiOutlineChanges();
+ [[nodiscard]] rpl::producer<> CodeLineNumbersChanges();
+ [[nodiscard]] bool CopyProtected();
+ [[nodiscard]] bool RichQuote();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 3d929ae7930403fef3440eb9f62162d51370f785..974120dbfba2a34710787d3b8548e5b1e6c68bff 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -190,6 +190,7 @@ struct Spec {
+ 		Toggle(kOptionRevealSpoilers),
+ 		Toggle(kOptionCodeLineNumbers),
+ 		Toggle(kOptionHideBubbleTails),
++		Toggle(kOptionNoEmojiOutline),
+ 		Toggle(kOptionCopyProtected),
+ 		Toggle(kOptionRichQuote),
+ 		Toggle(kOptionMultiQuote),

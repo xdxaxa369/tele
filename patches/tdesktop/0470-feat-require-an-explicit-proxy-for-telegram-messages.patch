@@ -1,0 +1,383 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 16:08:23 +0100
+Subject: [PATCH] feat: require an explicit proxy for telegram messages on
+ request
+
+---
+ Telegram/CMakeLists.txt                       |  2 +
+ Telegram/Resources/tele/translations/ru.json  |  2 +
+ Telegram/Resources/tele/translations/uk.json  |  2 +
+ Telegram/SourceFiles/boxes/connection_box.cpp |  4 +-
+ Telegram/SourceFiles/core/application.cpp     |  4 +-
+ .../core/proxy_rotation_manager.cpp           |  4 +-
+ Telegram/SourceFiles/mtproto/mtp_instance.cpp | 12 ++++--
+ Telegram/SourceFiles/mtproto/proxy_check.cpp  |  4 +-
+ .../SourceFiles/mtproto/session_private.cpp   |  5 +++
+ .../SourceFiles/settings/settings_tele.cpp    |  4 ++
+ .../SourceFiles/tele/tele_message_proxy.cpp   | 39 +++++++++++++++++++
+ .../SourceFiles/tele/tele_message_proxy.h     | 12 ++++++
+ Telegram/SourceFiles/tele/tele_options.cpp    | 14 +++++++
+ Telegram/SourceFiles/tele/tele_options.h      |  2 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |  1 +
+ 15 files changed, 104 insertions(+), 7 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_message_proxy.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_message_proxy.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index b6e1da2ec79e26f4f22bd85ccd0ca17e2f90bacc..a78545ce0d7c77eb563c126696a3723b85678119 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3432,6 +3432,8 @@ PRIVATE
+     tele/tele_mutual_contact.h
+     tele/tele_name_badges.cpp
+     tele/tele_name_badges.h
++    tele/tele_message_proxy.cpp
++    tele/tele_message_proxy.h
+     tele/tele_options.cpp
+     tele/tele_options.h
+     tele/tele_composer_editing.cpp
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index 3902bb36d5547646efbd5205918f4debd0dfa907..94cda47cf003482ea96156824a7a64d85e683bd9 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -574,6 +574,7 @@
+ 		"Ads": "Реклама",
+ 		"After %1": "Спустя %1",
+ 		"After joining": "После вступления",
++		"After restart, only messaging requires a selected SOCKS5, HTTP or MTProto proxy with an IP address.": "После перезапуска только для обмена сообщениями потребуется выбранный прокси SOCKS5, HTTP или MTProto с IP-адресом.",
+ 		"After sending a message, tele sets you offline right away.": "После отправки сообщения tele сразу снова показывает вас не в сети.",
+ 		"After you send a message while scrolled up.": "Когда вы отправляете сообщение, пролистав чат вверх.",
+ 		"Albums stay together; many at once can hit rate limits.": "Альбомы не разделяются; при большом количестве можно упереться в лимит запросов.",
+@@ -1982,6 +1983,7 @@
+ 		"Replies to deleted messages": "Ответы на удалённые сообщения",
+ 		"Reply to: %1": "Ответ на: %1",
+ 		"Report only the OS family to Telegram.": "Сообщать Telegram только семейство ОС.",
++		"Require a proxy for Telegram messages": "Требовать прокси для сообщений Telegram",
+ 		"Rescan the scripts folder": "Обновить список скриптов",
+ 		"Rescanned the scripts folder.": "Список скриптов обновлён.",
+ 		"Reset": "Сбросить",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index 0e108e759236b20e32f484eabdee5067a1a0d4c9..2d0f3e0bc5875733b70fba159bd67a11f429afb0 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -574,6 +574,7 @@
+ 		"Ads": "Реклама",
+ 		"After %1": "Через %1",
+ 		"After joining": "Після вступу",
++		"After restart, only messaging requires a selected SOCKS5, HTTP or MTProto proxy with an IP address.": "Після перезапуску лише для обміну повідомленнями знадобиться вибраний проксі SOCKS5, HTTP або MTProto з IP-адресою.",
+ 		"After sending a message, tele sets you offline right away.": "Після надсилання повідомлення tele одразу переводить вас у статус «не в мережі».",
+ 		"After you send a message while scrolled up.": "Після надсилання повідомлення, коли ви прокрутили вгору.",
+ 		"Albums stay together; many at once can hit rate limits.": "Альбоми не розділяються; якщо пересилати багато одразу, можна впертися в ліміти запитів.",
+@@ -1982,6 +1983,7 @@
+ 		"Replies to deleted messages": "Відповіді на видалені повідомлення",
+ 		"Reply to: %1": "Відповідь на: %1",
+ 		"Report only the OS family to Telegram.": "Повідомляти Telegram лише сімейство ОС.",
++		"Require a proxy for Telegram messages": "Вимагати проксі для повідомлень Telegram",
+ 		"Rescan the scripts folder": "Пересканувати папку скриптів",
+ 		"Rescanned the scripts folder.": "Папку скриптів проскановано повторно.",
+ 		"Reset": "Скинути",
+diff --git a/Telegram/SourceFiles/boxes/connection_box.cpp b/Telegram/SourceFiles/boxes/connection_box.cpp
+index 4778763551c992aabd175baa0f63e39f55978703..ab8c7c350bf03c2391b4211c49b8b79052d9c91e 100644
+--- a/Telegram/SourceFiles/boxes/connection_box.cpp
++++ b/Telegram/SourceFiles/boxes/connection_box.cpp
+@@ -22,6 +22,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "mtproto/facade.h"
+ #include "mtproto/mtproto_config.h"
+ #include "mtproto/proxy_check.h"
++#include "tele/tele_message_proxy.h"
+ #include "qr/qr_generate.h"
+ #include "settings/settings_common.h"
+ #include "storage/localstorage.h"
+@@ -2549,7 +2550,8 @@ auto ProxiesBoxController::proxySettingsValue() const
+ }
+ 
+ void ProxiesBoxController::refreshChecker(Item &item) {
+-	if (item.data.type == Type::Web) {
++	if (item.data.type == Type::Web
++		|| !Tele::AllowMessageProxyCheck(item.data)) {
+ 		MTP::ResetProxyCheckers(item.checker, item.checkerv6);
+ 		item.state = ItemState::NotTested;
+ 		item.ping = 0;
+diff --git a/Telegram/SourceFiles/core/application.cpp b/Telegram/SourceFiles/core/application.cpp
+index 48c1de07e6e5befcfccfb951ee9483787bbb4703..91df54948c099ddf33b1ab82f1a2f65116f66893 100644
+--- a/Telegram/SourceFiles/core/application.cpp
++++ b/Telegram/SourceFiles/core/application.cpp
+@@ -2147,7 +2147,9 @@ void Application::refreshGlobalProxy() {
+ 	const auto proxy = proxySettings.isEnabled()
+ 		? proxySettings.selected()
+ 		: MTP::ProxyData();
+-	if (proxy.type == MTP::ProxyData::Type::Web && proxy.valid()) {
++	if (!Tele::RequireMessageProxy()
++		&& proxy.type == MTP::ProxyData::Type::Web
++		&& proxy.valid()) {
+ 		MTP::WebProxy::Transport::Activate(proxy);
+ 	} else {
+ 		MTP::WebProxy::Transport::Deactivate();
+diff --git a/Telegram/SourceFiles/core/proxy_rotation_manager.cpp b/Telegram/SourceFiles/core/proxy_rotation_manager.cpp
+index 01a90cba278658b5bc180a24b211b50e6b4d01e0..442825a74b6996fbeda45a925e48518c05cafaba 100644
+--- a/Telegram/SourceFiles/core/proxy_rotation_manager.cpp
++++ b/Telegram/SourceFiles/core/proxy_rotation_manager.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "core/proxy_rotation_manager.h"
++#include "tele/tele_options.h"
+ 
+ #include "core/application.h"
+ #include "core/core_settings.h"
+@@ -48,7 +49,8 @@ void ProxyRotationManager::handleConnectionStateChanged(
+ 
+ bool ProxyRotationManager::shouldObserve() const {
+ 	const auto &settings = App().settings().proxy();
+-	return settings.isEnabled()
++	return !Tele::RequireMessageProxy()
++		&& settings.isEnabled()
+ 		&& settings.selected()
+ 		&& settings.proxyRotationEnabled()
+ 		&& (settings.list().size() > 1);
+diff --git a/Telegram/SourceFiles/mtproto/mtp_instance.cpp b/Telegram/SourceFiles/mtproto/mtp_instance.cpp
+index bb876c1b09a7342a23f0f7fc317ff3f30acea3b4..d2fca410644ff250a90e5575bfa2f77806277e97 100644
+--- a/Telegram/SourceFiles/mtproto/mtp_instance.cpp
++++ b/Telegram/SourceFiles/mtproto/mtp_instance.cpp
+@@ -27,6 +27,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "test/test_rpc_retry.h"
+ #include "tele/scripting/tele_script_hooks.h"
+ #include "tele/tele_ghost.h"
++#include "tele/tele_options.h"
+ #include "tele/tele_sealed_search_gate.h"
+ 
+ namespace MTP {
+@@ -387,7 +388,8 @@ Instance::Private::Private(
+ 	_proxySettings.connectionTypeChanges(
+ 	) | rpl::on_next([=] {
+ 		if (_configLoader) {
+-			_configLoader->setProxyEnabled(_proxySettings.isEnabled());
++			_configLoader->setProxyEnabled(
++				_proxySettings.isEnabled() || Tele::RequireMessageProxy());
+ 		}
+ 	}, _lifetime);
+ 
+@@ -413,6 +415,9 @@ void Instance::Private::start() {
+ }
+ 
+ void Instance::Private::resolveProxyDomain(const QString &host) {
++	if (Tele::RequireMessageProxy()) {
++		return;
++	}
+ 	if (!_domainResolver) {
+ 		_domainResolver = std::make_unique<DomainResolver>([=](
+ 				const QString &host,
+@@ -546,7 +551,7 @@ void Instance::Private::requestConfig() {
+ 		[=](const Error &error, const Response &) {
+ 			return configLoadFail(error);
+ 		},
+-		_proxySettings.isEnabled());
++		_proxySettings.isEnabled() || Tele::RequireMessageProxy());
+ 	_configLoader->load();
+ }
+ 
+@@ -567,7 +572,8 @@ void Instance::Private::badConfigurationError(const ProxyData &proxy) {
+ 
+ void Instance::Private::syncHttpUnixtime() {
+ 	// Only a fake-TLS MTProto proxy needs this request going around it.
+-	if (base::unixtime::http_valid()
++	if (Tele::RequireMessageProxy()
++		|| base::unixtime::http_valid()
+ 		|| _httpUnixtimeLoader
+ 		|| (_proxySettings.isEnabled()
+ 			&& _proxySettings.selected().type != ProxyData::Type::Mtproto)) {
+diff --git a/Telegram/SourceFiles/mtproto/proxy_check.cpp b/Telegram/SourceFiles/mtproto/proxy_check.cpp
+index 9593197e8a7ba0753932666c3ada4652b0ef6b54..b298af4b51a02bd8bbe7de03d78524ee1f090048 100644
+--- a/Telegram/SourceFiles/mtproto/proxy_check.cpp
++++ b/Telegram/SourceFiles/mtproto/proxy_check.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "mtproto/proxy_check.h"
++#include "tele/tele_message_proxy.h"
+ 
+ #include "mtproto/facade.h"
+ #include "mtproto/mtproto_dc_options.h"
+@@ -49,7 +50,8 @@ void StartProxyCheck(
+ 	using Variants = DcOptions::Variants;
+ 
+ 	ResetProxyCheckers(v4, v6);
+-	if (proxy.type == ProxyData::Type::Web) {
++	if (proxy.type == ProxyData::Type::Web
++		|| !Tele::AllowMessageProxyCheck(proxy)) {
+ 		return;
+ 	}
+ 	const auto connType = (proxy.type == ProxyData::Type::Http)
+diff --git a/Telegram/SourceFiles/mtproto/session_private.cpp b/Telegram/SourceFiles/mtproto/session_private.cpp
+index 2fb68ec7746fd37f94ab47ebf5f25b2881bb915f..636096023c7e8e6d0333ab5ac7321c3d9db67739 100644
+--- a/Telegram/SourceFiles/mtproto/session_private.cpp
++++ b/Telegram/SourceFiles/mtproto/session_private.cpp
+@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "base/options.h"
+ #include "mtproto/session_private.h"
++#include "tele/tele_message_proxy.h"
+ 
+ #include "core/version.h"
+ #include "tele/tele_session_details.h"
+@@ -1075,6 +1076,10 @@ void SessionPrivate::connectToServer(bool afterConfig) {
+ 	}
+ 
+ 	_options = std::make_unique<SessionOptions>(_sessionData->options());
++	if (!Tele::AllowMessageProxy(_options->proxy)) {
++		setState(ConnectingState);
++		return;
++	}
+ 
+ 	const auto bareDc = BareDcId(_shiftedDcId);
+ 
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 0b45d51f1a20ce297fc161d792764bedb9a639ee..f724b13a2771b247d7bdd22186ffcc5dce2e830e 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -4064,6 +4064,10 @@ void FillPrivacy(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionRelayPrivateCalls,
+ 		{ u"p2p"_q, u"relay"_q, u"peer to peer"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionRequireMessageProxy,
++		{ u"dns"_q, u"direct"_q, u"connection"_q, u"ip"_q });
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Statistics"_q);
+ 	AddOptionToggle(
+diff --git a/Telegram/SourceFiles/tele/tele_message_proxy.cpp b/Telegram/SourceFiles/tele/tele_message_proxy.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..ab26fecb2591bfede15bbe6e747c4381579ffb8a
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_message_proxy.cpp
+@@ -0,0 +1,39 @@
++#include "tele/tele_message_proxy.h"
++
++#include "core/application.h"
++#include "core/core_settings.h"
++#include "mtproto/mtproto_proxy_data.h"
++#include "tele/tele_options.h"
++
++#include <QtNetwork/QHostAddress>
++
++namespace Tele {
++
++bool AllowMessageProxy(const MTP::ProxyData &proxy) {
++	if (!RequireMessageProxy()) {
++		return true;
++	}
++	using Type = MTP::ProxyData::Type;
++	if (proxy.type != Type::Socks5
++		&& proxy.type != Type::Http
++		&& proxy.type != Type::Mtproto) {
++		return false;
++	}
++	return proxy.valid()
++		&& proxy.port <= 65535
++		&& !proxy.tryCustomResolve()
++		&& !proxy.host.contains(u'%')
++		&& !QHostAddress(proxy.host).isNull();
++}
++
++bool AllowMessageProxyCheck(const MTP::ProxyData &proxy) {
++	if (!RequireMessageProxy()) {
++		return true;
++	}
++	const auto &settings = Core::App().settings().proxy();
++	return settings.isEnabled()
++		&& settings.selected() == proxy
++		&& AllowMessageProxy(proxy);
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_message_proxy.h b/Telegram/SourceFiles/tele/tele_message_proxy.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..45d76e9c8731f8d603f0d3847b0e68d9cfb01665
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_message_proxy.h
+@@ -0,0 +1,12 @@
++#pragma once
++
++namespace MTP {
++struct ProxyData;
++}
++
++namespace Tele {
++
++[[nodiscard]] bool AllowMessageProxy(const MTP::ProxyData &proxy);
++[[nodiscard]] bool AllowMessageProxyCheck(const MTP::ProxyData &proxy);
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 2cb4c44d395479665a88ac4d2b209fe07b262f8c..eaa5c4a5016a7f57733a9ef602098b9533a5b2c0 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -10,6 +10,7 @@ const char kOptionInvisibleStories[] = "tele-invisible-stories";
+ const char kOptionReduceConnectionDetails[] = "tele-reduce-connection-details";
+ const char kOptionHideSystemVersion[] = "tele-hide-system-version";
+ const char kOptionRelayPrivateCalls[] = "tele-relay-private-calls";
++const char kOptionRequireMessageProxy[] = "tele-require-message-proxy";
+ const char kOptionNoReadMetrics[] = "tele-no-read-metrics";
+ const char kOptionHideBotPreviews[] = "tele-hide-bot-previews";
+ const char kOptionGhost[] = "tele-ghost";
+@@ -350,6 +351,14 @@ base::options::toggle RelayPrivateCallsOption({
+ 	.description = "New calls will fail if no relay is available.",
+ });
+ 
++base::options::toggle RequireMessageProxyOption({
++	.id = kOptionRequireMessageProxy,
++	.name = "Require a proxy for Telegram messages",
++	.description = "After restart, only messaging requires a selected "
++		"SOCKS5, HTTP or MTProto proxy with an IP address.",
++	.restartRequired = true,
++});
++
+ base::options::toggle NoReadMetricsOption({
+ 	.id = kOptionNoReadMetrics,
+ 	.name = "Don't send post reading statistics",
+@@ -2242,6 +2251,11 @@ bool RelayPrivateCalls() {
+ 	return RelayPrivateCallsOption.value();
+ }
+ 
++bool RequireMessageProxy() {
++	static const auto result = RequireMessageProxyOption.value();
++	return result;
++}
++
+ bool NoReadMetrics() {
+ 	return NoReadMetricsOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index c00f08f2f61611f3d295cd7a19019aa77378e1c0..0304ee76d85292fac72fda1a397246b9caadc31c 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -7,6 +7,7 @@ extern const char kOptionInvisibleStories[];
+ extern const char kOptionReduceConnectionDetails[];
+ extern const char kOptionHideSystemVersion[];
+ extern const char kOptionRelayPrivateCalls[];
++extern const char kOptionRequireMessageProxy[];
+ extern const char kOptionNoReadMetrics[];
+ extern const char kOptionHideBotPreviews[];
+ extern const char kOptionGhost[];
+@@ -316,6 +317,7 @@ extern const char kOptionRemoveMyMessages[];
+ [[nodiscard]] bool ReduceConnectionDetails();
+ [[nodiscard]] bool HideSystemVersion();
+ [[nodiscard]] bool RelayPrivateCalls();
++[[nodiscard]] bool RequireMessageProxy();
+ [[nodiscard]] bool NoReadMetrics();
+ [[nodiscard]] bool HideBotPreviews();
+ [[nodiscard]] bool GhostStories();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 002084c77a48f7f98cb78eed0d2a9355be65d1f0..3bba21f38f1e7302def707df9e2b2e5e0cb360ae 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -119,6 +119,7 @@ struct Spec {
+ 		Toggle(kOptionReduceConnectionDetails),
+ 		Toggle(kOptionHideSystemVersion),
+ 		Toggle(kOptionRelayPrivateCalls),
++		Toggle(kOptionRequireMessageProxy),
+ 		Toggle(kOptionNoReadMetrics),
+ 		Toggle(kOptionHideBotPreviews),
+ 		Toggle(kOptionGhost),

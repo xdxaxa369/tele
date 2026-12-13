@@ -1,0 +1,636 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 4 Oct 2026 16:38:35 +0300
+Subject: [PATCH] feat: copied values in the notification centre
+
+---
+ .../SourceFiles/settings/settings_tele.cpp    |  5 ++
+ .../SourceFiles/tele/tele_button_payload.cpp  |  4 +-
+ .../tele/tele_gift_collection_link.cpp        |  4 +-
+ .../SourceFiles/tele/tele_gift_studio.cpp     |  7 ++-
+ Telegram/SourceFiles/tele/tele_gifts.cpp      |  4 +-
+ .../SourceFiles/tele/tele_menu_editor.cpp     |  9 ++-
+ .../SourceFiles/tele/tele_message_menu.cpp    | 14 +++--
+ Telegram/SourceFiles/tele/tele_notices.cpp    | 53 +++++++++++++++--
+ Telegram/SourceFiles/tele/tele_notices.h      | 40 +++++++++++++
+ .../SourceFiles/tele/tele_notices_section.cpp | 58 ++++++++++++++-----
+ Telegram/SourceFiles/tele/tele_options.cpp    | 12 ++++
+ Telegram/SourceFiles/tele/tele_options.h      |  2 +
+ Telegram/SourceFiles/tele/tele_peer_id.cpp    | 14 +++--
+ .../SourceFiles/tele/tele_settings_io.cpp     |  1 +
+ .../tele/tele_username_aliases.cpp            |  7 ++-
+ 15 files changed, 189 insertions(+), 45 deletions(-)
+
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 068dffc13dd46b821d36cb1bff279a0765a81db4..c470b2f161a7db0aceec9cfdc489958aabb2719b 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3149,6 +3149,11 @@ void FillNotifications(SectionBuilder &builder) {
+ 				::Tele::kOptionNoticesTeleToasts,
+ 				{ u"notices"_q, u"history"_q },
+ 				::Tele::kOptionNotices);
++			AddOptionToggle(
++				builder,
++				::Tele::kOptionNoticesCopies,
++				{ u"copy"_q, u"clipboard"_q, u"history"_q },
++				::Tele::kOptionNotices);
+ 			AddOptionToggle(
+ 				builder,
+ 				::Tele::kOptionNoticesMentions,
+diff --git a/Telegram/SourceFiles/tele/tele_button_payload.cpp b/Telegram/SourceFiles/tele/tele_button_payload.cpp
+index dae69772d29456e6098c5ca2fa1627b0c2970dfa..c3a4bbbf4ad9a51d56ac63df18d7d2e84b6a4f05 100644
+--- a/Telegram/SourceFiles/tele/tele_button_payload.cpp
++++ b/Telegram/SourceFiles/tele/tele_button_payload.cpp
+@@ -339,11 +339,11 @@ void AddCopyButtonPayloadAction(
+ 	}
+ 	menu->addAction(Lower(action), [=] {
+ 		QGuiApplication::clipboard()->setText(text);
+-		ShowTeleToast(show, {
++		ShowCopiedToast(show, {
+ 			.text = { Lower(toast) },
+ 			.iconLottie = u"toast/copy"_q,
+ 			.iconLottieSize = st::toastLottieIconSize,
+-		});
++		}, { text });
+ 	}, &st::menuIconCopy);
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_gift_collection_link.cpp b/Telegram/SourceFiles/tele/tele_gift_collection_link.cpp
+index e75341e2279b50b050290004820e292c3483a107..a9130d4bee2e557d021f39573eaf7862c0d86226 100644
+--- a/Telegram/SourceFiles/tele/tele_gift_collection_link.cpp
++++ b/Telegram/SourceFiles/tele/tele_gift_collection_link.cpp
+@@ -28,11 +28,11 @@ void CopyCollectionLink(
+ 		not_null<Window::SessionController*> window,
+ 		const QString &url) {
+ 	TextUtilities::SetClipboardText({ url });
+-	ShowTeleToast(window, {
++	ShowCopiedToast(window, {
+ 		.text = { tr::lng_channel_public_link_copied(tr::now) },
+ 		.iconLottie = u"toast/voip_invite"_q,
+ 		.iconLottieSize = st::toastLottieIconSize,
+-	});
++	}, { url });
+ }
+ 
+ } // namespace
+diff --git a/Telegram/SourceFiles/tele/tele_gift_studio.cpp b/Telegram/SourceFiles/tele/tele_gift_studio.cpp
+index 2b9d6d5502eb956432af898bd30df735ade5c174..f33129996f91eec367397231dd67132e0af6cd8f 100644
+--- a/Telegram/SourceFiles/tele/tele_gift_studio.cpp
++++ b/Telegram/SourceFiles/tele/tele_gift_studio.cpp
+@@ -3049,9 +3049,10 @@ void GiftStudioBox(
+ 			if (state->gift.isEmpty()) {
+ 				return;
+ 			}
+-			QGuiApplication::clipboard()->setText(ComboCode(currentCombo()));
+-			state->toast(Lower(u"Studio code copied: paste it into the "
+-				"gift link field."_q));
++			const auto code = ComboCode(currentCombo());
++			QGuiApplication::clipboard()->setText(code);
++			ShowCopiedToast(show, Lower(u"Studio code copied: paste it "
++				"into the gift link field."_q), { code });
+ 		}, &st::menuIconCopy);
+ 		menu->addAction(Lower(u"Save to favorites"_q), [=] {
+ 			if (state->gift.isEmpty()) {
+diff --git a/Telegram/SourceFiles/tele/tele_gifts.cpp b/Telegram/SourceFiles/tele/tele_gifts.cpp
+index 95fbe21f8bba4f07595fa3e62231df4c61f98292..a3913fd6237e8c072fd94cd1778f7efc4b3a1408 100644
+--- a/Telegram/SourceFiles/tele/tele_gifts.cpp
++++ b/Telegram/SourceFiles/tele/tele_gifts.cpp
+@@ -38,11 +38,11 @@ void AddIdRow(
+ 		table->st().defaultValue);
+ 	label->setClickHandlerFilter([=](const auto &...) {
+ 		TextUtilities::SetClipboardText(TextForMimeData::Simple(id));
+-		ShowTeleToast(show, {
++		ShowCopiedToast(show, {
+ 			.text = { Lower(u"Gift ID copied to clipboard."_q) },
+ 			.iconLottie = u"toast/copy"_q,
+ 			.iconLottieSize = st::toastLottieIconSize,
+-		});
++		}, { id });
+ 		return false;
+ 	});
+ 	Ui::AddTableRow(table, rpl::single(Lower(u"Gift ID"_q)), std::move(label));
+diff --git a/Telegram/SourceFiles/tele/tele_menu_editor.cpp b/Telegram/SourceFiles/tele/tele_menu_editor.cpp
+index 0381ff7f1d7b216dbd9edb151a65296894f3ebc6..150e034293ec3f6b372cded1181c02d5bc227e80 100644
+--- a/Telegram/SourceFiles/tele/tele_menu_editor.cpp
++++ b/Telegram/SourceFiles/tele/tele_menu_editor.cpp
+@@ -2130,9 +2130,12 @@ void MenuEditorBox(
+ 		popupBelow(presets);
+ 	});
+ 	const auto copy = [=] {
+-		QGuiApplication::clipboard()->setText(
+-			MenuLayoutClipboardText(kind, state->layout));
+-		ShowTeleToast(box, Lower(u"Layout copied to clipboard."_q));
++		const auto text = MenuLayoutClipboardText(kind, state->layout);
++		QGuiApplication::clipboard()->setText(text);
++		ShowCopiedToast(
++			box,
++			Lower(u"Layout copied to clipboard."_q),
++			{ text });
+ 	};
+ 	const auto paste = [=] {
+ 		const auto text = QGuiApplication::clipboard()->text();
+diff --git a/Telegram/SourceFiles/tele/tele_message_menu.cpp b/Telegram/SourceFiles/tele/tele_message_menu.cpp
+index 858fc5d21913d69ac2e6112905478bcb6cf009a6..7f1be34841cb8b3ca0362d003d13d6bfe13aaffb 100644
+--- a/Telegram/SourceFiles/tele/tele_message_menu.cpp
++++ b/Telegram/SourceFiles/tele/tele_message_menu.cpp
+@@ -34,12 +34,13 @@ namespace {
+ }
+ 
+ void CopyMessageId(std::shared_ptr<Main::SessionShow> show, MsgId id) {
+-	QGuiApplication::clipboard()->setText(QString::number(id.bare));
+-	ShowTeleToast(show, {
++	const auto text = QString::number(id.bare);
++	QGuiApplication::clipboard()->setText(text);
++	ShowCopiedToast(show, {
+ 		.text = { Lower(u"Message ID copied to clipboard."_q) },
+ 		.iconLottie = u"toast/copy"_q,
+ 		.iconLottieSize = st::toastLottieIconSize,
+-	});
++	}, { text });
+ }
+ 
+ [[nodiscard]] base::unique_qptr<Ui::Menu::ItemBase> MakeIdAction(
+@@ -59,12 +60,13 @@ void CopyMessageId(std::shared_ptr<Main::SessionShow> show, MsgId id) {
+ void CopyEmojiIdToClipboard(
+ 		std::shared_ptr<Main::SessionShow> show,
+ 		DocumentId id) {
+-	QGuiApplication::clipboard()->setText(QString::number(id));
+-	ShowTeleToast(show, {
++	const auto text = QString::number(id);
++	QGuiApplication::clipboard()->setText(text);
++	ShowCopiedToast(show, {
+ 		.text = { Lower(u"Emoji ID copied to clipboard."_q) },
+ 		.iconLottie = u"toast/copy"_q,
+ 		.iconLottieSize = st::toastLottieIconSize,
+-	});
++	}, { text });
+ }
+ 
+ [[nodiscard]] QString CopyEmojiIdText() {
+diff --git a/Telegram/SourceFiles/tele/tele_notices.cpp b/Telegram/SourceFiles/tele/tele_notices.cpp
+index 8e4d146d45f7a0679908270a29ece15ef16512d3..1c0267f3a89bdc4af35507af15a53bca7bf5da08 100644
+--- a/Telegram/SourceFiles/tele/tele_notices.cpp
++++ b/Telegram/SourceFiles/tele/tele_notices.cpp
+@@ -60,6 +60,7 @@ constexpr auto kKindNames = std::array{
+ 	std::pair{ NoticeKind::Crash, "crash" },
+ 	std::pair{ NoticeKind::Online, "online" },
+ 	std::pair{ NoticeKind::Mention, "mention" },
++	std::pair{ NoticeKind::Copy, "copy" },
+ };
+ 
+ constexpr auto kToneNames = std::array{
+@@ -172,6 +173,12 @@ template <typename Value, size_t Size>
+ 	result.insert(u"title"_q, notice.title);
+ 	result.insert(u"text"_q, notice.text.text);
+ 	result.insert(u"entities"_q, SerializeEntities(notice.text.entities));
++	if (notice.kind == NoticeKind::Copy) {
++		result.insert(u"value"_q, notice.value.text);
++		result.insert(
++			u"ventities"_q,
++			SerializeEntities(notice.value.entities));
++	}
+ 	result.insert(u"buttons"_q, buttons);
+ 	result.insert(u"photo"_q, notice.photo);
+ 	result.insert(u"pw"_q, notice.photoSize.width());
+@@ -207,6 +214,10 @@ template <typename Value, size_t Size>
+ 			fields.value(u"text"_q).toString(),
+ 			ParseEntities(fields.value(u"entities"_q).toArray()),
+ 		}),
++		.value = Sanitize({
++			fields.value(u"value"_q).toString(),
++			ParseEntities(fields.value(u"ventities"_q).toArray()),
++		}),
+ 		.photo = fields.value(u"photo"_q).toString(),
+ 		.photoSize = QSize(
+ 			fields.value(u"pw"_q).toInt(),
+@@ -352,6 +363,7 @@ void Store::add(Notice notice) {
+ 		notice.date = base::unixtime::now();
+ 	}
+ 	notice.text = Sanitize(std::move(notice.text));
++	notice.value = Sanitize(std::move(notice.value));
+ 	if (notice.buttons.size() > 2) {
+ 		notice.buttons.resize(2);
+ 	}
+@@ -373,11 +385,14 @@ void Store::add(Notice notice) {
+ 
+ void Store::addTele(Notice notice, const QString &where) {
+ 	const auto now = crl::now();
++	const auto last = ranges::find(_list, _teleId, &Notice::id);
+ 	const auto merge = (_teleWhere == where)
+ 		&& (now - _teleAt < kMergeTeleToasts)
+-		&& ranges::contains(_list, _teleId, &Notice::id);
++		&& (last != end(_list))
++		&& (last->kind == notice.kind)
++		&& (last->value == notice.value);
+ 	if (merge) {
+-		_list.erase(ranges::find(_list, _teleId, &Notice::id));
++		_list.erase(last);
+ 	}
+ 	add(std::move(notice));
+ 	_teleWhere = where;
+@@ -660,6 +675,12 @@ void Store::updateStatus(const UpdateStatus &status) {
+ 	});
+ }
+ 
++[[nodiscard]] QString ToastWhere(std::source_location where) {
++	return QString::fromLatin1(where.file_name())
++		+ ':'
++		+ QString::number(where.line());
++}
++
+ [[nodiscard]] const std::vector<Notice> &EmptyList() {
+ 	static const auto result = std::vector<Notice>();
+ 	return result;
+@@ -838,9 +859,31 @@ void LogTeleToast(
+ 		.kind = NoticeKind::Tele,
+ 		.title = title,
+ 		.text = text,
+-	}, QString::fromLatin1(where.file_name())
+-		+ ':'
+-		+ QString::number(where.line()));
++	}, ToastWhere(where));
++}
++
++void LogCopiedToast(
++		Main::Session *session,
++		const QString &title,
++		const TextWithEntities &text,
++		TextWithEntities copied,
++		std::source_location where) {
++	if (!NoticesCentre() || !NoticesCopies()) {
++		return;
++	} else if (!session && Core::IsAppLaunched()) {
++		session = Core::App().maybePrimarySession();
++	}
++	const auto store = session ? Store::Find(session) : nullptr;
++	if (!store || copied.text.isEmpty()) {
++		return;
++	}
++	const auto titled = !title.isEmpty();
++	store->addTele({
++		.kind = NoticeKind::Copy,
++		.title = titled ? title : text.text,
++		.text = titled ? text : TextWithEntities(),
++		.value = std::move(copied),
++	}, ToastWhere(where));
+ }
+ 
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_notices.h b/Telegram/SourceFiles/tele/tele_notices.h
+index b806189e4b48fae84254700fd1100874a1976d53..71d8747134406b86656992797f19a887e16af78d 100644
+--- a/Telegram/SourceFiles/tele/tele_notices.h
++++ b/Telegram/SourceFiles/tele/tele_notices.h
+@@ -21,6 +21,7 @@ enum class NoticeKind : uchar {
+ 	Crash,
+ 	Online,
+ 	Mention,
++	Copy,
+ };
+ 
+ enum class NoticeTone : uchar {
+@@ -49,6 +50,7 @@ struct Notice {
+ 	int rev = 0;
+ 	QString title;
+ 	TextWithEntities text;
++	TextWithEntities value;
+ 	std::vector<NoticeButton> buttons;
+ 	QString photo;
+ 	QSize photoSize;
+@@ -110,6 +112,12 @@ void LogTeleToast(
+ 	const QString &title,
+ 	const TextWithEntities &text,
+ 	std::source_location where);
++void LogCopiedToast(
++	Main::Session *session,
++	const QString &title,
++	const TextWithEntities &text,
++	TextWithEntities copied,
++	std::source_location where);
+ 
+ [[nodiscard]] inline Main::Session *TeleToastSession(
+ 		Main::Session &session) {
+@@ -182,4 +190,36 @@ decltype(auto) ShowTeleToast(
+ 	}
+ }
+ 
++template <typename Target>
++decltype(auto) ShowCopiedToast(
++		const Target &target,
++		Ui::Toast::Config &&config,
++		TextWithEntities copied,
++		std::source_location where = std::source_location::current()) {
++	LogCopiedToast(
++		TeleToastSessionOf(target),
++		config.title,
++		config.text,
++		std::move(copied),
++		where);
++	if constexpr (requires { target->showToast(std::move(config)); }) {
++		return target->showToast(std::move(config));
++	} else {
++		return Ui::Toast::Show(target, std::move(config));
++	}
++}
++
++template <typename Target>
++decltype(auto) ShowCopiedToast(
++		const Target &target,
++		const QString &text,
++		TextWithEntities copied,
++		std::source_location where = std::source_location::current()) {
++	return ShowCopiedToast(
++		target,
++		Ui::Toast::Config{ .text = { text } },
++		std::move(copied),
++		where);
++}
++
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_notices_section.cpp b/Telegram/SourceFiles/tele/tele_notices_section.cpp
+index bd25a430bc1fb154219a7853309654a452d45e70..f40f2dc9a12b707bcf4c021dbcb21bf7435d3147 100644
+--- a/Telegram/SourceFiles/tele/tele_notices_section.cpp
++++ b/Telegram/SourceFiles/tele/tele_notices_section.cpp
+@@ -45,6 +45,7 @@ enum class Filter : uchar {
+ 	Limits,
+ 	Server,
+ 	Tele,
++	Copied,
+ };
+ 
+ [[nodiscard]] QString FilterId(Filter filter) {
+@@ -54,6 +55,7 @@ enum class Filter : uchar {
+ 	case Filter::Limits: return u"limits"_q;
+ 	case Filter::Server: return u"server"_q;
+ 	case Filter::Tele: return u"tele"_q;
++	case Filter::Copied: return u"copied"_q;
+ 	}
+ 	Unexpected("Filter in Tele::FilterId.");
+ }
+@@ -64,7 +66,8 @@ enum class Filter : uchar {
+ 			Filter::Mentions,
+ 			Filter::Limits,
+ 			Filter::Server,
+-			Filter::Tele }) {
++			Filter::Tele,
++			Filter::Copied }) {
+ 		if (FilterId(filter) == id) {
+ 			return filter;
+ 		}
+@@ -80,7 +83,9 @@ enum class Filter : uchar {
+ 	case Filter::Server: return (kind == NoticeKind::Server);
+ 	case Filter::Tele: return (kind != NoticeKind::Limit)
+ 		&& (kind != NoticeKind::Server)
+-		&& (kind != NoticeKind::Mention);
++		&& (kind != NoticeKind::Mention)
++		&& (kind != NoticeKind::Copy);
++	case Filter::Copied: return (kind == NoticeKind::Copy);
+ 	}
+ 	Unexpected("Filter in Tele::Matches.");
+ }
+@@ -94,6 +99,7 @@ enum class Filter : uchar {
+ 	case NoticeKind::Crash: return st::menuIconReport;
+ 	case NoticeKind::Online: return st::menuIconUserShow;
+ 	case NoticeKind::Mention: return st::menuIconReply;
++	case NoticeKind::Copy: return st::menuIconCopy;
+ 	}
+ 	Unexpected("Kind in Tele::KindIcon.");
+ }
+@@ -114,6 +120,7 @@ enum class Filter : uchar {
+ 	case NoticeKind::Crash: return st::settingsIconBg1;
+ 	case NoticeKind::Online: return st::settingsIconBg6;
+ 	case NoticeKind::Mention: return st::settingsIconBg4;
++	case NoticeKind::Copy: return st::settingsIconBg3;
+ 	}
+ 	Unexpected("Kind in Tele::KindColor.");
+ }
+@@ -244,6 +251,7 @@ private:
+ 	int _timeWidth = 0;
+ 	int _timeTop = 0;
+ 	int _titleWidth = 0;
++	std::unique_ptr<Clamped> _value;
+ 	std::unique_ptr<Clamped> _text;
+ 	PeerData *_from = nullptr;
+ 	Ui::PeerUserpicView _userpic;
+@@ -266,6 +274,14 @@ Entry::Entry(
+ , _fresh(fresh) {
+ 	const auto session = &controller->session();
+ 	_title.setText(st::semiboldTextStyle, _notice.title);
++	if (!_notice.value.text.isEmpty()) {
++		_value = std::make_unique<Clamped>(
++			this,
++			_notice.value,
++			Core::TextContext({ .session = session }),
++			[=] { resizeToWidth(width()); });
++		_value->label()->setAttribute(Qt::WA_TransparentForMouseEvents);
++	}
+ 	if (!_notice.text.text.isEmpty()) {
+ 		_text = std::make_unique<Clamped>(
+ 			this,
+@@ -318,6 +334,7 @@ Entry::Entry(
+ 		}
+ 	}
+ 	if (_notice.peer
++		|| _value
+ 		|| (_notice.kind == NoticeKind::Update && !_buttons.empty())) {
+ 		setCursor(style::cur_pointer);
+ 	}
+@@ -363,15 +380,25 @@ int Entry::resizeGetHeight(int newWidth) {
+ 		_timeTop += (st::semiboldFont->height - st::normalFont->height) / 2;
+ 		top += _title.countHeight(_titleWidth);
+ 	}
+-	if (_text) {
+-		const auto height = _text->resizeGetHeight(
+-			titled ? available : _titleWidth);
+-		if (!titled) {
+-			top += std::max((iconSize - height) / 2, 0);
+-			_timeTop = top;
++	const auto blocks = std::array{ _value.get(), _text.get() };
++	auto heights = std::array<int, 2>();
++	auto total = 0;
++	for (auto i = 0; i != int(blocks.size()); ++i) {
++		if (blocks[i]) {
++			heights[i] = blocks[i]->resizeGetHeight(
++				titled ? available : _titleWidth);
++			total += heights[i];
++		}
++	}
++	if (!titled && total) {
++		top += std::max((iconSize - total) / 2, 0);
++		_timeTop = top;
++	}
++	for (auto i = 0; i != int(blocks.size()); ++i) {
++		if (blocks[i]) {
++			blocks[i]->moveToLeft(left(), top, newWidth);
++			top += heights[i];
+ 		}
+-		_text->moveToLeft(left(), top, newWidth);
+-		top += height;
+ 	}
+ 	_photoRect = QRect();
+ 	if (!_photo.isNull()) {
+@@ -479,7 +506,7 @@ void Entry::contextMenuEvent(QContextMenuEvent *e) {
+ }
+ 
+ void Entry::fillMenu(not_null<Ui::PopupMenu*> menu) {
+-	const auto text = FullText(_notice);
++	const auto text = _value ? _notice.value : FullText(_notice);
+ 	menu->addAction(Lower(u"Copy"_q), [=] {
+ 		TextUtilities::SetClipboardText(TextForMimeData::Rich(
+ 			base::duplicate(text)));
+@@ -494,7 +521,11 @@ void Entry::fillMenu(not_null<Ui::PopupMenu*> menu) {
+ }
+ 
+ void Entry::activate() {
+-	if (_notice.kind == NoticeKind::Mention && _notice.peer) {
++	if (_value) {
++		TextUtilities::SetClipboardText(TextForMimeData::Rich(
++			base::duplicate(_notice.value)));
++		_controller->showToast(Lower(u"Copied to clipboard."_q));
++	} else if (_notice.kind == NoticeKind::Mention && _notice.peer) {
+ 		ShowMentionNotice(_controller, _notice);
+ 	} else if (_notice.peer) {
+ 		_controller->showPeerHistory(
+@@ -595,7 +626,8 @@ base::weak_qptr<Ui::RpWidget> NoticesSection::createPinnedToTop(
+ 			std::pair{ Filter::Mentions, u"Mentions"_q },
+ 			std::pair{ Filter::Limits, u"Limits"_q },
+ 			std::pair{ Filter::Server, u"Server"_q },
+-			std::pair{ Filter::Tele, u"tele"_q } }) {
++			std::pair{ Filter::Tele, u"tele"_q },
++			std::pair{ Filter::Copied, u"Copied"_q } }) {
+ 		tabs.push_back({
+ 			.id = FilterId(filter),
+ 			.text = { Lower(name) },
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 37ceb50645ddc28fecc1e0ef911facf81b0fbf2a..0259a17c4553722bf750bb59db0681f1f7ff8e33 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -144,6 +144,7 @@ const char kOptionNotices[] = "tele-notices";
+ const char kOptionNoticesLimits[] = "tele-notices-limits";
+ const char kOptionNoticesLogLimits[] = "tele-notices-log-limits";
+ const char kOptionNoticesTeleToasts[] = "tele-notices-tele-toasts";
++const char kOptionNoticesCopies[] = "tele-notices-copies";
+ const char kOptionNoticesMentions[] = "tele-notices-mentions";
+ const char kOptionSilenceChats[] = "tele-silence-chats";
+ const char kOptionMuteFolders[] = "tele-mute-folders";
+@@ -1064,6 +1065,13 @@ base::options::toggle NoticesTeleToastsOption({
+ 	.defaultValue = true,
+ });
+ 
++base::options::toggle NoticesCopiesOption({
++	.id = kOptionNoticesCopies,
++	.name = "Log copy toasts",
++	.description = "Keeps the copied value; click it to copy it again.",
++	.defaultValue = true,
++});
++
+ base::options::toggle NoticesMentionsOption({
+ 	.id = kOptionNoticesMentions,
+ 	.name = "Log mentions and replies",
+@@ -2571,6 +2579,10 @@ bool NoticesTeleToasts() {
+ 	return NoticesTeleToastsOption.value();
+ }
+ 
++bool NoticesCopies() {
++	return NoticesCopiesOption.value();
++}
++
+ bool NoticesMentions() {
+ 	return NoticesMentionsOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 02fe4a674eea992767e6eacaddddc1af7268fbed..a18f52da2d5313d1991cc313fc8fba40348493f3 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -139,6 +139,7 @@ extern const char kOptionNotices[];
+ extern const char kOptionNoticesLimits[];
+ extern const char kOptionNoticesLogLimits[];
+ extern const char kOptionNoticesTeleToasts[];
++extern const char kOptionNoticesCopies[];
+ extern const char kOptionNoticesMentions[];
+ extern const char kOptionSilenceChats[];
+ extern const char kOptionMuteFolders[];
+@@ -423,6 +424,7 @@ void ClearMessageMenuLegacy();
+ [[nodiscard]] bool NoticesLimits();
+ [[nodiscard]] bool NoticesLogLimits();
+ [[nodiscard]] bool NoticesTeleToasts();
++[[nodiscard]] bool NoticesCopies();
+ [[nodiscard]] bool NoticesMentions();
+ [[nodiscard]] bool SilenceChats();
+ [[nodiscard]] bool MuteFolders();
+diff --git a/Telegram/SourceFiles/tele/tele_peer_id.cpp b/Telegram/SourceFiles/tele/tele_peer_id.cpp
+index d343c21862baeb156cbde3b078f390cf45dd5357..bee6fcdc44ca9c71f2387352487a3f7b5bd4200f 100644
+--- a/Telegram/SourceFiles/tele/tele_peer_id.cpp
++++ b/Telegram/SourceFiles/tele/tele_peer_id.cpp
+@@ -244,13 +244,14 @@ private:
+ }
+ 
+ void CopyDc(int dc, base::weak_ptr<Window::SessionController> weak) {
+-	TextUtilities::SetClipboardText({ QString::number(dc) });
++	const auto text = QString::number(dc);
++	TextUtilities::SetClipboardText({ text });
+ 	if (const auto strong = weak.get()) {
+-		ShowTeleToast(strong, {
++		ShowCopiedToast(strong, {
+ 			.text = { Lower(u"DC copied to clipboard."_q) },
+ 			.iconLottie = u"toast/copy"_q,
+ 			.iconLottieSize = st::toastLottieIconSize,
+-		});
++		}, { text });
+ 	}
+ }
+ 
+@@ -302,13 +303,14 @@ void SetupPeerIdLabel(
+ 		not_null<Window::SessionController*> controller) {
+ 	const auto weak = base::make_weak(controller);
+ 	const auto copy = [=] {
+-		TextUtilities::SetClipboardText({ FormatPeerId(peer) });
++		const auto text = FormatPeerId(peer);
++		TextUtilities::SetClipboardText({ text });
+ 		if (const auto strong = weak.get()) {
+-			ShowTeleToast(strong, {
++			ShowCopiedToast(strong, {
+ 				.text = { Lower(u"ID copied to clipboard."_q) },
+ 				.iconLottie = u"toast/copy"_q,
+ 				.iconLottieSize = st::toastLottieIconSize,
+-			});
++			}, { text });
+ 		}
+ 	};
+ 	PeerIdTextValue(peer) | rpl::on_next([=] {
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 8850d327c9d0b52f1a999de7fc6c3f1219a14c8b..f47806dc13116b38a4114c42d43946aae864020a 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -220,6 +220,7 @@ struct Spec {
+ 		Toggle(kOptionNoticesLimits),
+ 		Toggle(kOptionNoticesLogLimits),
+ 		Toggle(kOptionNoticesTeleToasts),
++		Toggle(kOptionNoticesCopies),
+ 		Toggle(kOptionNoticesMentions),
+ 		Toggle(kOptionSilenceChats),
+ 		Toggle(kOptionMuteFolders),
+diff --git a/Telegram/SourceFiles/tele/tele_username_aliases.cpp b/Telegram/SourceFiles/tele/tele_username_aliases.cpp
+index 393b935535af647fc652a4f1209f1b294ccb4351..56e3baf0c3f53d7ca8759c33e442d838f4293406 100644
+--- a/Telegram/SourceFiles/tele/tele_username_aliases.cpp
++++ b/Telegram/SourceFiles/tele/tele_username_aliases.cpp
+@@ -604,7 +604,7 @@ void SetupPeerAliasesLabel(
+ 	const auto copy = [=](const QString &alias) {
+ 		TextUtilities::SetClipboardText({ alias });
+ 		if (const auto strong = weak.get()) {
+-			ShowTeleToast(strong, AliasCopiedToast());
++			ShowCopiedToast(strong, AliasCopiedToast(), { alias });
+ 		}
+ 	};
+ 	PeerAliasesValue(peer) | rpl::on_next([=](const QStringList &list) {
+@@ -746,8 +746,9 @@ void AddAliasMentionActions(
+ 		return;
+ 	}
+ 	TagMenuAction(menu->addAction(Lower(u"Copy alias"_q), [=] {
+-		TextUtilities::SetClipboardText({ '@' + alias });
+-		ShowTeleToast(show, AliasCopiedToast());
++		const auto text = '@' + alias;
++		TextUtilities::SetClipboardText({ text });
++		ShowCopiedToast(show, AliasCopiedToast(), { text });
+ 	}, &st::menuIconCopy), u"alias_copy"_q);
+ 	if (LoadedPeer(session, id)) {
+ 		const auto weak = base::make_weak(session->tryResolveWindow());

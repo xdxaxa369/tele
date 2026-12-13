@@ -1,0 +1,1834 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sat, 5 Dec 2026 23:36:30 +0300
+Subject: [PATCH] feat: customize the tray menu
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ Telegram/Resources/tele/translations/ru.json  |   3 +
+ Telegram/Resources/tele/translations/uk.json  |   3 +
+ .../SourceFiles/platform/linux/tray_linux.cpp |  38 ++
+ .../SourceFiles/platform/linux/tray_linux.h   |   5 +
+ Telegram/SourceFiles/platform/mac/tray_mac.h  |   4 +
+ Telegram/SourceFiles/platform/mac/tray_mac.mm |  22 +
+ .../SourceFiles/platform/win/tray_win.cpp     |  53 ++
+ Telegram/SourceFiles/platform/win/tray_win.h  |  17 +
+ .../SourceFiles/settings/settings_tele.cpp    |   6 +
+ .../tele/scripting/tele_script_menus.cpp      |   4 +
+ .../tele/scripting/tele_script_menus.h        |   1 +
+ .../SourceFiles/tele/tele_menu_editor.cpp     | 143 ++++-
+ Telegram/SourceFiles/tele/tele_menu_icon.cpp  |  22 +-
+ .../SourceFiles/tele/tele_menu_layout.cpp     |  27 +-
+ Telegram/SourceFiles/tele/tele_menu_layout.h  |   7 +
+ .../SourceFiles/tele/tele_menu_registry.cpp   |  57 ++
+ Telegram/SourceFiles/tele/tele_side_menu.cpp  |  52 ++
+ Telegram/SourceFiles/tele/tele_side_menu.h    |   6 +
+ .../SourceFiles/tele/tele_side_menu_boxes.cpp | 123 +++-
+ .../SourceFiles/tele/tele_side_menu_boxes.h   |   4 +
+ Telegram/SourceFiles/tele/tele_tray_menu.cpp  | 533 ++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_tray_menu.h    |  52 ++
+ Telegram/SourceFiles/tray.cpp                 |  19 +
+ 24 files changed, 1146 insertions(+), 57 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_tray_menu.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_tray_menu.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index acdb715865913369f0a83860d46674bd9bdef762..f9abeb5652e60dd17ffd4aa3cd7dc2a91a8103b2 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3474,6 +3474,8 @@ PRIVATE
+     tele/tele_side_menu.h
+     tele/tele_side_menu_boxes.cpp
+     tele/tele_side_menu_boxes.h
++    tele/tele_tray_menu.cpp
++    tele/tele_tray_menu.h
+     tele/tele_silent.cpp
+     tele/tele_silent.h
+     tele/tele_smooth_scroll.cpp
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index b8afa51c5f5cd4f8d70128a06bcd89e5c7534ef6..767c9dee68f6d018af986aaf48610632e300aed8 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -512,6 +512,7 @@
+ 		"Accept secret chat": "Принять секретный чат",
+ 		"Accept the invite in the chat menu.": "Примите приглашение в меню чата.",
+ 		"Account": "Аккаунт",
++		"Accounts": "Аккаунты",
+ 		"Accounts left out of the app's unread count.": "Непрочитанные сообщения этих аккаунтов не учитываются на значке приложения.",
+ 		"Accounts, sessions, drafts and cached tele server data are never exported.": "Аккаунты, сеансы, черновики и кэш данных сервера tele никогда не экспортируются.",
+ 		"Act as you: %1.": "Действовать от вашего имени: %1.",
+@@ -2335,6 +2336,7 @@
+ 		"Translate…": "Перевести…",
+ 		"Transparent": "Прозрачный",
+ 		"Tray icon": "Значок в трее",
++		"Tray menu": "Меню в трее",
+ 		"Turn off \"%1\" to see \"%2\".": "Выключите «%1», чтобы увидеть «%2».",
+ 		"Turn off AI features": "Отключить функции ИИ",
+ 		"Turn off Money": "Отключить кошелёк «Деньги»",
+@@ -2850,6 +2852,7 @@
+ 		"suggested name: ": "предложенное имя: ",
+ 		"suggested username: @": "предложенное имя пользователя: @",
+ 		"switch now": "переключить сейчас",
++		"system tray": "системный трей",
+ 		"tele #%1": "tele #%1",
+ 		"tele #{build}": "tele #{build}",
+ 		"tele #{build} · {time:HH:mm}": "tele #{build} · {time:HH:mm}",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index 0fc8fcfd88b162f89ad040118183d50efcf85942..dc59d605b7b70aa23a575eb4ce586e36ae01823d 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -512,6 +512,7 @@
+ 		"Accept secret chat": "Прийняти секретний чат",
+ 		"Accept the invite in the chat menu.": "Прийміть запрошення в меню чату.",
+ 		"Account": "Акаунт",
++		"Accounts": "Акаунти",
+ 		"Accounts left out of the app's unread count.": "Акаунти, що не враховуються в лічильнику непрочитаних.",
+ 		"Accounts, sessions, drafts and cached tele server data are never exported.": "Акаунти, сеанси, чернетки й кеш даних сервера tele ніколи не експортуються.",
+ 		"Act as you: %1.": "Діяти від вашого імені: %1.",
+@@ -2335,6 +2336,7 @@
+ 		"Translate…": "Перекласти…",
+ 		"Transparent": "Прозорий",
+ 		"Tray icon": "Значок у треї",
++		"Tray menu": "Меню в треї",
+ 		"Turn off \"%1\" to see \"%2\".": "Вимкніть «%1», щоб побачити «%2».",
+ 		"Turn off AI features": "Вимкнути функції ШІ",
+ 		"Turn off Money": "Вимкнути Money",
+@@ -2850,6 +2852,7 @@
+ 		"suggested name: ": "запропоноване ім'я: ",
+ 		"suggested username: @": "запропоноване ім'я користувача: @",
+ 		"switch now": "перемкнути зараз",
++		"system tray": "системний трей",
+ 		"tele #%1": "tele #%1",
+ 		"tele #{build}": "tele #{build}",
+ 		"tele #{build} · {time:HH:mm}": "tele #{build} · {time:HH:mm}",
+diff --git a/Telegram/SourceFiles/platform/linux/tray_linux.cpp b/Telegram/SourceFiles/platform/linux/tray_linux.cpp
+index 830192b4f02ad3217fdb3bb7ae9110ba6016a463..1e9a94bd14ea595b68828d1c007d6ab36ca32c21 100644
+--- a/Telegram/SourceFiles/platform/linux/tray_linux.cpp
++++ b/Telegram/SourceFiles/platform/linux/tray_linux.cpp
+@@ -15,6 +15,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "core/version.h"
+ #include "platform/platform_specific.h"
+ #include "tele/tele_app_icons.h"
++#include "tele/tele_tray_menu.h"
+ #include "tray.h"
+ #include "ui/ui_utility.h"
+ #include "ui/widgets/popup_menu.h"
+@@ -381,6 +382,43 @@ void Tray::addAction(rpl::producer<QString> text, Fn<void()> &&callback) {
+ 	}
+ }
+ 
++void Tray::addCheckableAction(
++		rpl::producer<QString> text,
++		rpl::producer<bool> checked,
++		Fn<void()> &&callback) {
++	if (_menuCustom) {
++		Tele::AddTrayMenuItem(_menuCustom->menu(), {
++			.text = rpl::duplicate(text),
++			.callback = callback,
++			.checked = rpl::duplicate(checked),
++		});
++	}
++
++	if (_menu) {
++		const auto action = _menu->addAction(QString(), std::move(callback));
++		action->setCheckable(true);
++		std::move(
++			text
++		) | rpl::on_next([=](const QString &text) {
++			action->setText(text);
++		}, _actionsLifetime);
++		std::move(
++			checked
++		) | rpl::on_next([=](bool checked) {
++			action->setChecked(checked);
++		}, _actionsLifetime);
++	}
++}
++
++void Tray::addSeparator() {
++	if (_menuCustom) {
++		_menuCustom->addSeparator();
++	}
++	if (_menu) {
++		_menu->addSeparator();
++	}
++}
++
+ void Tray::showTrayMessage() const {
+ }
+ 
+diff --git a/Telegram/SourceFiles/platform/linux/tray_linux.h b/Telegram/SourceFiles/platform/linux/tray_linux.h
+index 181de22b983710fbec156d7c92094b39af4b0f0f..90d061c6293e3b8bbeb067d6ca4f126296b220a3 100644
+--- a/Telegram/SourceFiles/platform/linux/tray_linux.h
++++ b/Telegram/SourceFiles/platform/linux/tray_linux.h
+@@ -48,6 +48,11 @@ public:
+ 	void destroyMenu();
+ 
+ 	void addAction(rpl::producer<QString> text, Fn<void()> &&callback);
++	void addCheckableAction(
++		rpl::producer<QString> text,
++		rpl::producer<bool> checked,
++		Fn<void()> &&callback);
++	void addSeparator();
+ 
+ 	void showTrayMessage() const;
+ 	[[nodiscard]] bool hasTrayMessageSupport() const;
+diff --git a/Telegram/SourceFiles/platform/mac/tray_mac.h b/Telegram/SourceFiles/platform/mac/tray_mac.h
+index 7e03bddf0b81e4a8e682ffe7d46baf8f28550037..5b2da76dba29d34282c7431d2fe1c906576e58c4 100644
+--- a/Telegram/SourceFiles/platform/mac/tray_mac.h
++++ b/Telegram/SourceFiles/platform/mac/tray_mac.h
+@@ -52,6 +52,10 @@ public:
+ 		Fn<void()> &&callback,
+ 		std::shared_ptr<Ui::DynamicImage> icon,
+ 		int size);
++	void addCheckableAction(
++		rpl::producer<QString> text,
++		rpl::producer<bool> checked,
++		Fn<void()> &&callback);
+ 	void addSeparator();
+ 
+ 	void showTrayMessage() const;
+diff --git a/Telegram/SourceFiles/platform/mac/tray_mac.mm b/Telegram/SourceFiles/platform/mac/tray_mac.mm
+index 782b5105b56f343f1ae1a63d5b2842b1651f6aee..a919c5e81c76dc4766c8dca0af5c102f0b29007d 100644
+--- a/Telegram/SourceFiles/platform/mac/tray_mac.mm
++++ b/Telegram/SourceFiles/platform/mac/tray_mac.mm
+@@ -476,6 +476,28 @@ void Tray::addAction(
+ 	}, _actionsLifetime);
+ }
+ 
++void Tray::addCheckableAction(
++		rpl::producer<QString> text,
++		rpl::producer<bool> checked,
++		Fn<void()> &&callback) {
++	if (!_menu) {
++		return;
++	}
++
++	const auto action = _menu->addAction(QString(), std::move(callback));
++	action->setCheckable(true);
++	std::move(
++		text
++	) | rpl::on_next([=](const QString &text) {
++		action->setText(text);
++	}, _actionsLifetime);
++	std::move(
++		checked
++	) | rpl::on_next([=](bool checked) {
++		action->setChecked(checked);
++	}, _actionsLifetime);
++}
++
+ void Tray::addSeparator() {
+ 	if (_menu) {
+ 		_menu->addSeparator();
+diff --git a/Telegram/SourceFiles/platform/win/tray_win.cpp b/Telegram/SourceFiles/platform/win/tray_win.cpp
+index 5f20ce0c18f21995387a9de95cfcad7bf208068d..3f47f3baacc49ec9fda1e72f098eb2975ba7f6aa 100644
+--- a/Telegram/SourceFiles/platform/win/tray_win.cpp
++++ b/Telegram/SourceFiles/platform/win/tray_win.cpp
+@@ -15,6 +15,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "main/main_session.h"
+ #include "storage/localstorage.h"
+ #include "tele/tele_app_icons.h"
++#include "tele/tele_tray_menu.h"
+ #include "tray.h"
+ #include "ui/painter.h"
+ #include "ui/ui_utility.h"
+@@ -270,6 +271,58 @@ void Tray::addAction(rpl::producer<QString> text, Fn<void()> &&callback) {
+ 	}, _actionsLifetime);
+ }
+ 
++void Tray::addCheckableAction(
++		rpl::producer<QString> text,
++		rpl::producer<bool> checked,
++		Fn<void()> &&callback) {
++	addIconAction(
++		std::move(text),
++		std::move(callback),
++		nullptr,
++		std::move(checked));
++}
++
++void Tray::addIconAction(
++		rpl::producer<QString> text,
++		Fn<void()> &&callback,
++		std::shared_ptr<const Tele::MenuIcon> icon,
++		std::optional<rpl::producer<bool>> checked) {
++	if (!_menu) {
++		return;
++	}
++	Tele::AddTrayMenuItem(_menu->menu(), {
++		.text = std::move(text),
++		.callback = callbackAfterMenu(std::move(callback)),
++		.icon = std::move(icon),
++		.checked = std::move(checked),
++	});
++}
++
++void Tray::addSeparator() {
++	if (_menu) {
++		_menu->addSeparator();
++	}
++}
++
++void Tray::setMenuIcons(bool icons) {
++	const auto &st = icons ? st::popupMenuWithIcons : st::defaultPopupMenu;
++	if (_menu && &_menu->st() == &st) {
++		return;
++	}
++	_menu = base::make_unique_q<Ui::PopupMenu>(nullptr, st);
++	_menu->deleteOnHide(false);
++}
++
++Fn<void()> Tray::callbackAfterMenu(Fn<void()> callback) {
++	return crl::guard(_menu.get(), [=] {
++		using namespace rpl::mappers;
++		_callbackFromTrayLifetime = _menu->shownValue(
++		) | rpl::filter(!_1) | rpl::take(1) | rpl::on_next([=] {
++			crl::on_main([=] { callback(); });
++		});
++	});
++}
++
+ void Tray::showTrayMessage() const {
+ 	if (!cSeenTrayTooltip() && _icon) {
+ 		_icon->showMessage(
+diff --git a/Telegram/SourceFiles/platform/win/tray_win.h b/Telegram/SourceFiles/platform/win/tray_win.h
+index 2618c73452e8cd4247d7bbde6bcdf17041846876..6a4b5fa6d7689a6040cbc53553da50ececb19e42 100644
+--- a/Telegram/SourceFiles/platform/win/tray_win.h
++++ b/Telegram/SourceFiles/platform/win/tray_win.h
+@@ -19,6 +19,10 @@ namespace Ui {
+ class PopupMenu;
+ } // namespace Ui
+ 
++namespace Tele {
++class MenuIcon;
++} // namespace Tele
++
+ class QPlatformSystemTrayIcon;
+ 
+ namespace Platform {
+@@ -43,6 +47,17 @@ public:
+ 	void destroyMenu();
+ 
+ 	void addAction(rpl::producer<QString> text, Fn<void()> &&callback);
++	void addCheckableAction(
++		rpl::producer<QString> text,
++		rpl::producer<bool> checked,
++		Fn<void()> &&callback);
++	void addIconAction(
++		rpl::producer<QString> text,
++		Fn<void()> &&callback,
++		std::shared_ptr<const Tele::MenuIcon> icon,
++		std::optional<rpl::producer<bool>> checked);
++	void addSeparator();
++	void setMenuIcons(bool icons);
+ 
+ 	void showTrayMessage() const;
+ 	[[nodiscard]] bool hasTrayMessageSupport() const;
+@@ -62,6 +77,8 @@ public:
+ 	[[nodiscard]] static QString QuitJumpListIconPath();
+ 
+ private:
++	[[nodiscard]] Fn<void()> callbackAfterMenu(Fn<void()> callback);
++
+ 	base::unique_qptr<QPlatformSystemTrayIcon> _icon;
+ 	base::unique_qptr<Ui::PopupMenu> _menu;
+ 
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index a166f662bbf4c8c62dab30bbed332d8ddef3162f..f01430bf7db2986a978b92691dd1d63f9d1dfab9 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -1478,6 +1478,12 @@ void AddMessageMenu(SectionBuilder &builder) {
+ 					u"reorder"_q,
+ 					u"badge"_q,
+ 				}
++				: (kind == ::Tele::MenuKind::Tray)
++				? QStringList{
++					u"system tray"_q,
++					u"tray"_q,
++					u"reorder"_q,
++				}
+ 				: QStringList{
+ 					u"context"_q,
+ 					u"right-click"_q,
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_menus.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_menus.cpp
+index fcb026133c2f1f80c6829f8ccc425b58206bfc61..767c8b854216c98dbdd95284af6d93cc6ce1355c 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_menus.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_menus.cpp
+@@ -87,6 +87,10 @@ std::vector<AppMenuItem> ScriptMainMenuItems() {
+ 	return CollectItems(MainMenuRegistry());
+ }
+ 
++std::vector<AppMenuItem> ScriptTrayMenuItems() {
++	return CollectItems(TrayRegistry());
++}
++
+ void AddScriptMainMenuItems(
+ 		not_null<Ui::VerticalLayout*> menu,
+ 		Fn<void()> close) {
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_menus.h b/Telegram/SourceFiles/tele/scripting/tele_script_menus.h
+index 4c0fd1ab0668c2a8881130845eeb34d6ed43b3e2..0ddc93ee1043460d07d559d720cca75c955f92e8 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_menus.h
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_menus.h
+@@ -15,5 +15,6 @@ struct AppMenuItem {
+ void SetScriptMainMenuItems(const void *owner, std::vector<AppMenuItem> items);
+ void SetScriptTrayMenuItems(const void *owner, std::vector<AppMenuItem> items);
+ [[nodiscard]] std::vector<AppMenuItem> ScriptMainMenuItems();
++[[nodiscard]] std::vector<AppMenuItem> ScriptTrayMenuItems();
+ 
+ } // namespace Tele::Scripting
+diff --git a/Telegram/SourceFiles/tele/tele_menu_editor.cpp b/Telegram/SourceFiles/tele/tele_menu_editor.cpp
+index 93b58820ea40832329f587c0e95749e6801ba5aa..ad72f69f91e14b346f549f8fc44aefc8cb547872 100644
+--- a/Telegram/SourceFiles/tele/tele_menu_editor.cpp
++++ b/Telegram/SourceFiles/tele/tele_menu_editor.cpp
+@@ -15,6 +15,7 @@
+ #include "tele/tele_notices.h"
+ #include "tele/tele_side_menu.h"
+ #include "tele/tele_side_menu_boxes.h"
++#include "tele/tele_tray_menu.h"
+ #include "ui/layers/generic_box.h"
+ #include "ui/layers/show.h"
+ #include "ui/painter.h"
+@@ -196,6 +197,9 @@ void CollectSubmenus(
+ 		MenuKind kind,
+ 		MenuLayout &layout,
+ 		const Path &path) {
++	if (kind == MenuKind::Tray) {
++		return false;
++	}
+ 	const auto &list = Container(layout, Parent(path));
+ 	const auto &entry = list[path.back()];
+ 	const auto &resolved = MenuSeparatorFor(
+@@ -284,6 +288,8 @@ void CollectSubmenus(
+ [[nodiscard]] QString EntryTitle(MenuKind kind, const MenuEntry &entry) {
+ 	if (kind == MenuKind::Side && entry.type == Type::Item) {
+ 		return SideMenuEntryTitle(entry);
++	} else if (kind == MenuKind::Tray && entry.type == Type::Item) {
++		return TrayMenuEntryTitle(entry);
+ 	} else if (entry.type == Type::Submenu) {
+ 		return (entry.title.isEmpty() || entry.title == u"Submenu"_q)
+ 			? DefaultTitle()
+@@ -301,6 +307,8 @@ void CollectSubmenus(
+ 		const MenuEntry &entry) {
+ 	if (kind == MenuKind::Side && entry.type == Type::Item) {
+ 		return SideMenuEntryIcon(entry);
++	} else if (kind == MenuKind::Tray && entry.type == Type::Item) {
++		return TrayMenuEntryIcon(entry);
+ 	} else if (entry.type == Type::Submenu) {
+ 		return MenuSubmenuIcon(entry.icon);
+ 	} else if (entry.type == Type::Item) {
+@@ -570,7 +578,9 @@ void LayoutList::paintRow(
+ 			left + st.itemIconPosition.x(),
+ 			top + st.itemIconPosition.y(),
+ 			width());
+-	} else if (_state->kind == MenuKind::Side && !data.icon.isEmpty()) {
++	} else if (!data.icon.isEmpty()
++		&& (_state->kind == MenuKind::Side
++			|| (_state->kind == MenuKind::Tray && TrayMenuIcons()))) {
+ 		paintCustomIcon(p, data.icon, QRect(
+ 			QPoint(left, top) + st.itemIconPosition,
+ 			MenuIconSize()));
+@@ -914,7 +924,7 @@ std::optional<LayoutList::Drop> LayoutList::computeDrop(
+ 	const auto fraction = (point.y() - index * height) / float64(height);
+ 	const auto middle = (fraction >= 0.25 && fraction <= 0.75);
+ 	if (middle
+-		&& _state->kind != MenuKind::Side
++		&& !FlatMenuKind(_state->kind)
+ 		&& draggedType != Type::Separator
+ 		&& row.type != Type::Separator) {
+ 		if (row.type == Type::Item) {
+@@ -1154,7 +1164,7 @@ void LayoutList::showRowMenu(int index, QPoint global) {
+ 			((off || data.hidden)
+ 				? &st::menuIconShowInChat
+ 				: &st::menuIconStealth));
+-	} else {
++	} else if (_state->kind != MenuKind::Tray) {
+ 		const auto thick = SeparatorThick(
+ 			_state->kind,
+ 			_state->layout,
+@@ -1217,7 +1227,7 @@ void LayoutList::showRowMenu(int index, QPoint global) {
+ 			Lower(u"Remove"_q),
+ 			[=] { remove(path); },
+ 			&st::menuIconDelete);
+-	} else if (_state->kind == MenuKind::Side) {
++	} else if (FlatMenuKind(_state->kind)) {
+ 		addSideActions(row);
+ 	}
+ 	if (_menu->empty()) {
+@@ -1231,13 +1241,16 @@ void LayoutList::addSideActions(const Row &row) {
+ 	const auto &data = entry(row);
+ 	const auto key = data.key;
+ 	const auto item = LookupMenuItem(_state->kind, key);
++	const auto side = (_state->kind == MenuKind::Side);
+ 	if (!item || !(item->flags & MenuItemFlag::Group)) {
+ 		_menu->addAction(Lower(u"Edit\u2026"_q), [=] {
+-			editSide(key, SideMenuItemBox);
++			editSide(key, side ? SideMenuItemBox : TrayMenuItemBox);
+ 		}, &st::menuIconEdit);
+-		_menu->addAction(Lower(u"Badge\u2026"_q), [=] {
+-			editSide(key, SideMenuBadgeBox);
+-		}, &st::menuIconTagEdit);
++		if (side) {
++			_menu->addAction(Lower(u"Badge\u2026"_q), [=] {
++				editSide(key, SideMenuBadgeBox);
++			}, &st::menuIconTagEdit);
++		}
+ 	}
+ 	if (!item) {
+ 		const auto path = row.path;
+@@ -2213,6 +2226,91 @@ void SidePreview::paintEvent(QPaintEvent *e) {
+ 	p.drawRoundedRect(rect, radius, radius);
+ }
+ 
++class TrayPreview final : public PreviewPane {
++public:
++	TrayPreview(QWidget *parent, not_null<State*> state);
++
++	void setScroll(not_null<Ui::ScrollArea*> scroll) override;
++	void refresh() override;
++	bool closeSubmenus() override;
++	void setPaneWidth(int width) override;
++
++	[[nodiscard]] static int NaturalWidth();
++
++private:
++	void place();
++
++	const not_null<State*> _state;
++	base::unique_qptr<MenuFrame> _frame;
++	Ui::ScrollArea *_scroll = nullptr;
++	int _paneWidth = 0;
++
++};
++
++TrayPreview::TrayPreview(QWidget *parent, not_null<State*> state)
++: PreviewPane(parent)
++, _state(state) {
++	refresh();
++}
++
++int TrayPreview::NaturalWidth() {
++	const auto &st = st::defaultPopupMenu;
++	const auto extend = Ui::BoxShadow::ExtendFor(st.shadow);
++	const auto skip = st::boxRowPadding.left() / 2;
++	return std::max(extend.left(), skip)
++		+ st.scrollPadding.left()
++		+ st.menu.widthMax
++		+ st.scrollPadding.right()
++		+ std::max(extend.right(), skip);
++}
++
++void TrayPreview::setScroll(not_null<Ui::ScrollArea*> scroll) {
++	_scroll = scroll;
++}
++
++void TrayPreview::refresh() {
++	const auto scrollTop = _scroll ? _scroll->scrollTop() : 0;
++	_frame = base::make_unique_q<MenuFrame>(
++		this,
++		(TrayMenuHasIcons(_state->layout)
++			? st::popupMenuWithIcons
++			: st::defaultPopupMenu));
++	_frame->setAttribute(Qt::WA_TransparentForMouseEvents);
++	FillTrayMenuPreview(_frame->menu(), _state->layout);
++	_frame->sizeValue() | rpl::on_next([=] {
++		place();
++	}, _frame->lifetime());
++	_frame->show();
++	if (_scroll) {
++		_scroll->scrollToY(scrollTop);
++	}
++}
++
++bool TrayPreview::closeSubmenus() {
++	return false;
++}
++
++void TrayPreview::setPaneWidth(int width) {
++	_paneWidth = width;
++	place();
++}
++
++void TrayPreview::place() {
++	if (!_frame) {
++		return;
++	}
++	const auto skip = st::boxRowPadding.left() / 2;
++	const auto extend = Ui::BoxShadow::ExtendFor(st::defaultPopupMenu.shadow);
++	_frame->moveFrameTo(std::max(extend.left(), skip), extend.top());
++	const auto frame = _frame->frame();
++	resize(
++		std::max(
++			_paneWidth,
++			frame.x() + frame.width() + std::max(extend.right(), skip)),
++		frame.y() + frame.height() + std::max(extend.bottom(), skip));
++	update();
++}
++
+ [[nodiscard]] base::flat_set<QString> TakenKeys(const MenuLayout &layout) {
+ 	auto result = base::flat_set<QString>();
+ 	for (const auto &entry : layout) {
+@@ -2226,7 +2324,8 @@ void SidePreview::paintEvent(QPaintEvent *e) {
+ void FillSideMenuAdd(
+ 		not_null<Ui::PopupMenu*> menu,
+ 		not_null<State*> state,
+-		not_null<LayoutList*> list) {
++		not_null<LayoutList*> list,
++		SideBox itemBox) {
+ 	const auto add = crl::guard(list, [=](QString key) {
+ 		list->add(MenuEntry{ .key = key });
+ 	});
+@@ -2278,7 +2377,7 @@ void FillSideMenuAdd(
+ 		SideMenuSwitchChoices());
+ 	menu->addAction(Lower(u"Custom button\u2026"_q), [=] {
+ 		state->show->showBox(Box(
+-			SideMenuItemBox,
++			itemBox,
+ 			MenuEntry{ .key = SideMenuLinkKey(state->layout) },
+ 			crl::guard(list, [=](MenuEntry entry) {
+ 				list->add(std::move(entry));
+@@ -2300,6 +2399,8 @@ void MenuEditorBox(
+ 		int context) {
+ 	const auto &info = LookupMenu(kind);
+ 	const auto side = (kind == MenuKind::Side);
++	const auto tray = (kind == MenuKind::Tray);
++	const auto flat = FlatMenuKind(kind);
+ 	const auto state = box->lifetime().make_state<State>(State{
+ 		.kind = kind,
+ 		.layout = WithListed(kind, CurrentMenuLayout(kind)),
+@@ -2312,6 +2413,11 @@ void MenuEditorBox(
+ 			.single = SidePreview::NaturalWidth(),
+ 			.full = SidePreview::NaturalWidth(),
+ 		}
++		: tray
++		? Preview::Widths{
++			.single = TrayPreview::NaturalWidth(),
++			.full = TrayPreview::NaturalWidth(),
++		}
+ 		: Preview::NaturalWidths(state);
+ 	const auto natural = st::boxWideWidth + skip + widths.full;
+ 	const auto window = box->window();
+@@ -2330,7 +2436,7 @@ void MenuEditorBox(
+ 		+ (font->width(presetsText) + pill)
+ 		+ margin / 2
+ 		+ pill
+-		+ (side ? (font->width(addText) + pill + margin / 2) : 0);
++		+ (flat ? (font->width(addText) + pill + margin / 2) : 0);
+ 	const auto listWidth = std::clamp(
+ 		width - skip - widths.single,
+ 		std::min(listMin, width / 2),
+@@ -2363,7 +2469,7 @@ void MenuEditorBox(
+ 		QString(),
+ 		&st::menuToggleIcon,
+ 		toolbar);
+-	const auto addPill = side
++	const auto addPill = flat
+ 		? Ui::CreateChild<Pill>(content, addText, nullptr, toolbar)
+ 		: nullptr;
+ 
+@@ -2381,6 +2487,9 @@ void MenuEditorBox(
+ 	const auto preview = side
+ 		? static_cast<PreviewPane*>(previewScroll->setOwnedWidget(
+ 			object_ptr<SidePreview>(previewScroll, state)))
++		: tray
++		? static_cast<PreviewPane*>(previewScroll->setOwnedWidget(
++			object_ptr<TrayPreview>(previewScroll, state)))
+ 		: static_cast<PreviewPane*>(previewScroll->setOwnedWidget(
+ 			object_ptr<Preview>(previewScroll, state)));
+ 	preview->setScroll(previewScroll);
+@@ -2445,11 +2554,11 @@ void MenuEditorBox(
+ 			});
+ 		};
+ 		add(Lower(u"Default"_q), MenuPreset::Default);
+-		if (!side) {
++		if (!flat) {
+ 			add(Lower(u"Upstream order"_q), MenuPreset::Upstream);
+ 		}
+ 		add(Lower(u"Minimal"_q), MenuPreset::Minimal);
+-		if (!side) {
++		if (!flat) {
+ 			add(Lower(u"Power user"_q), MenuPreset::Power);
+ 		}
+ 		popupBelow(presets);
+@@ -2459,7 +2568,11 @@ void MenuEditorBox(
+ 			*presetsMenu = base::make_unique_q<Ui::PopupMenu>(
+ 				addPill,
+ 				st::popupMenuWithIcons);
+-			FillSideMenuAdd(presetsMenu->get(), state, list);
++			FillSideMenuAdd(
++				presetsMenu->get(),
++				state,
++				list,
++				side ? SideMenuItemBox : TrayMenuItemBox);
+ 			popupBelow(addPill);
+ 		});
+ 	}
+diff --git a/Telegram/SourceFiles/tele/tele_menu_icon.cpp b/Telegram/SourceFiles/tele/tele_menu_icon.cpp
+index 4766b932bde470a77e366a3c5aae856939a711a0..8d0ac5ba453436c16e5ab38e893b1ff31e237311 100644
+--- a/Telegram/SourceFiles/tele/tele_menu_icon.cpp
++++ b/Telegram/SourceFiles/tele/tele_menu_icon.cpp
+@@ -160,14 +160,22 @@ public:
+ 		if (!session) {
+ 			return nullptr;
+ 		}
+-		const auto emoji = std::shared_ptr<Ui::Text::CustomEmoji>(
+-			session->data().customEmojiManager().create(
+-				DocumentId(_documentId),
+-				std::move(repaint),
+-				Data::CustomEmojiSizeTag::Normal));
+-		const auto weak = _session;
++		struct Holder {
++			std::unique_ptr<Ui::Text::CustomEmoji> emoji;
++		};
++		const auto holder = std::make_shared<Holder>();
++		holder->emoji = session->data().customEmojiManager().create(
++			DocumentId(_documentId),
++			std::move(repaint),
++			Data::CustomEmojiSizeTag::Normal);
++		session->lifetime().add([weak = std::weak_ptr<Holder>(holder)] {
++			if (const auto strong = weak.lock()) {
++				strong->emoji = nullptr;
++			}
++		});
+ 		return [=](QPainter &p, QRect rect, QColor color) {
+-			if (!weak.get()) {
++			const auto emoji = holder->emoji.get();
++			if (!emoji) {
+ 				return;
+ 			}
+ 			const auto side = Data::FrameSizeFromTag(
+diff --git a/Telegram/SourceFiles/tele/tele_menu_layout.cpp b/Telegram/SourceFiles/tele/tele_menu_layout.cpp
+index 0760ef736402b229a77fbe399b7d99cb5f0780c1..c34b745cc66a6471a42a67285a640258f00bfeb3 100644
+--- a/Telegram/SourceFiles/tele/tele_menu_layout.cpp
++++ b/Telegram/SourceFiles/tele/tele_menu_layout.cpp
+@@ -3,6 +3,7 @@
+ #include "tele/tele_menu_registry.h"
+ #include "tele/tele_options.h"
+ #include "tele/tele_side_menu.h"
++#include "tele/tele_tray_menu.h"
+ 
+ #include "base/options.h"
+ 
+@@ -43,6 +44,8 @@ enum class Missing : uchar {
+ void SetAttribute(MenuEntry &entry, const QString &name, QString value) {
+ 	if (name == u"t"_q) {
+ 		entry.title = std::move(value);
++	} else if (name == u"s"_q) {
++		entry.secondTitle = std::move(value);
+ 	} else if (name == u"i"_q) {
+ 		entry.icon = std::move(value);
+ 	} else if (name == u"u"_q) {
+@@ -51,6 +54,8 @@ void SetAttribute(MenuEntry &entry, const QString &name, QString value) {
+ 		entry.badge = std::move(value);
+ 	} else if (name == u"c"_q) {
+ 		entry.badgeColor = std::move(value);
++	} else {
++		entry.unknownAttributes.emplace_back(name, std::move(value));
+ 	}
+ }
+ 
+@@ -249,6 +254,9 @@ void SerializeAttributes(const MenuEntry &entry, QString &out) {
+ 	if (!entry.title.isEmpty()) {
+ 		add(u"t"_q, entry.title);
+ 	}
++	if (!entry.secondTitle.isEmpty()) {
++		add(u"s"_q, entry.secondTitle);
++	}
+ 	if (!entry.icon.isEmpty()) {
+ 		add(u"i"_q, entry.icon);
+ 	}
+@@ -261,6 +269,9 @@ void SerializeAttributes(const MenuEntry &entry, QString &out) {
+ 	if (!entry.badgeColor.isEmpty()) {
+ 		add(u"c"_q, entry.badgeColor);
+ 	}
++	for (const auto &[name, value] : entry.unknownAttributes) {
++		add(name, value);
++	}
+ 	if (!list.isEmpty()) {
+ 		out.append('{');
+ 		out.append(list.join(';'));
+@@ -336,14 +347,17 @@ void Flatten(const MenuLayout &layout, std::vector<QString> &keys) {
+ 
+ void CleanAttributes(MenuKind kind, MenuEntry &entry) {
+ 	const auto item = LookupMenuItem(kind, entry.key);
++	const auto group = item && (item->flags & MenuItemFlag::Group);
+ 	if (item) {
+ 		entry.target = QString();
+-		if (kind != MenuKind::Side || (item->flags & MenuItemFlag::Group)) {
++		if (!FlatMenuKind(kind) || group) {
+ 			entry.title = entry.icon = QString();
+ 		}
+ 	}
+-	if (kind != MenuKind::Side
+-		|| (item && (item->flags & MenuItemFlag::Group))) {
++	if (kind != MenuKind::Tray || !item || !TrayMenuTwoStates(entry.key)) {
++		entry.secondTitle = QString();
++	}
++	if (kind != MenuKind::Side || group) {
+ 		entry.badge = std::nullopt;
+ 		entry.badgeColor = QString();
+ 	} else if (!SideMenuBadgeColorValid(entry.badgeColor)) {
+@@ -361,15 +375,16 @@ void Clean(
+ 		if (entry.type == MenuEntry::Type::Separator) {
+ 			entry.hidden = false;
+ 		} else if (entry.type == MenuEntry::Type::Item) {
++			const auto flat = FlatMenuKind(kind);
+ 			keep = (LookupMenuItem(kind, entry.key)
+-					|| (kind != MenuKind::Side && IsScriptMenuKey(entry.key))
+-					|| (kind == MenuKind::Side && SideMenuEntryValid(entry)))
++					|| (!flat && IsScriptMenuKey(entry.key))
++					|| (flat && SideMenuEntryValid(entry)))
+ 				&& !seen.contains(entry.key);
+ 			if (keep) {
+ 				seen.emplace(entry.key);
+ 				CleanAttributes(kind, entry);
+ 			}
+-		} else if (kind == MenuKind::Side) {
++		} else if (FlatMenuKind(kind)) {
+ 			auto inner = std::move(entry.entries);
+ 			i = layout.erase(i);
+ 			i = layout.insert(
+diff --git a/Telegram/SourceFiles/tele/tele_menu_layout.h b/Telegram/SourceFiles/tele/tele_menu_layout.h
+index 4d46778b0937bb4a2f6583311c407bc95992a7d1..e9897cd7e2f8d2fe3b1f4eba0db37cc6710e4dc9 100644
+--- a/Telegram/SourceFiles/tele/tele_menu_layout.h
++++ b/Telegram/SourceFiles/tele/tele_menu_layout.h
+@@ -11,8 +11,13 @@ enum class MenuKind : uchar {
+ 	Send,
+ 	Field,
+ 	Side,
++	Tray,
+ };
+ 
++[[nodiscard]] inline bool FlatMenuKind(MenuKind kind) {
++	return (kind == MenuKind::Side) || (kind == MenuKind::Tray);
++}
++
+ enum class MenuSeparatorStyle : uchar {
+ 	Auto,
+ 	Thin,
+@@ -29,10 +34,12 @@ struct MenuEntry {
+ 	MenuSeparatorStyle separator = MenuSeparatorStyle::Auto;
+ 	QString key;
+ 	QString title;
++	QString secondTitle;
+ 	QString icon;
+ 	QString target;
+ 	std::optional<QString> badge;
+ 	QString badgeColor;
++	std::vector<std::pair<QString, QString>> unknownAttributes;
+ 	std::vector<MenuEntry> entries;
+ 	bool hidden = false;
+ 	bool fresh = false;
+diff --git a/Telegram/SourceFiles/tele/tele_menu_registry.cpp b/Telegram/SourceFiles/tele/tele_menu_registry.cpp
+index 15e99f97ac0b296df4d90245f58f9a682fde42a9..661675fb112286a60ea0a65f4882659f2607be0e 100644
+--- a/Telegram/SourceFiles/tele/tele_menu_registry.cpp
++++ b/Telegram/SourceFiles/tele/tele_menu_registry.cpp
+@@ -1,5 +1,6 @@
+ #include "tele/tele_menu_registry.h"
+ 
++#include "base/platform/base_platform_info.h"
+ #include "lang/lang_keys.h"
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_mtp_inspector.h"
+@@ -1682,6 +1683,60 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 	return result;
+ }
+ 
++[[nodiscard]] MenuInfo TrayMenu() {
++	auto result = MenuInfo{
++		.kind = MenuKind::Tray,
++		.id = u"tray"_q,
++		.name = [] { return Lower(u"Tray menu"_q); },
++	};
++	auto accounts = Tagged(
++		u"accounts"_q,
++		[] { return Lower(u"Accounts"_q); },
++		nullptr,
++		0,
++		nullptr,
++		MenuItemFlag::Group);
++	accounts.active = Platform::IsMac();
++	result.items = {
++		Tagged(
++			u"show_hide"_q,
++			[] {
++				return tr::lng_minimize_to_tray(tr::now)
++					+ u" / "_q
++					+ tr::lng_open_from_tray(tr::now);
++			},
++			nullptr,
++			0),
++		Tagged(
++			u"notifications"_q,
++			[] {
++				return tr::lng_disable_notifications_from_tray(tr::now)
++					+ u" / "_q
++					+ tr::lng_enable_notifications_from_tray(tr::now);
++			},
++			nullptr,
++			0),
++		Tagged(
++			u"scripts"_q,
++			[] { return Lower(u"Script items"_q); },
++			nullptr,
++			0,
++			nullptr,
++			MenuItemFlag::Group),
++		Tagged(
++			u"quit"_q,
++			[] { return tr::lng_quit_from_tray(tr::now); },
++			nullptr,
++			0),
++		std::move(accounts),
++	};
++	result.defaults = u"show_hide,notifications,scripts,quit,accounts"_q;
++	result.upstream = result.defaults;
++	result.minimal = u"show_hide,quit"_q;
++	result.power = result.defaults;
++	return result;
++}
++
+ [[nodiscard]] std::vector<MenuInfo> &Menus() {
+ 	static auto result = std::vector<MenuInfo>{
+ 		MessageMenu(),
+@@ -1692,6 +1747,7 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 		SendMenu(),
+ 		FieldMenu(),
+ 		SideMenu(),
++		TrayMenu(),
+ 	};
+ 	return result;
+ }
+@@ -1708,6 +1764,7 @@ const std::vector<MenuKind> &MenuKinds() {
+ 		MenuKind::Send,
+ 		MenuKind::Field,
+ 		MenuKind::Side,
++		MenuKind::Tray,
+ 	};
+ 	return result;
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_side_menu.cpp b/Telegram/SourceFiles/tele/tele_side_menu.cpp
+index cd5349bb8af49c5525525528543d11affc8c2faa..0ccd081fc1456198acaa23f683d41509c5be79d5 100644
+--- a/Telegram/SourceFiles/tele/tele_side_menu.cpp
++++ b/Telegram/SourceFiles/tele/tele_side_menu.cpp
+@@ -1101,6 +1101,58 @@ std::vector<SideMenuChoice> SideMenuSwitchChoices() {
+ 	}) | ranges::to_vector;
+ }
+ 
++rpl::producer<bool> SideMenuToggleValue(const QString &key) {
++	const auto id = Suffix(key);
++	switch (SideMenuExtraOf(key)) {
++	case SideMenuExtra::Option:
++		if (OptionValid(id)) {
++			return OptionValue(id);
++		}
++		break;
++	case SideMenuExtra::Switch:
++		if (const auto found = FindSwitch(id)) {
++			return SwitchValue(*found);
++		}
++		break;
++	default: break;
++	}
++	return rpl::single(false);
++}
++
++void SideMenuFlipToggle(const QString &key, Fn<void()> restartNeeded) {
++	const auto id = Suffix(key);
++	switch (SideMenuExtraOf(key)) {
++	case SideMenuExtra::Option: {
++		if (!OptionValid(id)) {
++			break;
++		}
++		auto needed = false;
++		const auto on = !Option(id).value();
++		if (ChangeSetting(id, QJsonValue(on), needed).isEmpty()
++			&& needed
++			&& restartNeeded) {
++			restartNeeded();
++		}
++	} break;
++	case SideMenuExtra::Switch:
++		if (const auto found = FindSwitch(id)) {
++			found->set(!found->current());
++		}
++		break;
++	default: break;
++	}
++}
++
++void SideMenuOpenPage(
++		const QString &key,
++		not_null<Window::SessionController*> controller) {
++	if (SideMenuExtraOf(key) != SideMenuExtra::Page) {
++		return;
++	} else if (const auto page = FindPage(Suffix(key))) {
++		page->open(controller);
++	}
++}
++
+ QSize SideMenuBadgeSize(const QString &text) {
+ 	const auto &font = st::settingsPremiumNewBadge.style.font;
+ 	const auto padding = st::settingsPremiumNewBadgePadding;
+diff --git a/Telegram/SourceFiles/tele/tele_side_menu.h b/Telegram/SourceFiles/tele/tele_side_menu.h
+index 4d9f42d15158dfc3ca0e0306809b97d7a3e792eb..f8c4e30cd10a3b19540fb728440ce6d91be436cf 100644
+--- a/Telegram/SourceFiles/tele/tele_side_menu.h
++++ b/Telegram/SourceFiles/tele/tele_side_menu.h
+@@ -62,6 +62,12 @@ void ApplySideMenuLayout(
+ [[nodiscard]] std::vector<SideMenuChoice> SideMenuPageChoices();
+ [[nodiscard]] std::vector<SideMenuChoice> SideMenuSwitchChoices();
+ 
++[[nodiscard]] rpl::producer<bool> SideMenuToggleValue(const QString &key);
++void SideMenuFlipToggle(const QString &key, Fn<void()> restartNeeded);
++void SideMenuOpenPage(
++	const QString &key,
++	not_null<Window::SessionController*> controller);
++
+ [[nodiscard]] QSize SideMenuBadgeSize(const QString &text);
+ void PaintSideMenuBadge(
+ 	QPainter &p,
+diff --git a/Telegram/SourceFiles/tele/tele_side_menu_boxes.cpp b/Telegram/SourceFiles/tele/tele_side_menu_boxes.cpp
+index 17555a234962e46bc51757c4957b9d8c1ede1cab..9450833f15e3581763227b1d6af0152dadc6a57f 100644
+--- a/Telegram/SourceFiles/tele/tele_side_menu_boxes.cpp
++++ b/Telegram/SourceFiles/tele/tele_side_menu_boxes.cpp
+@@ -16,6 +16,7 @@
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_menu_icon.h"
+ #include "tele/tele_side_menu.h"
++#include "tele/tele_tray_menu.h"
+ #include "ui/controls/emoji_button.h"
+ #include "ui/controls/emoji_button_factory.h"
+ #include "ui/layers/generic_box.h"
+@@ -458,28 +459,18 @@ void SetIconSpec(
+ 	return text.startsWith('#') ? text : (u"#"_q + text);
+ }
+ 
+-} // namespace
++struct ItemBoxFields {
++	QString title;
++	QString text;
++	QString second;
++	bool icon = true;
++	const style::icon *fallback = nullptr;
++};
+ 
+-void SideMenuItemBox(
++[[nodiscard]] not_null<Ui::InputField*> AddIconField(
+ 		not_null<Ui::GenericBox*> box,
+-		MenuEntry entry,
+-		Fn<void(MenuEntry)> done) {
+-	const auto link = (SideMenuExtraOf(entry.key) == SideMenuExtra::Link);
+-	box->setTitle(rpl::single(link
+-		? Lower(u"Custom button"_q)
+-		: SideMenuDefaultTitle(entry)));
+-	const auto text = AddField(
+-		box,
+-		link ? Lower(u"Text"_q) : SideMenuDefaultTitle(entry),
+-		entry.title,
+-		kTextLimit);
+-	const auto target = link
+-		? AddField(
+-			box,
+-			Lower(u"Link or @username"_q),
+-			entry.target,
+-			1024).get()
+-		: nullptr;
++		const QString &initial,
++		const style::icon *fallback) {
+ 	const auto window = FindSessionController(box);
+ 	const auto icon = box->addRow(object_ptr<Ui::InputField>(
+ 		box,
+@@ -509,9 +500,6 @@ void SideMenuItemBox(
+ 			container->width());
+ 	}, preview->lifetime());
+ 
+-	auto plain = entry;
+-	plain.icon = QString();
+-	const auto fallback = SideMenuEntryIcon(plain);
+ 	const auto refresh = [=] {
+ 		const auto spec = IconSpec(icon);
+ 		const auto shown = spec.isEmpty()
+@@ -576,7 +564,7 @@ void SideMenuItemBox(
+ 			buttonShift,
+ 			false)->show();
+ 	}
+-	SetIconSpec(icon, entry.icon, window ? &window->session() : nullptr);
++	SetIconSpec(icon, initial, window ? &window->session() : nullptr);
+ 	refresh();
+ 
+ 	const auto teleIcons = Ui::CreateChild<IconsButton>(container);
+@@ -648,13 +636,40 @@ void SideMenuItemBox(
+ 		return base::EventFilterResult::Continue;
+ 	});
+ 
++	return icon;
++}
++
++void FillItemBox(
++		not_null<Ui::GenericBox*> box,
++		MenuEntry entry,
++		Fn<void(MenuEntry)> done,
++		ItemBoxFields fields) {
++	const auto link = (SideMenuExtraOf(entry.key) == SideMenuExtra::Link);
++	box->setTitle(rpl::single(fields.title));
++	const auto text = AddField(box, fields.text, entry.title, kTextLimit);
++	const auto second = fields.second.isEmpty()
++		? nullptr
++		: AddField(box, fields.second, entry.secondTitle, kTextLimit).get();
++	const auto target = link
++		? AddField(
++			box,
++			Lower(u"Link or @username"_q),
++			entry.target,
++			1024).get()
++		: nullptr;
++	const auto icon = fields.icon
++		? AddIconField(box, entry.icon, fields.fallback).get()
++		: nullptr;
++
+ 	box->setFocusCallback([=] {
+ 		text->setFocusFast();
+ 	});
+ 	const auto save = [=] {
+ 		auto result = entry;
+ 		result.title = text->getLastText().trimmed();
+-		result.icon = IconSpec(icon);
++		if (second) {
++			result.secondTitle = second->getLastText().trimmed();
++		}
+ 		if (target) {
+ 			result.target = target->getLastText().trimmed();
+ 			if (SideMenuNormalizedLink(result.target).isEmpty()) {
+@@ -662,15 +677,23 @@ void SideMenuItemBox(
+ 				return;
+ 			}
+ 		}
+-		if (!result.icon.isEmpty() && !SideMenuIcon(result.icon)) {
+-			icon->showError();
+-			return;
++		if (icon) {
++			result.icon = IconSpec(icon);
++			if (!result.icon.isEmpty() && !SideMenuIcon(result.icon)) {
++				icon->showError();
++				return;
++			}
+ 		}
+ 		done(std::move(result));
+ 		box->closeBox();
+ 	};
+ 	text->submits() | rpl::on_next(save, text->lifetime());
+-	icon->submits() | rpl::on_next(save, icon->lifetime());
++	if (second) {
++		second->submits() | rpl::on_next(save, second->lifetime());
++	}
++	if (icon) {
++		icon->submits() | rpl::on_next(save, icon->lifetime());
++	}
+ 	if (target) {
+ 		target->submits() | rpl::on_next(save, target->lifetime());
+ 	}
+@@ -678,6 +701,48 @@ void SideMenuItemBox(
+ 	box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
+ }
+ 
++} // namespace
++
++void SideMenuItemBox(
++		not_null<Ui::GenericBox*> box,
++		MenuEntry entry,
++		Fn<void(MenuEntry)> done) {
++	const auto link = (SideMenuExtraOf(entry.key) == SideMenuExtra::Link);
++	auto plain = entry;
++	plain.icon = QString();
++	auto fields = ItemBoxFields{
++		.title = (link
++			? Lower(u"Custom button"_q)
++			: SideMenuDefaultTitle(entry)),
++		.text = link ? Lower(u"Text"_q) : SideMenuDefaultTitle(entry),
++		.fallback = SideMenuEntryIcon(plain),
++	};
++	FillItemBox(box, std::move(entry), std::move(done), std::move(fields));
++}
++
++void TrayMenuItemBox(
++		not_null<Ui::GenericBox*> box,
++		MenuEntry entry,
++		Fn<void(MenuEntry)> done) {
++	const auto link = (SideMenuExtraOf(entry.key) == SideMenuExtra::Link);
++	const auto states = TrayMenuTwoStates(entry.key)
++		? TrayMenuDefaultStates(entry.key)
++		: std::pair<QString, QString>();
++	auto fields = ItemBoxFields{
++		.title = (link
++			? Lower(u"Custom button"_q)
++			: TrayMenuDefaultTitle(entry)),
++		.text = (link
++			? Lower(u"Text"_q)
++			: !states.first.isEmpty()
++			? states.first
++			: TrayMenuDefaultTitle(entry)),
++		.second = states.second,
++		.icon = TrayMenuIcons(),
++	};
++	FillItemBox(box, std::move(entry), std::move(done), std::move(fields));
++}
++
+ void SideMenuBadgeBox(
+ 		not_null<Ui::GenericBox*> box,
+ 		MenuEntry entry,
+diff --git a/Telegram/SourceFiles/tele/tele_side_menu_boxes.h b/Telegram/SourceFiles/tele/tele_side_menu_boxes.h
+index 18b3da16104a339a784dffcdb6e53ba272dcdfbb..9c31a224c86cd558f392b3494de98af9bf762710 100644
+--- a/Telegram/SourceFiles/tele/tele_side_menu_boxes.h
++++ b/Telegram/SourceFiles/tele/tele_side_menu_boxes.h
+@@ -12,6 +12,10 @@ void SideMenuItemBox(
+ 	not_null<Ui::GenericBox*> box,
+ 	MenuEntry entry,
+ 	Fn<void(MenuEntry)> done);
++void TrayMenuItemBox(
++	not_null<Ui::GenericBox*> box,
++	MenuEntry entry,
++	Fn<void(MenuEntry)> done);
+ void SideMenuBadgeBox(
+ 	not_null<Ui::GenericBox*> box,
+ 	MenuEntry entry,
+diff --git a/Telegram/SourceFiles/tele/tele_tray_menu.cpp b/Telegram/SourceFiles/tele/tele_tray_menu.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..fa9a079cc05718e2d1ba27de539facea32f93c47
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_tray_menu.cpp
+@@ -0,0 +1,533 @@
++#include "tele/tele_tray_menu.h"
++
++#include "base/platform/base_platform_info.h"
++#include "core/application.h"
++#include "core/click_handler_types.h"
++#include "core/core_settings.h"
++#include "data/data_user.h"
++#include "lang/lang_keys.h"
++#include "main/main_account.h"
++#include "main/main_domain.h"
++#include "main/main_session.h"
++#include "mainwindow.h"
++#include "platform/platform_tray.h"
++#include "tele/scripting/tele_script_icons.h"
++#include "tele/scripting/tele_script_menus.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_menu_icon.h"
++#include "tele/tele_menu_registry.h"
++#include "tele/tele_options.h"
++#include "tele/tele_side_menu.h"
++#include "tray_accounts_menu.h"
++#include "ui/basic_click_handlers.h"
++#include "ui/boxes/confirm_box.h"
++#include "ui/painter.h"
++#include "ui/text/text_utilities.h"
++#include "ui/widgets/menu/menu.h"
++#include "ui/widgets/menu/menu_action.h"
++#include "window/window_controller.h"
++#include "window/window_session_controller.h"
++#include "styles/style_media_player.h"
++#include "styles/style_widgets.h"
++
++namespace Tele {
++namespace {
++
++class TrayMenuAction final : public Ui::Menu::Action {
++public:
++	TrayMenuAction(
++		not_null<Ui::Menu::Menu*> parent,
++		const style::Menu &st,
++		Fn<void()> callback,
++		std::shared_ptr<const MenuIcon> icon);
++
++protected:
++	void paintEvent(QPaintEvent *e) override;
++	void checkStateChanged() override;
++
++private:
++	const std::shared_ptr<const MenuIcon> _icon;
++	const MenuIcon::PaintFn _paint;
++
++};
++
++TrayMenuAction::TrayMenuAction(
++	not_null<Ui::Menu::Menu*> parent,
++	const style::Menu &st,
++	Fn<void()> callback,
++	std::shared_ptr<const MenuIcon> icon)
++: Action(parent, st, QString(), std::move(callback), nullptr, nullptr)
++, _icon(std::move(icon))
++, _paint(_icon ? _icon->bind([=] { update(); }) : MenuIcon::PaintFn()) {
++}
++
++void TrayMenuAction::checkStateChanged() {
++	update();
++}
++
++void TrayMenuAction::paintEvent(QPaintEvent *e) {
++	Action::paintEvent(e);
++	const auto icon = _paint && MenuHasIcons(st());
++	const auto checked = isChecked();
++	if (!icon && !checked) {
++		return;
++	}
++	auto p = QPainter(this);
++	if (icon) {
++		auto hq = PainterHighQualityEnabler(p);
++		const auto size = MenuIconSize();
++		const auto &position = st().itemIconPosition;
++		const auto left = style::RightToLeft()
++			? (width() - position.x() - size.width())
++			: position.x();
++		const auto color = isEnabled()
++			? MenuIconColor(st(), isSelected())
++			: st().itemFgDisabled->c;
++		_paint(p, QRect(QPoint(left, position.y()), size), color);
++	}
++	if (checked) {
++		const auto &check = st::mediaPlayerMenuCheck;
++		check.paint(
++			p,
++			width() - st::mediaPlayerSpeedMenu.activeCheckSkip - check.width(),
++			(height() - check.height()) / 2,
++			width());
++	}
++}
++
++[[nodiscard]] const style::Menu &CheckStyle(const style::Menu &st) {
++	static auto cache = base::flat_map<
++		const style::Menu*,
++		std::unique_ptr<style::Menu>>();
++	auto &result = cache[&st];
++	if (!result) {
++		result = std::make_unique<style::Menu>(st);
++		result->itemPadding.setRight(st.itemPadding.right()
++			+ st::mediaPlayerMenuCheck.width());
++	}
++	return *result;
++}
++
++[[nodiscard]] QString ActionText(const QString &text) {
++	return Ui::Text::FixAmpersandInAction(text);
++}
++
++[[nodiscard]] QString StateText(const MenuEntry &entry, bool first) {
++	const auto &custom = first ? entry.title : entry.secondTitle;
++	if (!custom.isEmpty()) {
++		return LowerOnly(custom);
++	}
++	const auto defaults = TrayMenuDefaultStates(entry.key);
++	return first ? defaults.first : defaults.second;
++}
++
++[[nodiscard]] QString QuitText(const MenuEntry &entry) {
++	return entry.title.isEmpty()
++		? tr::lng_quit_from_tray(tr::now)
++		: LowerOnly(entry.title);
++}
++
++[[nodiscard]] std::shared_ptr<const MenuIcon> EntryMenuIcon(
++		const MenuEntry &entry) {
++	return (TrayMenuIcons() && !entry.icon.isEmpty())
++		? SideMenuIcon(entry.icon)
++		: nullptr;
++}
++
++[[nodiscard]] QString ScriptText(const Scripting::AppMenuItem &item) {
++	return item.emoji.isEmpty()
++		? item.text
++		: (item.emoji + QChar(' ') + item.text);
++}
++
++[[nodiscard]] std::shared_ptr<const MenuIcon> ScriptMenuIcon(
++		const Scripting::AppMenuItem &item) {
++	return (TrayMenuIcons() && item.icon && !item.icon->empty())
++		? item.icon->painter()
++		: nullptr;
++}
++
++[[nodiscard]] std::vector<QString> AccountNames() {
++	auto result = std::vector<QString>();
++	for (const auto &account : Core::App().domain().orderedAccounts()) {
++		if (account->sessionExists()) {
++			result.push_back(account->session().user()->name());
++		}
++	}
++	if (result.size() < 2) {
++		result.clear();
++	}
++	return result;
++}
++
++[[nodiscard]] std::vector<const MenuEntry*> Arrange(
++		const MenuLayout &layout,
++		Fn<bool(const MenuEntry&)> present) {
++	auto result = std::vector<const MenuEntry*>();
++	auto separator = (const MenuEntry*)nullptr;
++	for (const auto &entry : layout) {
++		if (entry.type == MenuEntry::Type::Separator) {
++			if (!result.empty()) {
++				separator = &entry;
++			}
++			continue;
++		} else if (entry.type != MenuEntry::Type::Item
++			|| entry.hidden
++			|| !present(entry)) {
++			continue;
++		} else if (separator && entry.key != u"accounts"_q) {
++			result.push_back(separator);
++		}
++		separator = nullptr;
++		result.push_back(&entry);
++	}
++	return result;
++}
++
++Window::SessionController *ShowMainWindow() {
++	const auto window = Core::App().activePrimaryWindow();
++	if (!window) {
++		return nullptr;
++	}
++	window->widget()->showFromTray();
++	return window->sessionController();
++}
++
++void ShowRestartBox() {
++	if (const auto window = Core::App().activePrimaryWindow()) {
++		window->widget()->showFromTray();
++		window->show(Ui::MakeConfirmBox({
++			.text = tr::lng_settings_need_restart(),
++			.confirmed = [] { Core::Restart(); },
++			.confirmText = tr::lng_settings_restart_now(),
++			.cancelText = tr::lng_settings_restart_later(),
++		}));
++	}
++}
++
++void OpenLink(const QString &url) {
++	auto context = ClickHandlerContext();
++	if (const auto controller = ShowMainWindow()) {
++		controller->window().hideSettingsAndLayer();
++		context.sessionWindow = base::make_weak(controller);
++	}
++	UrlClickHandler::Open(url, QVariant::fromValue(context));
++}
++
++[[nodiscard]] TrayMenuItemDescriptor ExtraItem(
++		const MenuEntry &entry,
++		std::shared_ptr<const MenuIcon> icon) {
++	const auto key = entry.key;
++	auto result = TrayMenuItemDescriptor{
++		.text = rpl::single(ActionText(TrayMenuEntryTitle(entry))),
++		.icon = std::move(icon),
++	};
++	switch (SideMenuExtraOf(key)) {
++	case SideMenuExtra::Option:
++	case SideMenuExtra::Switch:
++		result.callback = [=] {
++			SideMenuFlipToggle(key, ShowRestartBox);
++		};
++		result.checked = SideMenuToggleValue(key);
++		break;
++	case SideMenuExtra::Page:
++		result.callback = [=] {
++			if (const auto controller = ShowMainWindow()) {
++				SideMenuOpenPage(key, controller);
++			}
++		};
++		break;
++	case SideMenuExtra::Link: {
++		const auto url = SideMenuNormalizedLink(entry.target);
++		result.callback = [=] {
++			OpenLink(url);
++		};
++	} break;
++	case SideMenuExtra::None: break;
++	}
++	return result;
++}
++
++void AddItem(
++		Platform::Tray &tray,
++		TrayMenuItemDescriptor &&item,
++		[[maybe_unused]] bool icons) {
++#ifdef Q_OS_WIN
++	if (icons) {
++		tray.addIconAction(
++			std::move(item.text),
++			std::move(item.callback),
++			std::move(item.icon),
++			std::move(item.checked));
++		return;
++	}
++#endif // Q_OS_WIN
++	if (item.checked) {
++		tray.addCheckableAction(
++			std::move(item.text),
++			std::move(*item.checked),
++			std::move(item.callback));
++	} else {
++		tray.addAction(std::move(item.text), std::move(item.callback));
++	}
++}
++
++} // namespace
++
++bool FillTrayMenu(Platform::Tray &tray, const TrayMenuHooks &hooks) {
++	if (!MenuLayoutCustom(MenuKind::Tray)) {
++		return false;
++	}
++	const auto layout = CurrentMenuLayout(MenuKind::Tray);
++	const auto locked = Core::App().passcodeLocked();
++	const auto scripts = locked
++		? std::vector<Scripting::AppMenuItem>()
++		: Scripting::ScriptTrayMenuItems();
++	const auto shown = Arrange(layout, [&](const MenuEntry &entry) {
++		const auto &key = entry.key;
++		if (key == u"show_hide"_q || key == u"quit"_q) {
++			return true;
++		} else if (key == u"notifications"_q) {
++			return !locked;
++		} else if (key == u"scripts"_q) {
++			return !scripts.empty();
++		} else if (key == u"accounts"_q) {
++			return !locked && Platform::IsMac() && !AccountNames().empty();
++		}
++		return !locked && SideMenuEntryValid(entry);
++	});
++	auto icons = base::flat_map<
++		const MenuEntry*,
++		std::shared_ptr<const MenuIcon>>();
++	for (const auto entry : shown) {
++		if (auto icon = EntryMenuIcon(*entry)) {
++			icons.emplace(entry, std::move(icon));
++		}
++	}
++	const auto withIcons = !icons.empty();
++	const auto iconFor = [&](const MenuEntry *entry) {
++		const auto i = icons.find(entry);
++		return (i != end(icons))
++			? i->second
++			: std::shared_ptr<const MenuIcon>();
++	};
++#ifdef Q_OS_WIN
++	tray.setMenuIcons(withIcons);
++#endif // Q_OS_WIN
++	for (const auto entry : shown) {
++		const auto &key = entry->key;
++		if (entry->type == MenuEntry::Type::Separator) {
++			tray.addSeparator();
++		} else if (key == u"show_hide"_q) {
++			const auto active = hooks.windowActive;
++			AddItem(tray, {
++				.text = hooks.textUpdates() | rpl::map([=, copy = *entry] {
++					return ActionText(StateText(copy, active()));
++				}),
++				.callback = hooks.showHide,
++				.icon = iconFor(entry),
++			}, withIcons);
++		} else if (key == u"notifications"_q) {
++			AddItem(tray, {
++				.text = hooks.textUpdates() | rpl::map([copy = *entry] {
++					const auto on = Core::App().settings().desktopNotify();
++					return ActionText(StateText(copy, on));
++				}),
++				.callback = hooks.toggleNotifications,
++				.icon = iconFor(entry),
++			}, withIcons);
++		} else if (key == u"scripts"_q) {
++			for (const auto &script : scripts) {
++				const auto callback = script.callback;
++				AddItem(tray, {
++					.text = rpl::single(ScriptText(script)),
++					.callback = [=] {
++						if (callback) {
++							callback();
++						}
++					},
++					.icon = ScriptMenuIcon(script),
++				}, withIcons);
++			}
++		} else if (key == u"quit"_q) {
++			auto text = entry->title.isEmpty()
++				? tr::lng_quit_from_tray()
++				: rpl::single(ActionText(QuitText(*entry))) | rpl::type_erased;
++			AddItem(tray, {
++				.text = std::move(text),
++				.callback = [] { Core::Quit(); },
++				.icon = iconFor(entry),
++			}, withIcons);
++		} else if (key == u"accounts"_q) {
++			Core::TrayAccountsMenu::Fill(tray);
++		} else {
++			AddItem(tray, ExtraItem(*entry, iconFor(entry)), withIcons);
++		}
++	}
++	return true;
++}
++
++rpl::producer<> TrayMenuLayoutChanges() {
++	const auto current = [] {
++		return MenuLayoutCustom(MenuKind::Tray)
++			? SerializeMenuLayout(CurrentMenuLayout(MenuKind::Tray))
++			: QString();
++	};
++	auto layout = rpl::single(
++		rpl::empty
++	) | rpl::then(
++		MenuLayoutsChanges()
++	) | rpl::map(
++		current
++	) | rpl::distinct_until_changed(
++	) | rpl::skip(1) | rpl::to_empty;
++	auto environment = rpl::merge(
++		Lang::Updated(),
++		Core::App().domain().accountsChanges(),
++		Core::App().domain().activeSessionChanges() | rpl::to_empty
++	) | rpl::filter([] {
++		return MenuLayoutCustom(MenuKind::Tray);
++	});
++	return rpl::merge(std::move(layout), std::move(environment));
++}
++
++not_null<Ui::Menu::ItemBase*> AddTrayMenuItem(
++		not_null<Ui::Menu::Menu*> menu,
++		TrayMenuItemDescriptor &&descriptor) {
++	const auto checkable = descriptor.checked.has_value();
++	const auto &st = menu->st();
++	const auto raw = menu->addAction(base::make_unique_q<TrayMenuAction>(
++		menu,
++		checkable ? CheckStyle(st) : st,
++		std::move(descriptor.callback),
++		MenuHasIcons(st) ? std::move(descriptor.icon) : nullptr));
++	raw->setCheckable(checkable);
++	std::move(
++		descriptor.text
++	) | rpl::on_next([=](const QString &text) {
++		raw->setText(text);
++	}, raw->lifetime());
++	if (checkable) {
++		std::move(
++			*descriptor.checked
++		) | rpl::on_next([=](bool checked) {
++			raw->setChecked(checked);
++		}, raw->lifetime());
++	}
++	return raw;
++}
++
++bool TrayMenuIcons() {
++	return Platform::IsWindows();
++}
++
++bool TrayMenuTwoStates(const QString &key) {
++	return (key == u"show_hide"_q) || (key == u"notifications"_q);
++}
++
++std::pair<QString, QString> TrayMenuDefaultStates(const QString &key) {
++	if (key == u"show_hide"_q) {
++		return {
++			tr::lng_minimize_to_tray(tr::now),
++			tr::lng_open_from_tray(tr::now),
++		};
++	} else if (key == u"notifications"_q) {
++		return {
++			tr::lng_disable_notifications_from_tray(tr::now),
++			tr::lng_enable_notifications_from_tray(tr::now),
++		};
++	}
++	return {};
++}
++
++QString TrayMenuDefaultTitle(const MenuEntry &entry) {
++	if (const auto item = LookupMenuItem(MenuKind::Tray, entry.key)) {
++		return MenuItemLabel(*item);
++	}
++	return SideMenuDefaultTitle(entry);
++}
++
++QString TrayMenuEntryTitle(const MenuEntry &entry) {
++	if (TrayMenuTwoStates(entry.key)) {
++		return StateText(entry, true) + u" / "_q + StateText(entry, false);
++	} else if (entry.key == u"quit"_q) {
++		return QuitText(entry);
++	} else if (LookupMenuItem(MenuKind::Tray, entry.key)) {
++		return TrayMenuDefaultTitle(entry);
++	}
++	return SideMenuEntryTitle(entry);
++}
++
++const style::icon *TrayMenuEntryIcon(const MenuEntry &entry) {
++	return (TrayMenuIcons() && !entry.icon.isEmpty())
++		? Scripting::MenuIconByName(entry.icon.trimmed())
++		: nullptr;
++}
++
++bool TrayMenuHasIcons(const MenuLayout &layout) {
++	return ranges::any_of(layout, [](const MenuEntry &entry) {
++		return (entry.type == MenuEntry::Type::Item)
++			&& !entry.hidden
++			&& (EntryMenuIcon(entry) != nullptr);
++	});
++}
++
++void FillTrayMenuPreview(
++		not_null<Ui::Menu::Menu*> menu,
++		const MenuLayout &layout) {
++	const auto shown = Arrange(layout, [](const MenuEntry &entry) {
++		return (entry.key == u"accounts"_q)
++			? Platform::IsMac()
++			: (LookupMenuItem(MenuKind::Tray, entry.key)
++				|| SideMenuEntryValid(entry));
++	});
++	const auto add = [&](
++			const QString &text,
++			std::shared_ptr<const MenuIcon> icon) {
++		return AddTrayMenuItem(menu, {
++			.text = rpl::single(text),
++			.icon = std::move(icon),
++		});
++	};
++	const auto placeholder = [&](const MenuEntry &entry) {
++		add(TrayMenuDefaultTitle(entry), nullptr)->setEnabled(false);
++	};
++	for (const auto entry : shown) {
++		const auto &key = entry->key;
++		if (entry->type == MenuEntry::Type::Separator) {
++			menu->addSeparator();
++		} else if (key == u"show_hide"_q) {
++			add(ActionText(StateText(*entry, true)), EntryMenuIcon(*entry));
++		} else if (key == u"notifications"_q) {
++			const auto on = Core::App().settings().desktopNotify();
++			add(ActionText(StateText(*entry, on)), EntryMenuIcon(*entry));
++		} else if (key == u"scripts"_q) {
++			const auto scripts = Scripting::ScriptTrayMenuItems();
++			for (const auto &script : scripts) {
++				add(ScriptText(script), ScriptMenuIcon(script));
++			}
++			if (scripts.empty()) {
++				placeholder(*entry);
++			}
++		} else if (key == u"quit"_q) {
++			add(ActionText(QuitText(*entry)), EntryMenuIcon(*entry));
++		} else if (key == u"accounts"_q) {
++			if (!menu->empty()) {
++				menu->addSeparator();
++			}
++			const auto names = AccountNames();
++			for (const auto &name : names) {
++				add(ActionText(name), nullptr);
++			}
++			if (names.empty()) {
++				placeholder(*entry);
++			}
++		} else {
++			auto item = ExtraItem(*entry, EntryMenuIcon(*entry));
++			item.callback = nullptr;
++			AddTrayMenuItem(menu, std::move(item));
++		}
++	}
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_tray_menu.h b/Telegram/SourceFiles/tele/tele_tray_menu.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..fdf1aeac1d44b4e91659b959bf765183bead0119
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_tray_menu.h
+@@ -0,0 +1,52 @@
++#pragma once
++
++#include "tele/tele_menu_layout.h"
++
++namespace Platform {
++class Tray;
++} // namespace Platform
++
++namespace Ui::Menu {
++class ItemBase;
++class Menu;
++} // namespace Ui::Menu
++
++namespace Tele {
++
++class MenuIcon;
++
++struct TrayMenuHooks {
++	Fn<rpl::producer<>()> textUpdates;
++	Fn<bool()> windowActive;
++	Fn<void()> showHide;
++	Fn<void()> toggleNotifications;
++};
++
++struct TrayMenuItemDescriptor {
++	rpl::producer<QString> text;
++	Fn<void()> callback;
++	std::shared_ptr<const MenuIcon> icon;
++	std::optional<rpl::producer<bool>> checked;
++};
++
++[[nodiscard]] bool FillTrayMenu(
++	Platform::Tray &tray,
++	const TrayMenuHooks &hooks);
++[[nodiscard]] rpl::producer<> TrayMenuLayoutChanges();
++not_null<Ui::Menu::ItemBase*> AddTrayMenuItem(
++	not_null<Ui::Menu::Menu*> menu,
++	TrayMenuItemDescriptor &&descriptor);
++
++[[nodiscard]] bool TrayMenuIcons();
++[[nodiscard]] bool TrayMenuTwoStates(const QString &key);
++[[nodiscard]] std::pair<QString, QString> TrayMenuDefaultStates(
++	const QString &key);
++[[nodiscard]] QString TrayMenuDefaultTitle(const MenuEntry &entry);
++[[nodiscard]] QString TrayMenuEntryTitle(const MenuEntry &entry);
++[[nodiscard]] const style::icon *TrayMenuEntryIcon(const MenuEntry &entry);
++[[nodiscard]] bool TrayMenuHasIcons(const MenuLayout &layout);
++void FillTrayMenuPreview(
++	not_null<Ui::Menu::Menu*> menu,
++	const MenuLayout &layout);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tray.cpp b/Telegram/SourceFiles/tray.cpp
+index 2d1b9a3e6cee9b9e13fb0cb652c4018cfaef3fe0..25e9673ad14ba92bb333c19c11c98128a7631d42 100644
+--- a/Telegram/SourceFiles/tray.cpp
++++ b/Telegram/SourceFiles/tray.cpp
+@@ -15,6 +15,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "platform/platform_specific.h"
+ #include "tray_accounts_menu.h"
+ #include "tele/scripting/tele_script_menus_ui.h"
++#include "tele/tele_tray_menu.h"
+ 
+ #include <QtWidgets/QApplication>
+ 
+@@ -70,6 +71,11 @@ void Tray::create() {
+ 		rebuildMenu();
+ 	}, _tray.lifetime());
+ 
++	Tele::TrayMenuLayoutChanges(
++	) | rpl::on_next([=] {
++		rebuildMenu();
++	}, _tray.lifetime());
++
+ 	_tray.iconClicks(
+ 	) | rpl::on_next([=] {
+ 		const auto skipTrayClick = (_lastTrayClickTime > 0)
+@@ -87,6 +93,19 @@ void Tray::rebuildMenu() {
+ 	_tray.destroyMenu();
+ 	_tray.createMenu();
+ 
++	if (Tele::FillTrayMenu(_tray, {
++		.textUpdates = [=] { return _textUpdates.events(); },
++		.windowActive = [=] {
++			_activeForTrayIconAction = Core::App().isActiveForTrayMenu();
++			return _activeForTrayIconAction;
++		},
++		.showHide = [=] { _minimizeMenuItemClicks.fire({}); },
++		.toggleNotifications = [=] { toggleSoundNotifications(); },
++	})) {
++		updateMenuText();
++		return;
++	}
++
+ 	{
+ 		auto minimizeText = _textUpdates.events(
+ 		) | rpl::map([=] {

@@ -1,0 +1,417 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sat, 10 Oct 2026 11:11:34 +0300
+Subject: [PATCH] feat: turn off money
+
+---
+ Telegram/CMakeLists.txt                       |  2 ++
+ Telegram/SourceFiles/history/history_item.cpp |  7 +++--
+ .../history/view/history_view_element.cpp     |  6 +++--
+ .../view/history_view_service_message.cpp     |  5 +++-
+ .../profile/info_profile_balance_pill.cpp     |  4 +++
+ Telegram/SourceFiles/main/main_app_config.cpp |  3 ++-
+ .../SourceFiles/settings/settings_tele.cpp    |  4 +++
+ Telegram/SourceFiles/tele/tele_no_money.cpp   | 17 ++++++++++++
+ Telegram/SourceFiles/tele/tele_no_money.h     | 12 +++++++++
+ Telegram/SourceFiles/tele/tele_options.cpp    | 11 ++++++++
+ Telegram/SourceFiles/tele/tele_options.h      |  2 ++
+ .../SourceFiles/tele/tele_settings_io.cpp     |  1 +
+ Telegram/SourceFiles/wallet/wallet_panel.cpp  | 13 +++++++++
+ .../SourceFiles/wallet/wallet_session.cpp     | 27 +++++++++++++++++++
+ 14 files changed, 108 insertions(+), 6 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_no_money.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_no_money.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 856a3615df58dc401390563dd2d38fe7548e471d..4330915dfd9978378267f368e0b00ac3e1cfc472 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3230,6 +3230,8 @@ PRIVATE
+     tele/tele_new_settings.h
+     tele/tele_no_ai.cpp
+     tele/tele_no_ai.h
++    tele/tele_no_money.cpp
++    tele/tele_no_money.h
+     tele/tele_notices.cpp
+     tele/tele_notices.h
+     tele/tele_notices_mentions.cpp
+diff --git a/Telegram/SourceFiles/history/history_item.cpp b/Telegram/SourceFiles/history/history_item.cpp
+index 5a02419630bb9e95367db16464c7a9dca2852aa2..1f9217b8fad37ff3d864e28a592b05f084561e49 100644
+--- a/Telegram/SourceFiles/history/history_item.cpp
++++ b/Telegram/SourceFiles/history/history_item.cpp
+@@ -82,6 +82,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_deleted.h"
+ #include "tele/tele_deleted_reply.h"
+ #include "tele/tele_edit_history.h"
++#include "tele/tele_options.h"
+ #include "tele/tele_send_order.h"
+ #include "tele/tele_shot.h"
+ #include "tgw/tgw_media.h"
+@@ -8967,7 +8968,7 @@ PreparedServiceText HistoryItem::prepareTonConnectRequestText() {
+ 			tr::lng_action_ton_connect_expired_unknown);
+ 	} else {
+ 		const auto text = Wallet::TonConnectRequestText(request->topic, name);
+-		if (TonConnectTopicReviewable(request->topic)) {
++		if (TonConnectTopicReviewable(request->topic) && !Tele::NoMoney()) {
+ 			request->notificationText = text;
+ 			result.text = tr::lng_action_ton_connect_review(
+ 				tr::now,
+@@ -9277,7 +9278,9 @@ void HistoryItem::setupTonConnectRequest() {
+ 	const auto sessionId = request->sessionId;
+ 	auto &wallet = _history->session().wallet();
+ 	if (TonConnectRequestPending(request)) {
+-		setCustomServiceLink(TonConnectRequestLink(fullId()));
++		if (!Tele::NoMoney()) {
++			setCustomServiceLink(TonConnectRequestLink(fullId()));
++		}
+ 		// WHY: nothing else loads the wallet for an incoming request, and
+ 		// the store that names the dApp fills only once the wallet is
+ 		// Ready, so the first pending request asks for that one load.
+diff --git a/Telegram/SourceFiles/history/view/history_view_element.cpp b/Telegram/SourceFiles/history/view/history_view_element.cpp
+index d0bd9fd0ca9795ebc283309c2672e9c307c6fb01..6e6ed17cdb4a20802e3df7ef1df7cc67964fcffc 100644
+--- a/Telegram/SourceFiles/history/view/history_view_element.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_element.cpp
+@@ -1782,7 +1782,9 @@ void Element::refreshMedia(Element *replacing) {
+ 			? nullptr
+ 			: media->createView(this, replacing);
+ 	} else if (item->Has<HistoryServiceGramTransfer>()) {
+-		_media = CreateGramTransferMedia(this, replacing);
++		_media = Tele::NoMoney()
++			? nullptr
++			: CreateGramTransferMedia(this, replacing);
+ 	} else if (item->showSimilarChannels()
+ 		&& !Tele::HideSimilarAfterJoin()) {
+ 		_media = std::make_unique<SimilarChannels>(this);
+@@ -1965,7 +1967,7 @@ int Element::textHeightFor(int textWidth) const {
+ 
+ auto Element::contextDependentServiceText() -> TextWithLinks {
+ 	const auto item = data();
+-	if (item->Has<HistoryServiceGramTransfer>()) {
++	if (item->Has<HistoryServiceGramTransfer>() && !Tele::NoMoney()) {
+ 		auto prepared = item->prepareGramTransferText(false);
+ 		return { std::move(prepared.text), std::move(prepared.links) };
+ 	}
+diff --git a/Telegram/SourceFiles/history/view/history_view_service_message.cpp b/Telegram/SourceFiles/history/view/history_view_service_message.cpp
+index f398ad7537970807f78dfb0c2157acedb89c90ae..161aface74474b5bd389ae32ff363f5fdba8b281 100644
+--- a/Telegram/SourceFiles/history/view/history_view_service_message.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_service_message.cpp
+@@ -29,6 +29,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/ui_utility.h"
+ #include "tele/tele_bookmarks.h"
+ #include "tele/tele_deleted.h"
++#include "tele/tele_options.h"
+ #include "tele/tele_select_service.h"
+ 
+ #include "styles/style_chat.h"
+@@ -934,7 +935,9 @@ void Service::updatePressed(QPoint point) {
+ }
+ 
+ TextForMimeData Service::selectedText(TextSelection selection) const {
+-	const auto transfer = data()->Get<HistoryServiceGramTransfer>();
++	const auto transfer = Tele::NoMoney()
++		? nullptr
++		: data()->Get<HistoryServiceGramTransfer>();
+ 	const auto sentenceSelection = !transfer
+ 		? selection
+ 		: (selection == FullSelection)
+diff --git a/Telegram/SourceFiles/info/profile/info_profile_balance_pill.cpp b/Telegram/SourceFiles/info/profile/info_profile_balance_pill.cpp
+index 351bd26507128862a37712f7931a71c3241599d3..702724cfe96888dc0ba73a98c74fb6c7d416dd17 100644
+--- a/Telegram/SourceFiles/info/profile/info_profile_balance_pill.cpp
++++ b/Telegram/SourceFiles/info/profile/info_profile_balance_pill.cpp
+@@ -13,6 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "info/channel_statistics/earn/earn_icons.h"
+ #include "lang/lang_keys.h"
+ #include "main/main_session.h"
++#include "tele/tele_options.h"
+ #include "ui/controls/ton_common.h"
+ #include "ui/painter.h"
+ #include "ui/ui_utility.h"
+@@ -54,6 +55,9 @@ BalancePill::BalancePill(
+ , _arrowTop(PillArrowTop()) {
+ 	setAttribute(Qt::WA_TransparentForMouseEvents);
+ 	hide();
++	if (Tele::NoMoney()) {
++		return;
++	}
+ 
+ 	std::move(
+ 		edgeColor
+diff --git a/Telegram/SourceFiles/main/main_app_config.cpp b/Telegram/SourceFiles/main/main_app_config.cpp
+index 0f0756b9a0b48db1cb81d9d497dd246e5caeb6e5..aff9ba4c1548d6b9fc24822450f86995892e7707 100644
+--- a/Telegram/SourceFiles/main/main_app_config.cpp
++++ b/Telegram/SourceFiles/main/main_app_config.cpp
+@@ -308,7 +308,8 @@ QString AppConfig::oldWalletBotUsername() const {
+ }
+ 
+ bool AppConfig::walletAvailable() const {
+-	return Tele::ForceWallet() || get<bool>(u"wallet_available"_q, true);
++	return !Tele::NoMoney()
++		&& (Tele::ForceWallet() || get<bool>(u"wallet_available"_q, true));
+ }
+ 
+ QString AppConfig::speechToText() const {
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index f36ec1f4f68bebc07da7bcddaa0864a7cba12836..55cacc12f7351a09d557fb63ca88be68ed76fc2c 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -2919,6 +2919,10 @@ void FillChats(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionNoAi,
+ 		{ u"cocoon"_q, u"summary"_q, u"compose"_q, u"style"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionNoMoney,
++		{ u"wallet"_q, u"ton"_q, u"gram"_q, u"crypto"_q });
+ 	AddOptionToggle(builder, ::Tele::kOptionGroupQuickReplies);
+ 	AddOptionToggle(
+ 		builder,
+diff --git a/Telegram/SourceFiles/tele/tele_no_money.cpp b/Telegram/SourceFiles/tele/tele_no_money.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..a44c25fbf643ce0bc881203d8a9fbd0acfac8e57
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_no_money.cpp
+@@ -0,0 +1,17 @@
++#include "tele/tele_no_money.h"
++
++#include "tele/tele_lowercase.h"
++#include "tele/tele_options.h"
++#include "window/window_session_controller.h"
++
++namespace Tele {
++
++bool RefuseMoney(not_null<Window::SessionController*> controller) {
++	if (!NoMoney()) {
++		return false;
++	}
++	controller->showToast(Lower(u"Money is turned off in tele settings."_q));
++	return true;
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_no_money.h b/Telegram/SourceFiles/tele/tele_no_money.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..b4ae316eb46e66dec79b0d5351b1c85687aae0ee
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_no_money.h
+@@ -0,0 +1,12 @@
++#pragma once
++
++namespace Window {
++class SessionController;
++} // namespace Window
++
++namespace Tele {
++
++[[nodiscard]] bool RefuseMoney(
++	not_null<Window::SessionController*> controller);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index b63307910472cb3abf4340a1c2c6820337aafb98..be0538f339d39d18910b9de3920b710e875fecee 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -69,6 +69,7 @@ const char kOptionHideReactionsButton[] = "tele-hide-reactions-button";
+ const char kOptionReactionsStripCount[] = "tele-reactions-strip-count";
+ const char kOptionReactionsOrder[] = "tele-reactions-order";
+ const char kOptionNoAi[] = "tele-no-ai";
++const char kOptionNoMoney[] = "tele-no-money";
+ const char kOptionEmojiPanelClick[] = "tele-emoji-panel-click";
+ const char kOptionAttachMenuClick[] = "tele-attach-menu-click";
+ const char kOptionPinSets[] = "tele-pin-sets";
+@@ -648,6 +649,12 @@ base::options::toggle NoAiOption({
+ 	.name = "Turn off AI features",
+ });
+ 
++base::options::toggle NoMoneyOption({
++	.id = kOptionNoMoney,
++	.name = "Turn off Money",
++	.restartRequired = true,
++});
++
+ base::options::toggle EmojiPanelClickOption({
+ 	.id = kOptionEmojiPanelClick,
+ 	.name = "Open the emoji panel by click only",
+@@ -2254,6 +2261,10 @@ bool NoAi() {
+ 	return NoAiOption.value();
+ }
+ 
++bool NoMoney() {
++	return NoMoneyOption.value();
++}
++
+ rpl::producer<> NoAiChanges() {
+ 	return NoAiOption.changes();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 65b88fe347cf354e8a6653a3a048324872b2f08d..ab7290fd8a4b7e00be817bde1e175c2037752b69 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -64,6 +64,7 @@ extern const char kOptionHideReactionsButton[];
+ extern const char kOptionReactionsStripCount[];
+ extern const char kOptionReactionsOrder[];
+ extern const char kOptionNoAi[];
++extern const char kOptionNoMoney[];
+ extern const char kOptionEmojiPanelClick[];
+ extern const char kOptionAttachMenuClick[];
+ extern const char kOptionPinSets[];
+@@ -340,6 +341,7 @@ void SetReactionsStripCount(const QString &value);
+ void SetReactionsOrder(const QString &value);
+ [[nodiscard]] rpl::producer<QString> ReactionsOrderValue();
+ [[nodiscard]] bool NoAi();
++[[nodiscard]] bool NoMoney();
+ [[nodiscard]] rpl::producer<> NoAiChanges();
+ [[nodiscard]] bool EmojiPanelClick();
+ [[nodiscard]] bool AttachMenuClick();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 767bbbe72fc620a09fcceefca31b13608bf600e9..6a16ec12625bac1f466d63b79566e547abee4c79 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -156,6 +156,7 @@ struct Spec {
+ 		Toggle(kOptionHideMentionsButton),
+ 		Toggle(kOptionHideReactionsButton),
+ 		Toggle(kOptionNoAi),
++		Toggle(kOptionNoMoney),
+ 		Toggle(kOptionEmojiPanelClick),
+ 		Toggle(kOptionAttachMenuClick),
+ 		Toggle(kOptionPinSets),
+diff --git a/Telegram/SourceFiles/wallet/wallet_panel.cpp b/Telegram/SourceFiles/wallet/wallet_panel.cpp
+index 053df8ece40f59fed4c04c10543dfdd67f2962a5..0c0cc14a1a668e6eadb9c3f11c6b364db6a22f8e 100644
+--- a/Telegram/SourceFiles/wallet/wallet_panel.cpp
++++ b/Telegram/SourceFiles/wallet/wallet_panel.cpp
+@@ -17,6 +17,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "main/main_app_config.h"
+ #include "main/main_domain.h"
+ #include "main/main_session.h"
++#include "tele/tele_no_money.h"
+ #include "ui/controls/ton_common.h"
+ #include "ui/widgets/menu/menu_add_action_callback.h"
+ #include "ui/widgets/separate_panel.h"
+@@ -150,6 +151,9 @@ bool MinimizeActiveWindow() {
+ void OpenTransferLink(
+ 		not_null<Window::SessionController*> controller,
+ 		const QString &url) {
++	if (Tele::RefuseMoney(controller)) {
++		return;
++	}
+ 	if (!TransferLinkValid(url)) {
+ 		controller->showToast(tr::lng_wallet_send_invalid_address(tr::now));
+ 		return;
+@@ -168,6 +172,9 @@ void OpenSendGramsLink(
+ 		not_null<Window::SessionController*> controller,
+ 		const QString &to,
+ 		const QString &amount) {
++	if (Tele::RefuseMoney(controller)) {
++		return;
++	}
+ 	const auto amountNano = ParseLinkAmount(amount);
+ 	if (!amountNano || (to.isEmpty() && !amount.isEmpty())) {
+ 		controller->showToast(tr::lng_wallet_send_link_invalid(tr::now));
+@@ -261,6 +268,9 @@ void OpenSendMoney(
+ void OpenTonConnectLink(
+ 		not_null<Window::SessionController*> controller,
+ 		const TonConnectLink &link) {
++	if (Tele::RefuseMoney(controller)) {
++		return;
++	}
+ 	auto &tonConnect = controller->session().wallet().tonConnect();
+ 	if (link.kind == TonConnectLinkKind::OpenPending) {
+ 		tonConnect.requests().openPending(controller, link.clientId);
+@@ -274,6 +284,9 @@ void OpenTonConnectLink(
+ void OpenTonConnectRequest(
+ 		not_null<Window::SessionController*> controller,
+ 		FullMsgId itemId) {
++	if (Tele::RefuseMoney(controller)) {
++		return;
++	}
+ 	controller->session().wallet().tonConnect().requests().open(
+ 		controller,
+ 		itemId);
+diff --git a/Telegram/SourceFiles/wallet/wallet_session.cpp b/Telegram/SourceFiles/wallet/wallet_session.cpp
+index 428395b62741e026ca7bb7f8a77bae4066ccf88f..7145e746d16ad6268c2bb81dee9c7ef2e466fb1f 100644
+--- a/Telegram/SourceFiles/wallet/wallet_session.cpp
++++ b/Telegram/SourceFiles/wallet/wallet_session.cpp
+@@ -2284,6 +2284,9 @@ Session::Session(not_null<Main::Session*> session)
+ 		refreshGaslessInfo();
+ 	}, _lifetime);
+ 	resetGaslessInfo();
++	if (Tele::NoMoney()) {
++		_tonConnect->stop();
++	}
+ }
+ 
+ Session::~Session() {
+@@ -2354,6 +2357,9 @@ void Session::setPanel(std::unique_ptr<Ui::SeparatePanel> panel) {
+ }
+ 
+ void Session::ensureLoaded() {
++	if (Tele::NoMoney()) {
++		return;
++	}
+ 	if (_loaded) {
+ 		return;
+ 	}
+@@ -2447,6 +2453,9 @@ rpl::producer<> Session::transferWalletIdentityChanges() const {
+ }
+ 
+ void Session::refreshState() {
++	if (Tele::NoMoney()) {
++		return;
++	}
+ 	if ((_presence.current() == Presence::Unavailable) || _stateRequestId) {
+ 		return;
+ 	}
+@@ -3016,10 +3025,16 @@ void Session::applyState(const MTPWalletState &state, bool pushed) {
+ }
+ 
+ void Session::applyUpdate(const MTPDupdateWalletState &data) {
++	if (Tele::NoMoney()) {
++		return;
++	}
+ 	applyState(data.vstate(), true);
+ }
+ 
+ void Session::applyUpdate(const MTPDupdateSentWalletTransaction &data) {
++	if (Tele::NoMoney()) {
++		return;
++	}
+ 	const auto &hash = data.vmsg_hash().v;
+ 	if (hash.isEmpty()) {
+ 		return;
+@@ -3055,6 +3070,9 @@ void Session::applyUpdate(const MTPDupdateSentWalletTransaction &data) {
+ }
+ 
+ void Session::applyUpdate(const MTPDupdateWalletGaslessInfo &data) {
++	if (Tele::NoMoney()) {
++		return;
++	}
+ 	const auto weak = base::make_weak(_engine.get());
+ 	applyGaslessInfo(GaslessInfoFromServer(data), true);
+ 	if (weak) {
+@@ -3063,11 +3081,17 @@ void Session::applyUpdate(const MTPDupdateWalletGaslessInfo &data) {
+ }
+ 
+ void Session::applyUpdate(const MTPDupdateWalletTonConnectSession &data) {
++	if (Tele::NoMoney()) {
++		return;
++	}
+ 	_tonConnect->apply(data.vsession());
+ }
+ 
+ void Session::applyUpdate(
+ 		const MTPDupdateWalletTonConnectPendingDisconnect &data) {
++	if (Tele::NoMoney()) {
++		return;
++	}
+ 	_tonConnect->applyPendingDisconnect(data.vsession_ids().v);
+ }
+ 
+@@ -8109,6 +8133,9 @@ void Session::stopPolling() {
+ }
+ 
+ void Session::updatePollingState() {
++	if (Tele::NoMoney()) {
++		return;
++	}
+ 	const auto wanted = (_pollingCount > 0)
+ 		|| _pending
+ 		|| _sendUnresolved

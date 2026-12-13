@@ -1,0 +1,1438 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 17:49:59 +0100
+Subject: [PATCH] fix: keep deleted messages across accounts and chat timers
+
+---
+ Telegram/CMakeLists.txt                       |   1 +
+ Telegram/Resources/tele/translations/ru.json  |  68 +++---
+ Telegram/Resources/tele/translations/uk.json  |  68 +++---
+ Telegram/SourceFiles/data/data_session.cpp    |   5 +
+ Telegram/SourceFiles/history/history_item.cpp |   8 +-
+ .../SourceFiles/settings/settings_tele.cpp    |   3 +-
+ Telegram/SourceFiles/tele/tele_deleted.cpp    |  50 ++---
+ Telegram/SourceFiles/tele/tele_deleted.h      |   2 +
+ .../SourceFiles/tele/tele_kept_expiry.cpp     |   7 +-
+ Telegram/SourceFiles/tele/tele_kept_expiry.h  |  12 +
+ Telegram/SourceFiles/tele/tele_kept_pending.h |  77 +++++++
+ Telegram/SourceFiles/tele/tele_kept_store.cpp | 206 +++++++++++++-----
+ Telegram/SourceFiles/tele/tele_kept_store.h   |   6 +-
+ Telegram/SourceFiles/tele/tele_options.cpp    |  11 +-
+ Telegram/SourceFiles/tele/tele_options.h      |   1 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |   2 +-
+ 16 files changed, 366 insertions(+), 161 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_kept_pending.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index d5cb75e97a956b2cca1c5579fbe4c6a2b3177574..30edec8bdfe10b3edc52f7534eebb7ff377c642a 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3348,6 +3348,7 @@ PRIVATE
+     tele/tele_kept_chats.h
+     tele/tele_kept_expiry.cpp
+     tele/tele_kept_expiry.h
++    tele/tele_kept_pending.h
+     tele/tele_kept_store.cpp
+     tele/tele_kept_store.h
+     tele/tele_list_keys.cpp
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index 34e009f71130dd33609e7207056d6ffddb959664..cc25d0c7e31249f825d386cf2c3b08c8ee1eebd4 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -1,35 +1,6 @@
+ {
+ 	"language": "ru",
+ 	"strings": {
+-		"Devices": "Устройства",
+-		"Hide OS version": "Скрывать версию ОС",
+-		"Report only the OS family to Telegram.": "Сообщать Telegram только семейство ОС.",
+-		"Couldn’t prepare the encrypted forward.": "Не удалось подготовить зашифрованную пересылку.",
+-		"Download the file and try forwarding again.": "Скачайте файл и попробуйте переслать его ещё раз.",
+-		"Encrypted link with source": "Зашифрованная ссылка с источником",
+-		"Encrypted links open the original public posts.": "Зашифрованные ссылки ведут к исходным публичным публикациям.",
+-		"Encrypted post link": "Зашифрованная ссылка на публикацию",
+-		"Forward message": "Переслать сообщение",
+-		"Forwarding stopped. Check which messages arrived.": "Пересылка прервана. Проверьте, какие сообщения дошли.",
+-		"Select fewer messages to forward.": "Выберите меньше сообщений для пересылки.",
+-		"Telegram can read original forwards.": "Telegram может читать сообщения, пересланные обычным способом.",
+-		"Telegram cannot apply the selected forwarding options.": "Telegram не может применить выбранные параметры пересылки.",
+-		"These messages can no longer be forwarded.": "Эти сообщения больше нельзя переслать.",
+-		"This message cannot be copied as encrypted text.": "Это сообщение нельзя переслать в виде зашифрованного текста.",
+-		"This message has no public post link.": "У этого сообщения нет публичной ссылки.",
+-		"This selection can only be sent as a Telegram forward.": "Выбранные сообщения можно переслать только обычным способом в Telegram.",
+-		"Unlock encryption before forwarding.": "Чтобы переслать сообщение, разблокируйте шифрование.",
+-		"Ask every time": "Спрашивать каждый раз",
+-		"Chat ID: %1": "ID чата: %1",
+-		"Choose one destination at a time for encrypted chats.": "При пересылке в зашифрованный чат выбирайте по одному получателю.",
+-		"Encrypted copy": "Зашифрованная копия",
+-		"Encrypted copy with source": "Зашифрованная копия с источником",
+-		"Forwarding into encrypted chats": "Пересылка в зашифрованные чаты",
+-		"Send sticker": "Отправить стикер",
+-		"Send stickers without encryption in this chat until QT locks or closes?": "Отправлять стикеры без шифрования в этом чате до блокировки или закрытия QT?",
+-		"Source chat: %1": "Исходный чат: %1",
+-		"Telegram forward": "Обычная пересылка в Telegram",
+-		"Telegram forwards share the original message with Telegram.": "При обычной пересылке Telegram видит исходное сообщение.",
+ 		" (%1).png": " (%1).png",
+ 		" MB": " МБ",
+ 		" TON": " TON",
+@@ -649,7 +620,6 @@
+ 		"Apple Maps": "Apple Maps",
+ 		"ApplicationName": "ApplicationName",
+ 		"Applies to chats opened after the change.": "Действует для чатов, открытых после изменения.",
+-		"Applies to deleted messages and edit history kept after restart.": "Для удалённых сообщений и истории изменений, которые сохраняются после перезапуска.",
+ 		"Applies to links you paste into a message.": "Для ссылок, которые вы вставляете в сообщение.",
+ 		"Applies when folders show icons only.": "Действует, когда папки показаны только значками.",
+ 		"Apply media settings to stories": "Применять настройки медиа к историям",
+@@ -663,6 +633,7 @@
+ 		"As file": "Как файл",
+ 		"Ask before calling": "Спрашивать перед звонком",
+ 		"Ask before joining": "Спрашивать перед входом",
++		"Ask every time": "Спрашивать каждый раз",
+ 		"Ask first": "Спрашивать",
+ 		"Asked before stars are spent or gifts leave your account, kept on this device only.": "Запрашивается перед тем, как потратить звёзды или передать подарки, и хранится только на этом устройстве.",
+ 		"Asks for, not given:": "Запрошено, но не выдано:",
+@@ -716,6 +687,7 @@
+ 		"Buy %1 gift for ": "Купить %1 подарок за ",
+ 		"Buy %1 gifts for ": "Купить подарки (%1) за ",
+ 		"Buying gifts": "Покупка подарков",
++		"By default, deleted messages stay forever and edit history stays for 7 days.": "По умолчанию удалённые сообщения хранятся бессрочно, а история изменений — 7 дней.",
+ 		"CONIN$": "CONIN$",
+ 		"CONOUT$": "CONOUT$",
+ 		"CSV (*.csv);;": "CSV (*.csv);;",
+@@ -772,6 +744,7 @@
+ 		"Channel %1 isn't loaded": "Канал %1 не загружен",
+ 		"Channel post": "Пост в канале",
+ 		"Chat": "Чат",
++		"Chat ID: %1": "ID чата: %1",
+ 		"Chat backgrounds": "Фоны чатов",
+ 		"Chat features": "Функции чатов",
+ 		"Chat list": "Список чатов",
+@@ -808,6 +781,7 @@
+ 		"Choose an image...": "Выбрать изображение...",
+ 		"Choose file…": "Выбрать файл…",
+ 		"Choose from tele's icons...": "Выбрать из значков tele...",
++		"Choose one destination at a time for encrypted chats.": "При пересылке в зашифрованный чат выбирайте по одному получателю.",
+ 		"Choose per chat": "Выбирать для каждого чата",
+ 		"Choose what to export.": "Выберите, что экспортировать.",
+ 		"Chosen background": "Выбранный фон",
+@@ -994,6 +968,7 @@
+ 		"Couldn't upload %1: %2": "Не удалось загрузить %1: %2",
+ 		"Couldn't upload the file: %1": "Не удалось загрузить файл: %1",
+ 		"Couldn't write the file.": "Не удалось записать файл.",
++		"Couldn’t prepare the encrypted forward.": "Не удалось подготовить зашифрованную пересылку.",
+ 		"Counted from the last added part.": "Отсчитывается от последней добавленной части.",
+ 		"Counts down Telegram's waits when you send, react, join, search or pay too fast, with a bar above the chat list from a minute.": "Показывает обратный отсчёт ограничений Telegram, когда вы слишком часто отправляете, реагируете, вступаете, ищете или платите. Если ждать минуту и дольше, над списком чатов появляется полоса.",
+ 		"Cover": "Обложка",
+@@ -1102,6 +1077,7 @@
+ 		"Deleted messages (%1)": "Удалённые сообщения (%1)",
+ 		"Deleted messages can't be replied to, so they can be quoted instead.": "На удалённые сообщения нельзя ответить, поэтому вместо ответа их можно процитировать.",
+ 		"Deleting gifts": "Удаление подарков",
++		"Devices": "Устройства",
+ 		"Different icon for the dark theme": "Другой значок для тёмной темы",
+ 		"Dim hidden gifts": "Затемнять скрытые подарки",
+ 		"Disappearing media": "Исчезающие медиа",
+@@ -1132,9 +1108,10 @@
+ 		"Download as ZIP…": "Скачать в ZIP…",
+ 		"Download folder": "Папка загрузок",
+ 		"Download sticker and emoji sets as ZIP and save single stickers from their menu.": "Скачивание наборов стикеров и эмодзи в ZIP и сохранение отдельных стикеров из их меню.",
++		"Download the file and try forwarding again.": "Скачайте файл и попробуйте переслать его ещё раз.",
+ 		"Download the file first.": "Сначала скачайте файл.",
+ 		"Download updates from the Quantum-Tele releases page.": "Скачивайте обновления со страницы релизов Quantum-Tele.",
+-		"Downloaded media is copied too, up to 200 MB per account.": "Загруженные медиа тоже копируются, до 200 МБ на аккаунт.",
++		"Downloaded attachments and saved edits share 200 MB per account.": "Загруженные вложения и сохранённая история изменений используют общий лимит 200 МБ на аккаунт.",
+ 		"Downloading %1...": "Загрузка %1...",
+ 		"Downloading %1: %2%": "Загрузка %1: %2%",
+ 		"Downloading %1…": "Загрузка %1…",
+@@ -1179,16 +1156,22 @@
+ 		"Empty title": "Пустой заголовок",
+ 		"Enable": "Включить",
+ 		"Enable automatic encryption": "Включить автоматическое шифрование",
++		"Encrypted copy": "Зашифрованная копия",
++		"Encrypted copy with source": "Зашифрованная копия с источником",
+ 		"Encrypted file": "Зашифрованный файл",
+ 		"Encrypted files are limited to 16 MiB each and 32 MiB per batch.": "Размер зашифрованных файлов ограничен 16 МиБ на файл и 32 МиБ на отправку.",
+ 		"Encrypted files are unavailable in chats that charge for messages.": "Зашифрованные файлы недоступны в чатах с платными сообщениями.",
+ 		"Encrypted key backup (*.telekey)": "Зашифрованная резервная копия ключа (*.telekey)",
+ 		"Encrypted keys are unavailable on this device.": "Ключи шифрования недоступны на этом устройстве.",
++		"Encrypted link with source": "Зашифрованная ссылка с источником",
++		"Encrypted links open the original public posts.": "Зашифрованные ссылки ведут к исходным публичным публикациям.",
+ 		"Encrypted message": "Зашифрованное сообщение",
+ 		"Encrypted message · part %1 of %2": "Зашифрованное сообщение · часть %1 из %2",
+ 		"Encrypted messages (experimental)": "Зашифрованные сообщения (экспериментально)",
+ 		"Encrypted messages do not support paid chats yet.": "Зашифрованные сообщения пока не поддерживают платные чаты.",
+ 		"Encrypted messages support up to 64 parts. Shorten the text or formatting.": "Зашифрованное сообщение может содержать до 64 частей. Сократите текст или форматирование.",
++		"Encrypted post link": "Зашифрованная ссылка на публикацию",
++		"Encrypted sending stopped. Check which parts arrived.": "Отправка остановлена. Проверьте, какие части сообщения доставлены.",
+ 		"Encrypting backup…": "Шифрование резервной копии…",
+ 		"Encryption": "Шифрование",
+ 		"Encryption failed. Nothing was sent.": "Не удалось зашифровать. Ничего не отправлено.",
+@@ -1273,9 +1256,12 @@
+ 		"Forgot password?": "Забыли пароль?",
+ 		"Format": "Формат",
+ 		"Format: %1": "Формат: %1",
++		"Forward message": "Переслать сообщение",
+ 		"Forward messages one by one": "Пересылать сообщения по одному",
+ 		"Forward protected messages as copies": "Пересылать защищённые сообщения копиями",
+ 		"Forwarded from": "Переслано от",
++		"Forwarding into encrypted chats": "Пересылка в зашифрованные чаты",
++		"Forwarding stopped. Check which messages arrived.": "Пересылка прервана. Проверьте, какие сообщения дошли.",
+ 		"Freeze report #%1 sent": "Отчёт о зависании #%1 отправлен",
+ 		"Freeze report sent": "Отчёт о зависании отправлен",
+ 		"Friend": "Друг",
+@@ -1336,6 +1322,7 @@
+ 		"Hidden from the profile": "Скрыт из профиля",
+ 		"Hidden words": "Скрытые слова",
+ 		"Hide": "Скрыть",
++		"Hide OS version": "Скрывать версию ОС",
+ 		"Hide and show the pinned bar": "Скрывать и показывать панель закреплённых сообщений",
+ 		"Hide birthday banners and effects": "Скрывать баннеры и эффекты дней рождения",
+ 		"Hide bot previews": "Скрывать превью ботов",
+@@ -1991,6 +1978,7 @@
+ 		"Replies and quotes": "Ответы и цитаты",
+ 		"Replies to deleted messages": "Ответы на удалённые сообщения",
+ 		"Reply to: %1": "Ответ на: %1",
++		"Report only the OS family to Telegram.": "Сообщать Telegram только семейство ОС.",
+ 		"Rescan the scripts folder": "Обновить список скриптов",
+ 		"Rescanned the scripts folder.": "Список скриптов обновлён.",
+ 		"Reset": "Сбросить",
+@@ -2172,6 +2160,7 @@
+ 		"Select all": "Выделить всё",
+ 		"Select all rows": "Выбрать все ряды",
+ 		"Select at least one row to export.": "Выберите хотя бы один ряд для экспорта.",
++		"Select fewer messages to forward.": "Выберите меньше сообщений для пересылки.",
+ 		"Select gifts": "Выбрать подарки",
+ 		"Select gifts is in the menu of your gift list.": "«Выбрать подарки» — в меню вашего списка подарков.",
+ 		"Select more than 100 messages": "Выбирать больше 100 сообщений",
+@@ -2223,8 +2212,11 @@
+ 		"Send several gifts at once": "Отправлять несколько подарков сразу",
+ 		"Send silently": "Отправить без звука",
+ 		"Send silently by default": "Отправлять без звука по умолчанию",
++		"Send sticker": "Отправить стикер",
+ 		"Send stickers with captions": "Отправлять стикеры с подписями",
++		"Send stickers without encryption in this chat until QT locks or closes?": "Отправлять стикеры без шифрования в этом чате до блокировки или закрытия QT?",
+ 		"Send these requests as you: %1.": "Отправлять эти запросы от вашего имени: %1.",
++		"Send timed out. Check the chat before sending again.": "Время ожидания истекло. Проверьте чат перед повторной отправкой.",
+ 		"Send to another chat...": "Отправить в другой чат...",
+ 		"Send up to four files at a time with automatic encryption.": "С автоматическим шифрованием можно отправлять до четырёх файлов за раз.",
+ 		"Send videos without sound as": "Отправлять видео без звука как",
+@@ -2336,6 +2328,7 @@
+ 		"Some messages could not be received.": "Некоторые сообщения не удалось получить.",
+ 		"Some of them need a restart.": "Некоторые из них требуют перезапуска.",
+ 		"Sort: %1": "Сортировка: %1",
++		"Source chat: %1": "Исходный чат: %1",
+ 		"Source of checkmarks and custom verification, empty turns it off.": "Сервер галочек и особых значков верификации; оставьте пустым, чтобы отключить.",
+ 		"Space": "Пробел",
+ 		"Space or Enter opens it again. Nothing is bought: rarity decides the result.": "Пробел или Enter — открыть ещё раз. Ничего не покупается: результат зависит от редкости.",
+@@ -2427,9 +2420,14 @@
+ 		"Telegram Sticker (*.tgs)": "Стикер Telegram (*.tgs)",
+ 		"Telegram Sticker (*.tgs);;": "Стикер Telegram (*.tgs);;",
+ 		"Telegram backup keeps only secret words; save your key yourself.": "Резервная копия Telegram хранит только секретные слова; сохраните ключ сами.",
++		"Telegram can read original forwards.": "Telegram может читать сообщения, пересланные обычным способом.",
++		"Telegram cannot apply the selected forwarding options.": "Telegram не может применить выбранные параметры пересылки.",
+ 		"Telegram didn't accept this TGS file": "Telegram не принял этот файл TGS",
+ 		"Telegram didn't accept this WebM file": "Telegram не принял этот файл WebM",
++		"Telegram forward": "Обычная пересылка в Telegram",
++		"Telegram forwards share the original message with Telegram.": "При обычной пересылке Telegram видит исходное сообщение.",
+ 		"Telegram option": "Параметр Telegram",
++		"Telegram paused encrypted sending. Try again in %1 s.": "Telegram приостановил отправку зашифрованных сообщений. Повторите через %1 с.",
+ 		"Telegram records how long you look at each channel post, forwarded ones included.": "Telegram записывает, сколько вы смотрите на каждый пост канала, включая пересланные.",
+ 		"Telegram settings": "Настройки Telegram",
+ 		"Telegram settings are skipped, they can't be read.": "Настройки Telegram пропущены: их не удалось прочитать.",
+@@ -2546,6 +2544,7 @@
+ 		"These aren't 12 valid words.": "Неверная фраза из 12 слов.",
+ 		"These aren't the newest 12 words of this wallet.": "Эти 12 слов для этого кошелька уже устарели.",
+ 		"These come first in reaction menus, the rest keep the chat's order.": "Они идут первыми в меню реакций, остальные — в порядке чата.",
++		"These messages can no longer be forwarded.": "Эти сообщения больше нельзя переслать.",
+ 		"They go out one by one, oldest first.": "Они отправятся по одному, начиная со старых.",
+ 		"They hide their last seen from you": "Пользователь скрывает от вас время захода",
+ 		"They replace yours, links set to a chosen program stay.": "Заменят ваши настройки, но программы, выбранные для открытия ссылок, останутся.",
+@@ -2575,7 +2574,9 @@
+ 		"This isn't a private key or an address with 12 words.": "Это не приватный ключ и не адрес с 12 словами.",
+ 		"This isn't a tele settings file.": "Это не файл настроек tele.",
+ 		"This link doesn't point to a script.": "Эта ссылка не ведёт к скрипту.",
++		"This message cannot be copied as encrypted text.": "Это сообщение нельзя переслать в виде зашифрованного текста.",
+ 		"This message could not be decrypted with the verified key.": "Не удалось расшифровать сообщение проверенным ключом.",
++		"This message has no public post link.": "У этого сообщения нет публичной ссылки.",
+ 		"This message isn't supported in tele yet.": "Это сообщение пока не поддерживается в tele.",
+ 		"This model with every backdrop": "Эта модель со всеми фонами",
+ 		"This model with every symbol": "Эта модель со всеми узорами",
+@@ -2587,6 +2588,7 @@
+ 		"This rich message draft can't be read.": "Не удаётся прочитать этот черновик расширенного сообщения.",
+ 		"This script can read your data and send it to the internet.": "Этот скрипт может читать ваши данные и отправлять их в интернет.",
+ 		"This script is already gone.": "Этого скрипта уже нет.",
++		"This selection can only be sent as a Telegram forward.": "Выбранные сообщения можно переслать только обычным способом в Telegram.",
+ 		"This send type is unavailable while automatic encryption is on.": "Этот тип отправки недоступен при включённом автоматическом шифровании.",
+ 		"This set has no stickers yet.": "В этом наборе пока нет стикеров.",
+ 		"This set is full": "Этот набор заполнен",
+@@ -2673,6 +2675,7 @@
+ 		"Unknown settings file version.": "Неизвестная версия файла настроек.",
+ 		"Unknown user": "Неизвестный пользователь",
+ 		"Unknown value \"%1\".": "Неизвестное значение «%1».",
++		"Unlock encryption before forwarding.": "Чтобы переслать сообщение, разблокируйте шифрование.",
+ 		"Unlock the app and set a local passcode first.": "Сначала разблокируйте приложение и задайте локальный код-пароль.",
+ 		"Unlock the app to use encryption.": "Разблокируйте приложение для шифрования.",
+ 		"Unlock the backdrop for randomize all": "Снять фиксацию фона для «Всё случайно»",
+@@ -2750,9 +2753,6 @@
+ 		"Volumes": "Громкость",
+ 		"Wait for the current encrypted upload to finish preparing.": "Дождитесь завершения подготовки текущего зашифрованного вложения.",
+ 		"Wait for the queued encrypted messages to finish.": "Дождитесь отправки зашифрованных сообщений из очереди.",
+-		"Encrypted sending stopped. Check which parts arrived.": "Отправка остановлена. Проверьте, какие части сообщения доставлены.",
+-		"Send timed out. Check the chat before sending again.": "Время ожидания истекло. Проверьте чат перед повторной отправкой.",
+-		"Telegram paused encrypted sending. Try again in %1 s.": "Telegram приостановил отправку зашифрованных сообщений. Повторите через %1 с.",
+ 		"Wait until the files are ready.": "Дождитесь, пока файлы будут готовы.",
+ 		"Waiting %1 to send %2 of %3…": "Ожидание %1 перед отправкой %2 из %3…",
+ 		"Waiting for %1 to get online": "Ожидаем, когда %1 появится в сети",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index 147622d1d0db6dfb3ca2bbc8b8ddd6b1109afb56..358756e33cf24301df05568b32e3a3c3129b0748 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -1,35 +1,6 @@
+ {
+ 	"language": "uk",
+ 	"strings": {
+-		"Devices": "Пристрої",
+-		"Hide OS version": "Приховувати версію ОС",
+-		"Report only the OS family to Telegram.": "Повідомляти Telegram лише сімейство ОС.",
+-		"Couldn’t prepare the encrypted forward.": "Не вдалося підготувати зашифроване пересилання.",
+-		"Download the file and try forwarding again.": "Завантажте файл і спробуйте переслати його ще раз.",
+-		"Encrypted link with source": "Зашифроване посилання з джерелом",
+-		"Encrypted links open the original public posts.": "Зашифровані посилання ведуть до початкових публічних дописів.",
+-		"Encrypted post link": "Зашифроване посилання на допис",
+-		"Forward message": "Переслати повідомлення",
+-		"Forwarding stopped. Check which messages arrived.": "Пересилання перервано. Перевірте, які повідомлення надійшли.",
+-		"Select fewer messages to forward.": "Виберіть менше повідомлень для пересилання.",
+-		"Telegram can read original forwards.": "Telegram може читати повідомлення, переслані звичайним способом.",
+-		"Telegram cannot apply the selected forwarding options.": "Telegram не може застосувати вибрані параметри пересилання.",
+-		"These messages can no longer be forwarded.": "Ці повідомлення більше не можна переслати.",
+-		"This message cannot be copied as encrypted text.": "Це повідомлення не можна переслати як зашифрований текст.",
+-		"This message has no public post link.": "Це повідомлення не має публічного посилання.",
+-		"This selection can only be sent as a Telegram forward.": "Вибрані повідомлення можна переслати лише звичайним способом у Telegram.",
+-		"Unlock encryption before forwarding.": "Щоб переслати повідомлення, розблокуйте шифрування.",
+-		"Ask every time": "Запитувати щоразу",
+-		"Chat ID: %1": "ID чату: %1",
+-		"Choose one destination at a time for encrypted chats.": "Під час пересилання в зашифрований чат вибирайте по одному одержувачу.",
+-		"Encrypted copy": "Зашифрована копія",
+-		"Encrypted copy with source": "Зашифрована копія з джерелом",
+-		"Forwarding into encrypted chats": "Пересилання в зашифровані чати",
+-		"Send sticker": "Надіслати стікер",
+-		"Send stickers without encryption in this chat until QT locks or closes?": "Надсилати стікери без шифрування в цьому чаті до блокування або закриття QT?",
+-		"Source chat: %1": "Вихідний чат: %1",
+-		"Telegram forward": "Звичайне пересилання в Telegram",
+-		"Telegram forwards share the original message with Telegram.": "Під час звичайного пересилання Telegram бачить вихідне повідомлення.",
+ 		" (%1).png": " (%1).png",
+ 		" MB": " МБ",
+ 		" TON": " TON",
+@@ -649,7 +620,6 @@
+ 		"Apple Maps": "Apple Maps",
+ 		"ApplicationName": "ApplicationName",
+ 		"Applies to chats opened after the change.": "Діє для чатів, відкритих після зміни.",
+-		"Applies to deleted messages and edit history kept after restart.": "Для видалених повідомлень та історії змін, збережених після перезапуску.",
+ 		"Applies to links you paste into a message.": "Для посилань, які ви вставляєте в повідомлення.",
+ 		"Applies when folders show icons only.": "Діє, коли папки показано лише значками.",
+ 		"Apply media settings to stories": "Застосовувати налаштування медіа до історій",
+@@ -663,6 +633,7 @@
+ 		"As file": "Як файл",
+ 		"Ask before calling": "Питати перед дзвінком",
+ 		"Ask before joining": "Питати перед входом",
++		"Ask every time": "Запитувати щоразу",
+ 		"Ask first": "Питати",
+ 		"Asked before stars are spent or gifts leave your account, kept on this device only.": "Запитується, перш ніж витратити зірки чи передати подарунки; зберігається лише на цьому пристрої.",
+ 		"Asks for, not given:": "Просить, не надано:",
+@@ -716,6 +687,7 @@
+ 		"Buy %1 gift for ": "Купити %1 подарунок за ",
+ 		"Buy %1 gifts for ": "Купити подарунки (%1) за ",
+ 		"Buying gifts": "Купівля подарунків",
++		"By default, deleted messages stay forever and edit history stays for 7 days.": "За замовчуванням видалені повідомлення зберігаються безстроково, а історія змін — 7 днів.",
+ 		"CONIN$": "CONIN$",
+ 		"CONOUT$": "CONOUT$",
+ 		"CSV (*.csv);;": "CSV (*.csv);;",
+@@ -772,6 +744,7 @@
+ 		"Channel %1 isn't loaded": "Канал %1 не завантажено",
+ 		"Channel post": "Допис у каналі",
+ 		"Chat": "Чат",
++		"Chat ID: %1": "ID чату: %1",
+ 		"Chat backgrounds": "Фони чатів",
+ 		"Chat features": "Функції чатів",
+ 		"Chat list": "Список чатів",
+@@ -808,6 +781,7 @@
+ 		"Choose an image...": "Вибрати зображення...",
+ 		"Choose file…": "Вибрати файл…",
+ 		"Choose from tele's icons...": "Вибрати зі значків tele...",
++		"Choose one destination at a time for encrypted chats.": "Під час пересилання в зашифрований чат вибирайте по одному одержувачу.",
+ 		"Choose per chat": "Вибирати для кожного чату",
+ 		"Choose what to export.": "Виберіть, що експортувати.",
+ 		"Chosen background": "Вибраний фон",
+@@ -994,6 +968,7 @@
+ 		"Couldn't upload %1: %2": "Не вдалося завантажити %1: %2",
+ 		"Couldn't upload the file: %1": "Не вдалося завантажити файл: %1",
+ 		"Couldn't write the file.": "Не вдалося записати файл.",
++		"Couldn’t prepare the encrypted forward.": "Не вдалося підготувати зашифроване пересилання.",
+ 		"Counted from the last added part.": "Відлічується від останньої доданої частини.",
+ 		"Counts down Telegram's waits when you send, react, join, search or pay too fast, with a bar above the chat list from a minute.": "Відлічує очікування Telegram, коли ви надто швидко надсилаєте, реагуєте, вступаєте, шукаєте або платите; від хвилини — смугою над списком чатів.",
+ 		"Cover": "Обкладинка",
+@@ -1102,6 +1077,7 @@
+ 		"Deleted messages (%1)": "Видалені повідомлення (%1)",
+ 		"Deleted messages can't be replied to, so they can be quoted instead.": "На видалені повідомлення не можна відповісти, тож замість цього їх можна процитувати.",
+ 		"Deleting gifts": "Видалення подарунків",
++		"Devices": "Пристрої",
+ 		"Different icon for the dark theme": "Інший значок для темної теми",
+ 		"Dim hidden gifts": "Затемнювати приховані подарунки",
+ 		"Disappearing media": "Зникаючі медіа",
+@@ -1132,9 +1108,10 @@
+ 		"Download as ZIP…": "Завантажити в ZIP…",
+ 		"Download folder": "Папка завантажень",
+ 		"Download sticker and emoji sets as ZIP and save single stickers from their menu.": "Завантаження наборів стікерів і емодзі в ZIP та збереження окремих стікерів з їхнього меню.",
++		"Download the file and try forwarding again.": "Завантажте файл і спробуйте переслати його ще раз.",
+ 		"Download the file first.": "Спершу завантажте файл.",
+ 		"Download updates from the Quantum-Tele releases page.": "Завантажуйте оновлення зі сторінки випусків Quantum-Tele.",
+-		"Downloaded media is copied too, up to 200 MB per account.": "Завантажені медіа теж копіюються, до 200 МБ на акаунт.",
++		"Downloaded attachments and saved edits share 200 MB per account.": "Завантажені вкладення та збережена історія змін мають спільний ліміт 200 МБ на акаунт.",
+ 		"Downloading %1...": "Завантаження %1...",
+ 		"Downloading %1: %2%": "Завантаження %1: %2%",
+ 		"Downloading %1…": "Завантаження %1…",
+@@ -1179,16 +1156,22 @@
+ 		"Empty title": "Порожній заголовок",
+ 		"Enable": "Увімкнути",
+ 		"Enable automatic encryption": "Увімкнути автоматичне шифрування",
++		"Encrypted copy": "Зашифрована копія",
++		"Encrypted copy with source": "Зашифрована копія з джерелом",
+ 		"Encrypted file": "Зашифрований файл",
+ 		"Encrypted files are limited to 16 MiB each and 32 MiB per batch.": "Розмір зашифрованих файлів обмежено 16 МіБ на файл і 32 МіБ на надсилання.",
+ 		"Encrypted files are unavailable in chats that charge for messages.": "Зашифровані файли недоступні в чатах із платними повідомленнями.",
+ 		"Encrypted key backup (*.telekey)": "Зашифрована резервна копія ключа (*.telekey)",
+ 		"Encrypted keys are unavailable on this device.": "Ключі шифрування недоступні на цьому пристрої.",
++		"Encrypted link with source": "Зашифроване посилання з джерелом",
++		"Encrypted links open the original public posts.": "Зашифровані посилання ведуть до початкових публічних дописів.",
+ 		"Encrypted message": "Зашифроване повідомлення",
+ 		"Encrypted message · part %1 of %2": "Зашифроване повідомлення · частина %1 з %2",
+ 		"Encrypted messages (experimental)": "Зашифровані повідомлення (експериментально)",
+ 		"Encrypted messages do not support paid chats yet.": "Зашифровані повідомлення поки не підтримують платні чати.",
+ 		"Encrypted messages support up to 64 parts. Shorten the text or formatting.": "Зашифроване повідомлення може містити до 64 частин. Скоротіть текст або форматування.",
++		"Encrypted post link": "Зашифроване посилання на допис",
++		"Encrypted sending stopped. Check which parts arrived.": "Надсилання зупинено. Перевірте, які частини повідомлення доставлено.",
+ 		"Encrypting backup…": "Шифрування резервної копії…",
+ 		"Encryption": "Шифрування",
+ 		"Encryption failed. Nothing was sent.": "Не вдалося зашифрувати. Нічого не надіслано.",
+@@ -1273,9 +1256,12 @@
+ 		"Forgot password?": "Забули пароль?",
+ 		"Format": "Формат",
+ 		"Format: %1": "Формат: %1",
++		"Forward message": "Переслати повідомлення",
+ 		"Forward messages one by one": "Пересилати повідомлення по одному",
+ 		"Forward protected messages as copies": "Пересилати захищені повідомлення копіями",
+ 		"Forwarded from": "Переслано від",
++		"Forwarding into encrypted chats": "Пересилання в зашифровані чати",
++		"Forwarding stopped. Check which messages arrived.": "Пересилання перервано. Перевірте, які повідомлення надійшли.",
+ 		"Freeze report #%1 sent": "Звіт про зависання #%1 надіслано",
+ 		"Freeze report sent": "Звіт про зависання надіслано",
+ 		"Friend": "Друг",
+@@ -1336,6 +1322,7 @@
+ 		"Hidden from the profile": "Приховано в профілі",
+ 		"Hidden words": "Приховані слова",
+ 		"Hide": "Приховувати",
++		"Hide OS version": "Приховувати версію ОС",
+ 		"Hide and show the pinned bar": "Приховувати й показувати панель закріплених",
+ 		"Hide birthday banners and effects": "Приховати банери й ефекти днів народження",
+ 		"Hide bot previews": "Приховувати прев’ю ботів",
+@@ -1991,6 +1978,7 @@
+ 		"Replies and quotes": "Відповіді та цитати",
+ 		"Replies to deleted messages": "Відповіді на видалені повідомлення",
+ 		"Reply to: %1": "Відповідь на: %1",
++		"Report only the OS family to Telegram.": "Повідомляти Telegram лише сімейство ОС.",
+ 		"Rescan the scripts folder": "Пересканувати папку скриптів",
+ 		"Rescanned the scripts folder.": "Папку скриптів проскановано повторно.",
+ 		"Reset": "Скинути",
+@@ -2172,6 +2160,7 @@
+ 		"Select all": "Виділити все",
+ 		"Select all rows": "Вибрати всі ряди",
+ 		"Select at least one row to export.": "Виберіть хоча б один ряд для експорту.",
++		"Select fewer messages to forward.": "Виберіть менше повідомлень для пересилання.",
+ 		"Select gifts": "Вибрати подарунки",
+ 		"Select gifts is in the menu of your gift list.": "«Вибрати подарунки» — у меню вашого списку подарунків.",
+ 		"Select more than 100 messages": "Вибирати понад 100 повідомлень",
+@@ -2223,8 +2212,11 @@
+ 		"Send several gifts at once": "Надсилати кілька подарунків одразу",
+ 		"Send silently": "Надіслати без звуку",
+ 		"Send silently by default": "Надсилати без звуку за замовчуванням",
++		"Send sticker": "Надіслати стікер",
+ 		"Send stickers with captions": "Надсилати стікери з підписами",
++		"Send stickers without encryption in this chat until QT locks or closes?": "Надсилати стікери без шифрування в цьому чаті до блокування або закриття QT?",
+ 		"Send these requests as you: %1.": "Надсилати ці запити від вашого імені: %1.",
++		"Send timed out. Check the chat before sending again.": "Час очікування вичерпано. Перевірте чат перед повторним надсиланням.",
+ 		"Send to another chat...": "Надіслати в інший чат...",
+ 		"Send up to four files at a time with automatic encryption.": "З автоматичним шифруванням можна надсилати до чотирьох файлів за раз.",
+ 		"Send videos without sound as": "Надсилати відео без звуку як",
+@@ -2336,6 +2328,7 @@
+ 		"Some messages could not be received.": "Деякі повідомлення не вдалося отримати.",
+ 		"Some of them need a restart.": "Деякі з них потребують перезапуску.",
+ 		"Sort: %1": "Сортування: %1",
++		"Source chat: %1": "Вихідний чат: %1",
+ 		"Source of checkmarks and custom verification, empty turns it off.": "Джерело галочок і власної верифікації; порожнє поле вимикає їх.",
+ 		"Space": "Пробіл",
+ 		"Space or Enter opens it again. Nothing is bought: rarity decides the result.": "Space або Enter — відкрити знову. Нічого не купується: результат вирішує рідкість.",
+@@ -2427,9 +2420,14 @@
+ 		"Telegram Sticker (*.tgs)": "Стікер Telegram (*.tgs)",
+ 		"Telegram Sticker (*.tgs);;": "Стікер Telegram (*.tgs);;",
+ 		"Telegram backup keeps only secret words; save your key yourself.": "Резервна копія Telegram зберігає лише секретні слова; збережіть ключ самі.",
++		"Telegram can read original forwards.": "Telegram може читати повідомлення, переслані звичайним способом.",
++		"Telegram cannot apply the selected forwarding options.": "Telegram не може застосувати вибрані параметри пересилання.",
+ 		"Telegram didn't accept this TGS file": "Telegram не прийняв цей файл TGS",
+ 		"Telegram didn't accept this WebM file": "Telegram не прийняв цей файл WebM",
++		"Telegram forward": "Звичайне пересилання в Telegram",
++		"Telegram forwards share the original message with Telegram.": "Під час звичайного пересилання Telegram бачить вихідне повідомлення.",
+ 		"Telegram option": "Параметр Telegram",
++		"Telegram paused encrypted sending. Try again in %1 s.": "Telegram призупинив надсилання зашифрованих повідомлень. Спробуйте через %1 с.",
+ 		"Telegram records how long you look at each channel post, forwarded ones included.": "Telegram записує, скільки ви дивитеся на кожен пост каналу, зокрема пересланий.",
+ 		"Telegram settings": "Налаштування Telegram",
+ 		"Telegram settings are skipped, they can't be read.": "Налаштування Telegram пропущено: їх не вдалося прочитати.",
+@@ -2546,6 +2544,7 @@
+ 		"These aren't 12 valid words.": "Це не 12 коректних слів.",
+ 		"These aren't the newest 12 words of this wallet.": "Це не останні 12 слів цього гаманця.",
+ 		"These come first in reaction menus, the rest keep the chat's order.": "Вони йдуть першими в меню реакцій, решта — в порядку чату.",
++		"These messages can no longer be forwarded.": "Ці повідомлення більше не можна переслати.",
+ 		"They go out one by one, oldest first.": "Їх буде надіслано по одній, починаючи з найстарішої.",
+ 		"They hide their last seen from you": "Вони приховують від вас час активності",
+ 		"They replace yours, links set to a chosen program stay.": "Вони замінять ваші; посилання, для яких вибрано програму, залишаться.",
+@@ -2575,7 +2574,9 @@
+ 		"This isn't a private key or an address with 12 words.": "Це не приватний ключ і не адреса з 12 словами.",
+ 		"This isn't a tele settings file.": "Це не файл налаштувань tele.",
+ 		"This link doesn't point to a script.": "Це посилання не веде до скрипта.",
++		"This message cannot be copied as encrypted text.": "Це повідомлення не можна переслати як зашифрований текст.",
+ 		"This message could not be decrypted with the verified key.": "Не вдалося розшифрувати повідомлення перевіреним ключем.",
++		"This message has no public post link.": "Це повідомлення не має публічного посилання.",
+ 		"This message isn't supported in tele yet.": "Це повідомлення поки не підтримується в tele.",
+ 		"This model with every backdrop": "Ця модель з усіма фонами",
+ 		"This model with every symbol": "Ця модель з усіма візерунками",
+@@ -2587,6 +2588,7 @@
+ 		"This rich message draft can't be read.": "Не вдається прочитати цю чернетку розширеного повідомлення.",
+ 		"This script can read your data and send it to the internet.": "Цей скрипт може читати ваші дані й надсилати їх в інтернет.",
+ 		"This script is already gone.": "Цього скрипта вже немає.",
++		"This selection can only be sent as a Telegram forward.": "Вибрані повідомлення можна переслати лише звичайним способом у Telegram.",
+ 		"This send type is unavailable while automatic encryption is on.": "Цей тип надсилання недоступний, поки ввімкнено автоматичне шифрування.",
+ 		"This set has no stickers yet.": "У цьому наборі ще немає стікерів.",
+ 		"This set is full": "Цей набір заповнений",
+@@ -2673,6 +2675,7 @@
+ 		"Unknown settings file version.": "Невідома версія файлу налаштувань.",
+ 		"Unknown user": "Невідомий користувач",
+ 		"Unknown value \"%1\".": "Невідоме значення «%1».",
++		"Unlock encryption before forwarding.": "Щоб переслати повідомлення, розблокуйте шифрування.",
+ 		"Unlock the app and set a local passcode first.": "Спершу розблокуйте застосунок і встановіть локальний код-пароль.",
+ 		"Unlock the app to use encryption.": "Розблокуйте застосунок для шифрування.",
+ 		"Unlock the backdrop for randomize all": "Зняти фіксацію фону для «Усе випадково»",
+@@ -2750,9 +2753,6 @@
+ 		"Volumes": "Гучність",
+ 		"Wait for the current encrypted upload to finish preparing.": "Дочекайтеся завершення підготовки поточного зашифрованого вкладення.",
+ 		"Wait for the queued encrypted messages to finish.": "Дочекайтеся надсилання зашифрованих повідомлень із черги.",
+-		"Encrypted sending stopped. Check which parts arrived.": "Надсилання зупинено. Перевірте, які частини повідомлення доставлено.",
+-		"Send timed out. Check the chat before sending again.": "Час очікування вичерпано. Перевірте чат перед повторним надсиланням.",
+-		"Telegram paused encrypted sending. Try again in %1 s.": "Telegram призупинив надсилання зашифрованих повідомлень. Спробуйте через %1 с.",
+ 		"Wait until the files are ready.": "Дочекайтеся, поки файли будуть готові.",
+ 		"Waiting %1 to send %2 of %3…": "Очікування %1 перед надсиланням %2 з %3…",
+ 		"Waiting for %1 to get online": "Очікування, поки %1 з'явиться в мережі",
+diff --git a/Telegram/SourceFiles/data/data_session.cpp b/Telegram/SourceFiles/data/data_session.cpp
+index 5a57f95f671925b0d495db53b14ef9392bc63167..14c4a4e813ef0fedc6e7d787a5d63f4aad454dee 100644
+--- a/Telegram/SourceFiles/data/data_session.cpp
++++ b/Telegram/SourceFiles/data/data_session.cpp
+@@ -100,6 +100,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/scripting/tele_script_peers.h"
+ #include "tele/tele_badges.h"
+ #include "tele/tele_deleted.h"
++#include "tele/tele_kept_store.h"
+ #include "tele/tele_kept_chats.h"
+ #include "tele/tele_local_folders.h"
+ #include "tele/tele_local_pins.h"
+@@ -3305,6 +3306,7 @@ void Session::registerMessage(not_null<HistoryItem*> item) {
+ 	if (!peerIsChannel(peerId) && IsServerMsgId(itemId)) {
+ 		_nonChannelMessages.emplace(itemId, item);
+ 	}
++	Tele::CheckPendingDeleted(item);
+ }
+ 
+ void Session::registerMessageTTL(TimeId when, not_null<HistoryItem*> item) {
+@@ -3364,6 +3366,7 @@ void Session::checkTTLs() {
+ 		}
+ 		expired.insert(expired.end(), items.begin(), items.end());
+ 	}
++	Tele::KeepDeleted(expired);
+ 	if (!expired.empty()) {
+ 		notifyItemsAboutToBeDestroyed(expired);
+ 		for (const auto &item : expired) {
+@@ -3492,6 +3495,7 @@ void Session::processMessagesDeleted(
+ 		PeerId peerId,
+ 		const QVector<MTPint> &data) {
+ 	Tgw::ClearMessagesStorage(_session, peerId, data);
++	Tele::RememberMissingDeleted(_session, peerId, data);
+ 	const auto list = messagesList(peerId);
+ 	const auto affected = historyLoaded(peerId);
+ 	if (!list && !affected) {
+@@ -3527,6 +3531,7 @@ void Session::processMessagesDeleted(
+ 
+ void Session::processNonChannelMessagesDeleted(const QVector<MTPint> &data) {
+ 	Tgw::ClearNonChannelStorage(_session, data);
++	Tele::RememberMissingDeleted(_session, PeerId(), data);
+ 	auto toDestroy = std::vector<not_null<HistoryItem*>>();
+ 	auto historiesToCheck = base::flat_set<not_null<History*>>();
+ 	for (const auto &messageId : data) {
+diff --git a/Telegram/SourceFiles/history/history_item.cpp b/Telegram/SourceFiles/history/history_item.cpp
+index 5ad66200876d19ecb43743d1b65e7ebc7db5498b..eb5fae46a6ce4cb7f973b2478748f4bda7c33e40 100644
+--- a/Telegram/SourceFiles/history/history_item.cpp
++++ b/Telegram/SourceFiles/history/history_item.cpp
+@@ -4550,6 +4550,9 @@ bool HistoryItem::canUpdateDate() const {
+ }
+ 
+ void HistoryItem::applyTTL(TimeId destroyAt) {
++	if (destroyAt && Tele::IgnoreKeptTTL(this)) {
++		return;
++	}
+ 	if (destroyAt && isTtlCoveredMedia()) {
+ 		const auto selfdestruct = Get<HistoryServiceSelfDestruct>();
+ 		const auto armed = selfdestruct
+@@ -4567,8 +4570,9 @@ void HistoryItem::applyTTL(TimeId destroyAt) {
+ 		return;
+ 	} else if (base::unixtime::now() >= _ttlDestroyAt) {
+ 		const auto session = &_history->session();
+-		crl::on_main(session, [session, id = fullId()]{
+-			if (const auto item = session->data().message(id)) {
++		crl::on_main(session, [session, id = fullId(), destroyAt] {
++			if (const auto item = session->data().message(id)
++				; item && Tele::ShouldDestroyForTTL(item, destroyAt)) {
+ 				session->data().destroyMessageWithCacheCleanup(item);
+ 			}
+ 		});
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 7c28a3f8e160e116e29c80f0fc061de90fea1547..9570c6a6603b682d9f8eac8061fee98c1ddcdfb5 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3369,8 +3369,9 @@ void AddSavedHistory(SectionBuilder &builder) {
+ 		::Tele::SetSavedHistoryPeriod,
+ 		::Tele::SavedHistoryPeriodValue,
+ 		{
++			{ QString(), u"Default"_q },
+ 			{ u"1"_q, u"1 day"_q },
+-			{ QString(), u"7 days"_q },
++			{ u"7"_q, u"7 days"_q },
+ 			{ u"30"_q, u"30 days"_q },
+ 			{ u"forever"_q, u"Forever"_q },
+ 		},
+diff --git a/Telegram/SourceFiles/tele/tele_deleted.cpp b/Telegram/SourceFiles/tele/tele_deleted.cpp
+index 367b9f5bde1435884fac1d25898ab18c13c9197d..78ad11e12776b3f99d3bee07492d9dc9b24a4dd0 100644
+--- a/Telegram/SourceFiles/tele/tele_deleted.cpp
++++ b/Telegram/SourceFiles/tele/tele_deleted.cpp
+@@ -1,6 +1,5 @@
+ #include "tele/tele_deleted.h"
+ 
+-#include "base/call_delayed.h"
+ #include "base/unixtime.h"
+ #include "core/application.h"
+ #include "data/data_channel.h"
+@@ -37,7 +36,6 @@ namespace Tele {
+ namespace {
+ 
+ constexpr auto kFadeOpacity = 0.5;
+-constexpr auto kExpiryCheckLimit = TimeId(86400);
+ 
+ using Items = base::flat_map<MsgId, not_null<HistoryItem*>>;
+ using Marks = base::flat_map<
+@@ -316,23 +314,6 @@ void Forget(
+ 		&& CanKeepDeletedItem(*item);
+ }
+ 
+-void ScheduleExpiry(
+-		not_null<Main::Session*> session,
+-		FullMsgId id,
+-		TimeId expires) {
+-	const auto left = expires - base::unixtime::now();
+-	const auto wait = std::clamp(left, TimeId(1), kExpiryCheckLimit);
+-	base::call_delayed(crl::time(wait) * 1000, session, [=] {
+-		if (expires > base::unixtime::now()) {
+-			ScheduleExpiry(session, id, expires);
+-		} else if (const auto item = session->data().message(id)) {
+-			if (IsKeptDeleted(item)) {
+-				session->data().destroyMessageWithCacheCleanup(item);
+-			}
+-		}
+-	});
+-}
+-
+ [[nodiscard]] bool WantedIn(not_null<History*> history) {
+ 	const auto peer = history->peer;
+ 	if (peer->isSelf()) {
+@@ -382,10 +363,13 @@ void Keep(
+ 	}
+ 	auto kept = std::vector<not_null<HistoryItem*>>();
+ 	items.erase(ranges::remove_if(items, [&](not_null<HistoryItem*> item) {
+-		if (!Keepable(item)
+-			|| !Wanted(item)
+-			|| (own && IsKeptDeleted(item))) {
++		if (!Keepable(item) || !Wanted(item)) {
+ 			return false;
++		} else if (IsKeptDeleted(item) && (own || (!withChat && !KeptInferred(item)))) {
++			return !own;
++		}
++		if (!inferred) {
++			item->applyTTL(0);
+ 		}
+ 		const auto history = item->history();
+ 		const auto session = not_null<Main::Session*>(&history->session());
+@@ -438,7 +422,7 @@ void Restore(not_null<History*> history) {
+ 	const auto session = not_null<Main::Session*>(&history->session());
+ 	auto &items = SessionItems(session)[history];
+ 	auto &fromDisk = Get().restored[session];
+-	for (const auto &[item, withChat, expires, inferred] : restored) {
++	for (const auto &[item, withChat, inferred] : restored) {
+ 		items.emplace(item->id, item);
+ 		fromDisk.emplace(item);
+ 		if (withChat) {
+@@ -447,9 +431,6 @@ void Restore(not_null<History*> history) {
+ 		if (inferred) {
+ 			Get().inferred[session][history].emplace(item->id);
+ 		}
+-		if (expires) {
+-			ScheduleExpiry(session, item->fullId(), expires);
+-		}
+ 	}
+ 	Get().changes.fire_copy(history);
+ }
+@@ -460,6 +441,22 @@ void KeepDeleted(std::vector<not_null<HistoryItem*>> &items) {
+ 	Keep(items, false, false);
+ }
+ 
++bool IgnoreKeptTTL(not_null<const HistoryItem*> item) {
++	return IsKeptDeleted(item) && !KeptInferred(item) && CanKeepDeletedItem(*item);
++}
++
++bool ShouldDestroyForTTL(not_null<HistoryItem*> item, TimeId deadline) {
++	if (item->ttlDestroyAt() != deadline) {
++		return false;
++	} else if (base::unixtime::now() < deadline) {
++		item->applyTTL(deadline);
++		return false;
++	}
++	auto expired = std::vector<not_null<HistoryItem*>>{ item };
++	KeepDeleted(expired);
++	return !expired.empty();
++}
++
+ void KeepOwnDeleted(std::vector<not_null<HistoryItem*>> &items) {
+ 	Keep(items, true, false);
+ }
+@@ -506,6 +503,7 @@ void KeepRecovered(std::vector<not_null<HistoryItem*>> &items) {
+ 			return false;
+ 		}
+ 		const auto history = item->history();
++		item->applyTTL(0);
+ 		SessionItems(&history->session())[history].emplace(item->id, item);
+ 		StoreKeptDeleted(item, false);
+ 		histories.emplace(history);
+diff --git a/Telegram/SourceFiles/tele/tele_deleted.h b/Telegram/SourceFiles/tele/tele_deleted.h
+index d2b21777b705d6eaec2db53458a7e9eb8e3dcd24..48b6b92b4900c2ec28de98eb056f70df96c1c843 100644
+--- a/Telegram/SourceFiles/tele/tele_deleted.h
++++ b/Telegram/SourceFiles/tele/tele_deleted.h
+@@ -16,6 +16,8 @@ struct ChatPaintContext;
+ namespace Tele {
+ 
+ void KeepDeleted(std::vector<not_null<HistoryItem*>> &items);
++[[nodiscard]] bool ShouldDestroyForTTL(not_null<HistoryItem*> item, TimeId deadline);
++[[nodiscard]] bool IgnoreKeptTTL(not_null<const HistoryItem*> item);
+ void KeepOwnDeleted(std::vector<not_null<HistoryItem*>> &items);
+ void KeepRecovered(std::vector<not_null<HistoryItem*>> &items);
+ void KeepWithChat(std::vector<not_null<HistoryItem*>> &items, bool own);
+diff --git a/Telegram/SourceFiles/tele/tele_kept_expiry.cpp b/Telegram/SourceFiles/tele/tele_kept_expiry.cpp
+index 5bb84c24fa63904faf98a6d07c077a76e320f75d..2ad40e8f04b6b24f7209ee1635bbf7a27ab312d6 100644
+--- a/Telegram/SourceFiles/tele/tele_kept_expiry.cpp
++++ b/Telegram/SourceFiles/tele/tele_kept_expiry.cpp
+@@ -1,6 +1,5 @@
+ #include "tele/tele_kept_expiry.h"
+ 
+-#include "base/unixtime.h"
+ #include "history/history_item.h"
+ #include "history/history_item_components.h"
+ 
+@@ -8,10 +7,8 @@ namespace Tele {
+ 
+ bool CanKeepDeletedItem(const HistoryItem &item) {
+ 	const auto media = item.media();
+-	return CanKeepDeletedUntil(
+-		item.ttlDestroyAt(),
+-		base::unixtime::now(),
+-		item.Get<HistoryServiceSelfDestruct>() || (media && media->ttlSeconds()));
++	return !item.Get<HistoryServiceSelfDestruct>()
++		&& !(media && media->ttlSeconds());
+ }
+ 
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_kept_expiry.h b/Telegram/SourceFiles/tele/tele_kept_expiry.h
+index 5558b831da6425a94583394bdfa7f8436db1221d..439e063ca4344bd50008222b3b3248d7a391b977 100644
+--- a/Telegram/SourceFiles/tele/tele_kept_expiry.h
++++ b/Telegram/SourceFiles/tele/tele_kept_expiry.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <QtCore/QDataStream>
++#include <QtCore/QStringView>
+ 
+ class HistoryItem;
+ 
+@@ -15,6 +16,17 @@ namespace Tele {
+ 	return !selfDestructMedia && (!deadline || (deadline > 0 && deadline > now));
+ }
+ 
++[[nodiscard]] inline int KeptRetentionDays(QStringView choice, bool deleted) {
++	if (choice == u"1") return 1;
++	if (choice == u"7") return 7;
++	if (choice == u"30") return 30;
++	return (choice == u"forever" || deleted) ? 0 : 7;
++}
++
++[[nodiscard]] inline qint32 KeptArchiveDeadline(qint32 deadline, bool deleted) {
++	return deleted ? 0 : deadline;
++}
++
+ inline void WriteKeptDeadline(QDataStream &stream, qint32 deadline) {
+ 	if (deadline) {
+ 		stream << deadline;
+diff --git a/Telegram/SourceFiles/tele/tele_kept_pending.h b/Telegram/SourceFiles/tele/tele_kept_pending.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..8b9ce8de0fea640d3ca88665131a9156dff29c48
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_kept_pending.h
+@@ -0,0 +1,77 @@
++#pragma once
++
++#include <cstddef>
++#include <cstdint>
++#include <list>
++#include <map>
++#include <utility>
++
++namespace Tele {
++
++class KeptPendingDeletes final {
++public:
++	static constexpr auto kCapacity = std::size_t(4096);
++	static constexpr auto kLifetimeMs = std::int64_t(5 * 60 * 1000);
++
++	KeptPendingDeletes() = default;
++	KeptPendingDeletes(const KeptPendingDeletes &) = delete;
++	KeptPendingDeletes &operator=(const KeptPendingDeletes &) = delete;
++
++	void remember(std::uint64_t peer, std::int64_t id, std::int64_t now) {
++		expire(now);
++		const auto key = Key(peer, id);
++		if (_byId.contains(key)) {
++			return;
++		} else if (_order.size() == kCapacity) {
++			pop();
++		}
++		const auto entry = _order.emplace(_order.end(), key, now);
++		_byId.emplace(key, entry);
++	}
++
++	[[nodiscard]] bool matches(std::uint64_t peer, bool channel, std::int64_t id) const {
++		return _byId.contains(Key(peer, id)) || (!channel && _byId.contains(Key(0, id)));
++	}
++
++	[[nodiscard]] bool take(std::uint64_t peer, std::int64_t id, std::int64_t now) {
++		expire(now);
++		const auto i = _byId.find(Key(peer, id));
++		if (i == _byId.end()) {
++			return false;
++		}
++		_order.erase(i->second);
++		_byId.erase(i);
++		return true;
++	}
++
++	[[nodiscard]] bool takeFor(std::uint64_t peer, bool channel, std::int64_t id, std::int64_t now) {
++		const auto exact = take(peer, id, now);
++		const auto unqualified = !channel && take(0, id, now);
++		return exact || unqualified;
++	}
++
++	void clear() {
++		_byId.clear();
++		_order.clear();
++	}
++
++private:
++	using Key = std::pair<std::uint64_t, std::int64_t>;
++	using Order = std::list<std::pair<Key, std::int64_t>>;
++
++	void pop() {
++		_byId.erase(_order.front().first);
++		_order.pop_front();
++	}
++
++	void expire(std::int64_t now) {
++		while (!_order.empty() && now - _order.front().second >= kLifetimeMs) {
++			pop();
++		}
++	}
++
++	Order _order;
++	std::map<Key, Order::iterator> _byId;
++};
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_kept_store.cpp b/Telegram/SourceFiles/tele/tele_kept_store.cpp
+index c5dfa84309b743cc9e991a1f97f45e42c0f65800..f37265723ac44d5d64ef149c3cc3a6c497992199 100644
+--- a/Telegram/SourceFiles/tele/tele_kept_store.cpp
++++ b/Telegram/SourceFiles/tele/tele_kept_store.cpp
+@@ -1,5 +1,6 @@
+ #include "tele/tele_kept_store.h"
+ #include "tele/tele_kept_expiry.h"
++#include "tele/tele_kept_pending.h"
+ 
+ #include "base/random.h"
+ #include "base/timer.h"
+@@ -26,6 +27,7 @@
+ #include "storage/serialize_document.h"
+ #include "storage/serialize_peer.h"
+ #include "storage/storage_account.h"
++#include "tele/tele_deleted.h"
+ #include "tele/tele_options.h"
+ #include "tele/tele_recover_forwarded.h"
+ 
+@@ -128,17 +130,6 @@ struct Stored {
+ 	return u"%1"_q.arg(base::RandomValue<uint64>(), 16, 16, QChar('0'));
+ }
+ 
+-[[nodiscard]] TimeId Retention() {
+-	const auto value = SavedHistoryPeriod();
+-	return (value == u"forever"_q)
+-		? TimeId(0)
+-		: (value == u"1"_q)
+-		? kDay
+-		: (value == u"30"_q)
+-		? (30 * kDay)
+-		: (7 * kDay);
+-}
+-
+ [[nodiscard]] QDataStream &Prepared(QDataStream &stream) {
+ 	stream.setVersion(QDataStream::Qt_5_1);
+ 	return stream;
+@@ -883,6 +874,8 @@ public:
+ 
+ 	[[nodiscard]] static Store *Find(not_null<Main::Session*> session);
+ 
++	void rememberMissing(PeerId peer, const QVector<MTPint> &ids);
++	void checkPending(not_null<HistoryItem*> item);
+ 	void storeDeleted(
+ 		not_null<HistoryItem*> item,
+ 		bool own,
+@@ -921,11 +914,11 @@ private:
+ 	[[nodiscard]] QString tempFolder() const;
+ 	[[nodiscard]] Entries &list(EntryKind kind);
+ 	[[nodiscard]] bool ensureLoaded();
+-	void read();
++	void read(const MTP::AuthKeyPtr &key);
+ 	[[nodiscard]] bool readJournal(const MTP::AuthKeyPtr &key);
+ 	[[nodiscard]] bool readLegacy(const MTP::AuthKeyPtr &key);
+ 	[[nodiscard]] bool apply(QDataStream &stream);
+-	void tally(const Entry &entry, int sign);
++	void tally(EntryKind kind, const Entry &entry, int sign);
+ 	void set(EntryKind kind, FullMsgId id, Entry entry);
+ 	void put(EntryKind kind, FullMsgId id, Entry entry);
+ 	Entries::iterator erase(EntryKind kind, Entries::iterator i);
+@@ -936,11 +929,13 @@ private:
+ 	void prune();
+ 	void collectGarbage();
+ 	void copyMedia(FullMsgId id, not_null<HistoryItem*> item);
++	void setDeletedMedia(FullMsgId id, Entry &entry, const QString &name, int64 size);
+ 	void copyMediaFrom(FullMsgId id, QString source, QByteArray bytes);
+ 	void mediaCopied(FullMsgId id, const QString &name, int64 size);
+ 	void restoreMedia(const Entry &entry, not_null<HistoryItem*> item);
+ 
+ 	const not_null<Main::Session*> _session;
++	KeptPendingDeletes _pendingDeletes;
+ 	Entries _deleted;
+ 	Entries _edits;
+ 	Entries _threads;
+@@ -948,6 +943,7 @@ private:
+ 	QByteArray _pending;
+ 	std::vector<QString> _drop;
+ 	int64 _bytes = 0;
++	int64 _budgetBytes = 0;
+ 	int64 _live = 0;
+ 	int64 _journal = 0;
+ 	rpl::variable<int64> _size = 0;
+@@ -969,6 +965,18 @@ Store::Store(not_null<Main::Session*> session)
+ 	Registry().emplace(session, this);
+ 	QDir(tempFolder()).removeRecursively();
+ 
++	KeepDeletedMessagesChanges() | rpl::on_next([=] {
++		if (!KeepDeletedMessages()) {
++			_pendingDeletes.clear();
++		}
++	}, _lifetime);
++	session->data().itemIdChanged(
++	) | rpl::on_next([=](Data::Session::IdChange change) {
++		if (const auto item = session->data().message(change.newId)) {
++			checkPending(item);
++		}
++	}, _lifetime);
++
+ 	rpl::merge(
+ 		KeepDeletedPersistValue(),
+ 		EditHistoryPersistValue()
+@@ -988,6 +996,7 @@ Store::Store(not_null<Main::Session*> session)
+ 	session->data().sessionDataAboutToBeCleared(
+ 	) | rpl::on_next([=] {
+ 		_closing = true;
++		_pendingDeletes.clear();
+ 		flush();
+ 	}, _lifetime);
+ 
+@@ -1042,19 +1051,19 @@ Entries &Store::list(EntryKind kind) {
+ bool Store::ensureLoaded() {
+ 	if (!_loaded && (KeepDeletedPersist() || EditHistoryPersist()
+ 		|| QFileInfo::exists(JournalPath(folder())))) {
++		const auto key = _session->local().peekLegacyLocalKey();
++		if (!key) {
++			return false;
++		}
+ 		_loaded = true;
+-		read();
++		read(key);
+ 		prune();
+ 		collectGarbage();
+ 	}
+ 	return _loaded;
+ }
+ 
+-void Store::read() {
+-	const auto key = _session->local().peekLegacyLocalKey();
+-	if (!key) {
+-		return;
+-	}
++void Store::read(const MTP::AuthKeyPtr &key) {
+ 	if (!readJournal(key) && readLegacy(key)) {
+ 		_compact = true;
+ 	}
+@@ -1186,14 +1195,18 @@ bool Store::apply(QDataStream &stream) {
+ 			if (stream.status() != QDataStream::Ok) {
+ 				return false;
+ 			}
++			const auto deadline = KeptArchiveDeadline(
++				entry.deadline,
++				kind == quint8(EntryKind::Deleted));
++			if (entry.deadline != deadline) {
++				entry.deadline = deadline;
++				_compact = true;
++			}
+ 			entry.stamp = stamp;
+ 			entry.own = (own & 1) != 0;
+ 			entry.withChat = (own & 2) != 0;
+ 			entry.inferred = (own & 4) != 0;
+-			entry.expiring = (own & 8) != 0;
+-			if (entry.expiring && !entry.deadline) {
+-				entry.deadline = ExpiresAt(entry);
+-			}
++			entry.expiring = entry.inferred && (own & 8) != 0;
+ 			entry.appVersion = appVersion;
+ 			entry.mediaSize = mediaSize;
+ 			if (id.peer
+@@ -1203,7 +1216,7 @@ bool Store::apply(QDataStream &stream) {
+ 		} else if (op == quint8(Op::Remove)) {
+ 			const auto i = entries.find(id);
+ 			if (i != end(entries)) {
+-				tally(i->second, -1);
++				tally(EntryKind(kind), i->second, -1);
+ 				entries.erase(i);
+ 			}
+ 		} else if (op == quint8(Op::Media)) {
+@@ -1215,10 +1228,10 @@ bool Store::apply(QDataStream &stream) {
+ 			}
+ 			const auto i = entries.find(id);
+ 			if (i != end(entries)) {
+-				tally(i->second, -1);
++				tally(EntryKind(kind), i->second, -1);
+ 				i->second.media = media;
+ 				i->second.mediaSize = mediaSize;
+-				tally(i->second, 1);
++				tally(EntryKind(kind), i->second, 1);
+ 			}
+ 		} else {
+ 			return false;
+@@ -1227,8 +1240,11 @@ bool Store::apply(QDataStream &stream) {
+ 	return true;
+ }
+ 
+-void Store::tally(const Entry &entry, int sign) {
++void Store::tally(EntryKind kind, const Entry &entry, int sign) {
+ 	_bytes += sign * Weight(entry);
++	_budgetBytes += sign * ((kind == EntryKind::Edits)
++		? Weight(entry)
++		: (kind == EntryKind::Deleted) ? entry.mediaSize : 0);
+ 	_live += sign * Footprint(entry);
+ }
+ 
+@@ -1236,7 +1252,7 @@ void Store::set(EntryKind kind, FullMsgId id, Entry entry) {
+ 	auto &entries = list(kind);
+ 	const auto [i, inserted] = entries.try_emplace(id);
+ 	if (!inserted) {
+-		tally(i->second, -1);
++		tally(kind, i->second, -1);
+ 	}
+ 	if (entry.deadline) {
+ 		const auto remaining = crl::time(entry.deadline) - base::unixtime::now();
+@@ -1246,7 +1262,7 @@ void Store::set(EntryKind kind, FullMsgId id, Entry entry) {
+ 		}
+ 	}
+ 	i->second = std::move(entry);
+-	tally(i->second, 1);
++	tally(kind, i->second, 1);
+ }
+ 
+ void Store::put(EntryKind kind, FullMsgId id, Entry entry) {
+@@ -1269,7 +1285,7 @@ Entries::iterator Store::erase(EntryKind kind, Entries::iterator i) {
+ 	if (!i->second.media.isEmpty()) {
+ 		_drop.push_back(mediaFolder() + i->second.media);
+ 	}
+-	tally(i->second, -1);
++	tally(kind, i->second, -1);
+ 	return list(kind).erase(i);
+ }
+ 
+@@ -1323,7 +1339,7 @@ void Store::flush() {
+ }
+ 
+ void Store::changed() {
+-	if (_bytes > kSizeLimit) {
++	if (_budgetBytes > kSizeLimit) {
+ 		prune();
+ 	}
+ 	_size = _bytes;
+@@ -1337,10 +1353,11 @@ void Store::prune() {
+ 		return;
+ 	}
+ 	auto removed = false;
+-	const auto retention = Retention();
++	const auto period = SavedHistoryPeriod();
+ 	const auto now = base::unixtime::now();
+ 	auto next = kPruneDelay;
+ 	for (const auto kind : kAllKinds) {
++		const auto retention = kDay * KeptRetentionDays(period, kind != EntryKind::Edits);
+ 		auto &entries = list(kind);
+ 		for (auto i = begin(entries); i != end(entries);) {
+ 			const auto &entry = i->second;
+@@ -1357,22 +1374,32 @@ void Store::prune() {
+ 		}
+ 	}
+ 	_pruneTimer.callOnce(next);
+-	if (_bytes > kSizeLimit) {
++	if (_budgetBytes > kSizeLimit) {
+ 		auto order = std::vector<std::tuple<TimeId, EntryKind, FullMsgId>>();
+ 		order.reserve(_deleted.size() + _edits.size() + _threads.size());
+ 		for (const auto kind : kAllKinds) {
+ 			for (const auto &[id, entry] : list(kind)) {
+-				order.emplace_back(entry.stamp, kind, id);
++				if (kind == EntryKind::Edits
++					|| (kind == EntryKind::Deleted && !entry.media.isEmpty())) {
++					order.emplace_back(entry.stamp, kind, id);
++				}
+ 			}
+ 		}
+ 		ranges::sort(order, ranges::less(), [](const auto &value) {
+ 			return std::get<0>(value);
+ 		});
+ 		for (const auto &[stamp, kind, id] : order) {
+-			if (_bytes <= kPruneTarget) {
++			if (_budgetBytes <= kPruneTarget) {
+ 				break;
+ 			}
+-			erase(kind, list(kind).find(id));
++			auto &entries = list(kind);
++			const auto i = entries.find(id);
++			if (kind == EntryKind::Deleted) {
++				_drop.push_back(mediaFolder() + i->second.media);
++				setDeletedMedia(id, i->second, QString(), 0);
++			} else {
++				erase(kind, i);
++			}
+ 			removed = true;
+ 		}
+ 	}
+@@ -1401,6 +1428,43 @@ void Store::collectGarbage() {
+ 	});
+ }
+ 
++void Store::rememberMissing(PeerId peer, const QVector<MTPint> &ids) {
++	if (_closing || !KeepDeletedMessages()) {
++		return;
++	}
++	auto &data = _session->data();
++	const auto now = crl::now();
++	for (const auto &raw : ids) {
++		const auto id = MsgId(raw.v);
++		if (IsServerMsgId(id) && !(peer
++				? data.message(peer, id)
++				: data.nonChannelMessage(id))) {
++			_pendingDeletes.remember(peer.value, id.bare, now);
++		}
++	}
++}
++
++void Store::checkPending(not_null<HistoryItem*> item) {
++	if (_closing || !KeepDeletedMessages() || !IsServerMsgId(item->id)) {
++		return;
++	}
++	const auto id = item->fullId();
++	const auto channel = peerIsChannel(id.peer);
++	if (!_pendingDeletes.matches(id.peer.value, channel, id.msg.bare)) {
++		return;
++	}
++	crl::on_main(base::make_weak(this), [=] {
++		const auto current = _session->data().message(id);
++		if (!current || current->isFakeHistoryItem() || current->isEmpty()
++			|| !_pendingDeletes.takeFor(id.peer.value, channel, id.msg.bare, crl::now())
++			|| (IsKeptDeleted(current) && !KeptInferred(current))) {
++			return;
++		}
++		auto items = std::vector<not_null<HistoryItem*>>{ current };
++		KeepDeleted(items);
++	});
++}
++
+ void Store::storeDeleted(
+ 		not_null<HistoryItem*> item,
+ 		bool own,
+@@ -1411,9 +1475,11 @@ void Store::storeDeleted(
+ 	}
+ 	const auto id = item->fullId();
+ 	if (const auto i = _deleted.find(id); i != end(_deleted)) {
+-		if (i->second.inferred && !inferred) {
++		if ((i->second.inferred && !inferred) || (withChat && !i->second.withChat)) {
+ 			auto entry = i->second;
+-			entry.inferred = false;
++			entry.inferred = entry.inferred && inferred;
++			entry.expiring = entry.expiring && entry.inferred;
++			entry.withChat = entry.withChat || withChat;
+ 			put(EntryKind::Deleted, id, std::move(entry));
+ 			changed();
+ 		}
+@@ -1421,16 +1487,13 @@ void Store::storeDeleted(
+ 	}
+ 	put(EntryKind::Deleted, id, Entry{
+ 		.stamp = base::unixtime::now(),
+-		.deadline = item->ttlDestroyAt(),
+ 		.blob = SerializeDeleted(item),
+ 		.own = own,
+ 		.withChat = withChat,
+-		.expiring = (item->ttlDestroyAt() != 0),
++		.expiring = inferred && (item->ttlDestroyAt() != 0),
+ 		.inferred = inferred,
+ 	});
+-	if (!item->ttlDestroyAt()) {
+-		copyMedia(id, item);
+-	}
++	copyMedia(id, item);
+ 	changed();
+ }
+ 
+@@ -1540,16 +1603,24 @@ void Store::mediaCopied(FullMsgId id, const QString &name, int64 size) {
+ 		QFile::remove(mediaFolder() + name);
+ 		return;
+ 	}
+-	tally(i->second, -1);
+-	i->second.media = name;
+-	i->second.mediaSize = size;
+-	tally(i->second, 1);
++	setDeletedMedia(id, i->second, name, size);
++	changed();
++}
++
++void Store::setDeletedMedia(
++		FullMsgId id,
++		Entry &entry,
++		const QString &name,
++		int64 size) {
++	tally(EntryKind::Deleted, entry, -1);
++	entry.media = name;
++	entry.mediaSize = size;
++	tally(EntryKind::Deleted, entry, 1);
+ 	auto stream = QDataStream(
+ 		&_pending,
+ 		QIODevice::WriteOnly | QIODevice::Append);
+ 	WriteKey(Prepared(stream), Op::Media, EntryKind::Deleted, id);
+ 	stream << name << qint64(size);
+-	changed();
+ }
+ 
+ void Store::restoreMedia(const Entry &entry, not_null<HistoryItem*> item) {
+@@ -1619,21 +1690,30 @@ std::vector<KeptDeletedRestored> Store::restoreDeleted(
+ 	auto &owner = history->owner();
+ 	auto result = std::vector<KeptDeletedRestored>();
+ 	auto broken = std::vector<FullMsgId>();
+-	const auto now = base::unixtime::now();
+ 	const auto channel = history->peer->asChannel();
+ 	const auto cleared = channel ? channel->availableMinId() : MsgId();
+ 	for (auto i = _deleted.lower_bound(FullMsgId(peer, MsgId()))
+ 		; i != end(_deleted) && i->first.peer == peer
+ 		; ++i) {
+ 		const auto &[id, entry] = *i;
+-		const auto expires = entry.deadline;
+-		if ((expires && expires <= now) || id.msg < cleared) {
++		if (id.msg < cleared) {
+ 			broken.push_back(id);
+ 			continue;
+-		} else if ((entry.own && !own) || owner.message(id)) {
++		} else if (entry.own && !own) {
+ 			continue;
+ 		}
+-		const auto item = DeserializeDeleted(
++		const auto loaded = owner.message(id);
++		if (loaded && IsKeptDeleted(loaded)) {
++			if (entry.withChat && !KeptWithChat(loaded)) {
++				result.push_back({ .item = loaded, .withChat = true });
++			}
++			continue;
++		} else if (loaded && (entry.inferred
++				|| !loaded->isRegular()
++				|| !CanKeepDeletedItem(*loaded))) {
++			continue;
++		}
++		const auto item = loaded ? loaded : DeserializeDeleted(
+ 			history,
+ 			id.msg,
+ 			entry.blob,
+@@ -1642,11 +1722,11 @@ std::vector<KeptDeletedRestored> Store::restoreDeleted(
+ 			broken.push_back(id);
+ 			continue;
+ 		}
++		item->applyTTL(ExpiresAt(entry));
+ 		restoreMedia(entry, item);
+ 		result.push_back({
+ 			.item = item,
+ 			.withChat = entry.withChat,
+-			.expires = expires,
+ 			.inferred = entry.inferred,
+ 		});
+ 	}
+@@ -1713,6 +1793,7 @@ std::optional<KeptEditRecord> Store::restoreEdits(
+ 	const auto now = base::unixtime::now();
+ 	const auto deadline = item->ttlDestroyAt();
+ 	if (!CanKeepDeletedUntil(i->second.deadline, now, false)
++		|| !CanKeepDeletedUntil(deadline, now, false)
+ 		|| !CanKeepDeletedItem(*item)) {
+ 		forgetEdits(item->fullId());
+ 		return std::nullopt;
+@@ -1795,12 +1876,14 @@ rpl::producer<int64> Store::sizeValue() const {
+ 
+ void Store::clear() {
+ 	_writeTimer.cancel();
++	_pendingDeletes.clear();
+ 	_deleted.clear();
+ 	_edits.clear();
+ 	_threads.clear();
+ 	_pending = QByteArray();
+ 	_drop.clear();
+ 	_bytes = 0;
++	_budgetBytes = 0;
+ 	_live = 0;
+ 	_journal = 0;
+ 	_compact = false;
+@@ -1919,6 +2002,21 @@ void SetupKeptStore(not_null<Main::Session*> session) {
+ 	session->lifetime().make_state<Store>(session);
+ }
+ 
++void RememberMissingDeleted(
++		not_null<Main::Session*> session,
++		PeerId peer,
++		const QVector<MTPint> &ids) {
++	if (const auto store = Store::Find(session)) {
++		store->rememberMissing(peer, ids);
++	}
++}
++
++void CheckPendingDeleted(not_null<HistoryItem*> item) {
++	if (const auto store = StoreFor(item)) {
++		store->checkPending(item);
++	}
++}
++
+ void StoreKeptDeleted(
+ 		not_null<HistoryItem*> item,
+ 		bool own,
+diff --git a/Telegram/SourceFiles/tele/tele_kept_store.h b/Telegram/SourceFiles/tele/tele_kept_store.h
+index 000c722695fbd97c48fa36d67fa5959acf7bfe68..e72ee6f7a3a18ee2ec53d3fdd4648203e1d50f49 100644
+--- a/Telegram/SourceFiles/tele/tele_kept_store.h
++++ b/Telegram/SourceFiles/tele/tele_kept_store.h
+@@ -32,11 +32,15 @@ struct KeptThreadRecord {
+ struct KeptDeletedRestored {
+ 	not_null<HistoryItem*> item;
+ 	bool withChat = false;
+-	TimeId expires = 0;
+ 	bool inferred = false;
+ };
+ 
+ void SetupKeptStore(not_null<Main::Session*> session);
++void RememberMissingDeleted(
++	not_null<Main::Session*> session,
++	PeerId peer,
++	const QVector<MTPint> &ids);
++void CheckPendingDeleted(not_null<HistoryItem*> item);
+ 
+ void StoreKeptDeleted(
+ 	not_null<HistoryItem*> item,
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index ff46742fb6b496fc00bd4255fd38ef0a051f54a4..3d28e0da832d2619034b2b201119d112b7dcd1d9 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -1228,7 +1228,8 @@ base::options::toggle RecoverForwardedOption({
+ base::options::toggle KeepDeletedPersistOption({
+ 	.id = kOptionKeepDeletedPersist,
+ 	.name = "Keep after restart",
+-	.description = "Downloaded media is copied too, up to 200 MB per account.",
++	.description = "Downloaded attachments and saved edits share 200 MB per account.",
++	.defaultValue = true,
+ });
+ 
+ base::options::toggle DeletedIconOption({
+@@ -1257,8 +1258,8 @@ base::options::option<QString> DeletedQuoteNameOption({
+ base::options::option<QString> SavedHistoryPeriodOption({
+ 	.id = kOptionSavedHistoryPeriod,
+ 	.name = "Keep for",
+-	.description = "Applies to deleted messages and edit history kept after "
+-		"restart.",
++	.description = "By default, deleted messages stay forever and edit history "
++		"stays for 7 days.",
+ });
+ 
+ base::options::toggle RevealSpoilersOption({
+@@ -3397,6 +3398,10 @@ bool KeepDeletedMessages() {
+ 	return KeepDeletedOption.value();
+ }
+ 
++rpl::producer<> KeepDeletedMessagesChanges() {
++	return KeepDeletedOption.changes() | rpl::to_empty;
++}
++
+ bool KeepDeletedBots() {
+ 	return KeepDeletedBotsOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index cd9bb5fb0caa3b6ec5c53e16e6364e5ea430d1d4..4e5f6578d435a0bd86edb96d67ba891626c580ca 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -531,6 +531,7 @@ void SetHiddenWords(const QString &value);
+ [[nodiscard]] bool EditHistoryPersist();
+ [[nodiscard]] rpl::producer<bool> EditHistoryPersistValue();
+ [[nodiscard]] bool KeepDeletedMessages();
++[[nodiscard]] rpl::producer<> KeepDeletedMessagesChanges();
+ [[nodiscard]] bool KeepDeletedBots();
+ [[nodiscard]] bool KeepDeletedSaved();
+ [[nodiscard]] bool KeepDeletedOwn();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index a88537025c6bcd714c620d3baf12ce07f002880a..4d989c829ba80306d741b718f246475fcb12a79d 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -435,7 +435,7 @@ struct Spec {
+ 			{ QString(), u"link"_q, u"mention"_q }),
+ 		Choice(
+ 			kOptionSavedHistoryPeriod,
+-			{ QString(), u"1"_q, u"30"_q, u"forever"_q }),
++			{ QString(), u"1"_q, u"7"_q, u"30"_q, u"forever"_q }),
+ 		Choice(
+ 			kOptionLinkPreviews,
+ 			{ QString(), u"pasted"_q, u"added"_q }),

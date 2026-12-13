@@ -1,0 +1,153 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: inteko <223821898+inteko@users.noreply.github.com>
+Date: Wed, 30 Sep 2026 03:50:56 +0400
+Subject: [PATCH] feat: hide phone numbers in profiles
+
+---
+ .../info/profile/info_profile_actions.cpp        |  4 +++-
+ Telegram/SourceFiles/settings/settings_tele.cpp  |  4 ++++
+ Telegram/SourceFiles/tele/tele_options.cpp       | 16 ++++++++++++++++
+ Telegram/SourceFiles/tele/tele_options.h         |  2 ++
+ Telegram/SourceFiles/tele/tele_phones.cpp        | 10 ++++++++++
+ Telegram/SourceFiles/tele/tele_phones.h          |  2 ++
+ Telegram/SourceFiles/tele/tele_settings_io.cpp   |  1 +
+ 7 files changed, 38 insertions(+), 1 deletion(-)
+
+diff --git a/Telegram/SourceFiles/info/profile/info_profile_actions.cpp b/Telegram/SourceFiles/info/profile/info_profile_actions.cpp
+index 23903ae36186a55623f0ac9db3f909efa93cd4f6..fa4a00103b425bdb693fecc225e1d56dd5740e95 100644
+--- a/Telegram/SourceFiles/info/profile/info_profile_actions.cpp
++++ b/Telegram/SourceFiles/info/profile/info_profile_actions.cpp
+@@ -85,6 +85,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_name_badges.h"
+ #include "tele/tele_options.h"
+ #include "tele/tele_peer_id.h"
++#include "tele/tele_phones.h"
+ #include "tele/tele_username_aliases.h"
+ #include "tele/tele_verify_details.h"
+ #include "ui/boxes/peer_qr_box.h"
+@@ -1652,7 +1653,8 @@ BlockPart DetailsFiller::makeInfo() {
+ 
+ 		const auto phoneLine = addInfoOneLine(
+ 			tr::lng_info_mobile_label(),
+-			PhoneWithSpoilerValue(user, PhoneOrHiddenValue(user)),
++			Tele::ProfilePhoneValue(
++				PhoneWithSpoilerValue(user, PhoneOrHiddenValue(user))),
+ 			tr::lng_profile_copy_phone(tr::now),
+ 			st::infoProfileLabeledPadding,
+ 			st::popupMenuWithIcons);
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 981487e8f2a810ad332f83fb6e1c6611e14c27aa..9f0cc4afe711e5cb031258e1ae08ee32d8baa4cf 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3001,6 +3001,10 @@ void FillProfiles(SectionBuilder &builder) {
+ 		::Info::Profile::kOptionShowPeerIdBelowAbout,
+ 	});
+ 	AddOptionToggle(builder, ::Tele::kOptionNoPhoneInHeader);
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionHidePhoneInProfile,
++		{ u"mobile"_q });
+ 	AddOptionToggle(builder, ::Tele::kOptionNftPurchasePrice);
+ 	AddLocalNames(builder);
+ 	AddOptionToggle(
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index f65ff5bc4b00549f59ba34087f21ed4937c4cd43..eb038743b6e437f1dd6d089cc93e0500e5f02b11 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -164,6 +164,7 @@ const char kOptionCounterAccounts[] = "tele-counter-accounts";
+ const char kOptionUncountedAccounts[] = "tele-uncounted-accounts";
+ const char kOptionViewerLoop[] = "tele-viewer-loop";
+ const char kOptionTranslateOutTo[] = "tele-translate-out-to";
++const char kOptionHidePhoneInProfile[] = "tele-hide-phone-in-profile";
+ 
+ namespace {
+ 
+@@ -1125,6 +1126,11 @@ base::options::option<QString> TranslateOutToOption({
+ 	.name = "Translate your message to",
+ });
+ 
++base::options::toggle HidePhoneInProfileOption({
++	.id = kOptionHidePhoneInProfile,
++	.name = "Hide phone numbers in profiles",
++});
++
+ void MigrateHideCalls() {
+ 	if (!HideCallsOption.value()) {
+ 		return;
+@@ -2370,4 +2376,14 @@ void SetTranslateOutTo(const QString &value) {
+ 	TranslateOutToOption.set(value);
+ }
+ 
++rpl::producer<bool> HidePhoneInProfileValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(
++		HidePhoneInProfileOption.changes()
++	) | rpl::map([] {
++		return HidePhoneInProfileOption.value();
++	});
++}
++
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 2a78a46660e50fc8e7fe6a29d9824166edb042df..d43a2413a04725683b432a95c2d6d148ae1835c7 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -159,6 +159,7 @@ extern const char kOptionCounterAccounts[];
+ extern const char kOptionUncountedAccounts[];
+ extern const char kOptionViewerLoop[];
+ extern const char kOptionTranslateOutTo[];
++extern const char kOptionHidePhoneInProfile[];
+ 
+ [[nodiscard]] bool HideStories();
+ [[nodiscard]] bool InvisibleStories();
+@@ -405,5 +406,6 @@ void SetViewerLoop(bool enabled);
+ [[nodiscard]] rpl::producer<bool> ViewerLoopValue();
+ [[nodiscard]] QString TranslateOutTo();
+ void SetTranslateOutTo(const QString &value);
++[[nodiscard]] rpl::producer<bool> HidePhoneInProfileValue();
+ 
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_phones.cpp b/Telegram/SourceFiles/tele/tele_phones.cpp
+index 706ace65492bf8d9cad4274c4418994c0ce2eebd..1b32967008a952dc58c83c8e5078b338af261782 100644
+--- a/Telegram/SourceFiles/tele/tele_phones.cpp
++++ b/Telegram/SourceFiles/tele/tele_phones.cpp
+@@ -52,4 +52,14 @@ QString TopBarNameText(not_null<PeerData*> peer) {
+ 		: peer->topBarNameText();
+ }
+ 
++rpl::producer<TextWithEntities> ProfilePhoneValue(
++		rpl::producer<TextWithEntities> phone) {
++	return rpl::combine(
++		std::move(phone),
++		HidePhoneInProfileValue()
++	) | rpl::map([](TextWithEntities phone, bool hidden) {
++		return hidden ? TextWithEntities() : phone;
++	});
++}
++
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_phones.h b/Telegram/SourceFiles/tele/tele_phones.h
+index 42971452c3e0bc01859a16907f799eb3906baa89..959532111bb2bb80dcffb7e067c0737cd85083aa 100644
+--- a/Telegram/SourceFiles/tele/tele_phones.h
++++ b/Telegram/SourceFiles/tele/tele_phones.h
+@@ -5,5 +5,7 @@ class PeerData;
+ namespace Tele {
+ 
+ [[nodiscard]] QString TopBarNameText(not_null<PeerData*> peer);
++[[nodiscard]] rpl::producer<TextWithEntities> ProfilePhoneValue(
++	rpl::producer<TextWithEntities> phone);
+ 
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 7727323941358001c669c89b47e9dd3a4e8af1da..f75336b907ff6aee20fe03ca3af4bb6d44ecab23 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -207,6 +207,7 @@ struct Spec {
+ 		Toggle(kOptionDockedGrid),
+ 		Toggle(kOptionResizableField),
+ 		Toggle(kOptionNoPhoneInHeader),
++		Toggle(kOptionHidePhoneInProfile),
+ 		Toggle(kOptionNftPurchasePrice),
+ 		Toggle(kOptionBackgroundMenu),
+ 		Toggle(kOptionAliasMenu),

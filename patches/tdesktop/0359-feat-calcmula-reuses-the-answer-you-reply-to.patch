@@ -1,0 +1,583 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 2 Dec 2026 17:04:44 +0300
+Subject: [PATCH] feat: calcmula reuses the answer you reply to
+
+---
+ Telegram/Resources/tele/translations/ru.json  |   1 +
+ Telegram/Resources/tele/translations/uk.json  |   1 +
+ .../SourceFiles/history/history_widget.cpp    |   1 +
+ .../history_view_compose_controls.cpp         |   1 +
+ Telegram/SourceFiles/tele/tele_calcmula.cpp   | 254 +++++++++++++++++-
+ Telegram/SourceFiles/tele/tele_calcmula.h     |  15 ++
+ .../tele/tele_calcmula_preview.cpp            |  30 ++-
+ .../SourceFiles/tele/tele_calcmula_preview.h  |   3 +
+ 8 files changed, 287 insertions(+), 19 deletions(-)
+
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index 9669995025b369bb0aa028fb452f7f2c5a43643e..1e7110996107de7b818a3d62118cdf34f1201e12 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -2656,6 +2656,7 @@
+ 		"interceptUpdate: can't read updates: ": "interceptUpdate: не удалось прочитать обновления: ",
+ 		"interval min %1 / avg %2 / max %3 ms": "interval min %1 / avg %2 / max %3 ms",
+ 		"interval n/a": "interval n/a",
++		"invalid syntax": "неверный синтаксис",
+ 		"is a %1, not a document": "имеет тип %1, а не document",
+ 		"is a %1, not a document or an inputDocument": "имеет тип %1, а не document или inputDocument",
+ 		"is a webp file tele can't read": "— файл webp, который tele не может прочитать",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index 67ec14fcbd0bc39fd789441c6a3057eaf23afba3..cd387fbe417a170c4b168eef7d012aef0f5c5b40 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -2656,6 +2656,7 @@
+ 		"interceptUpdate: can't read updates: ": "interceptUpdate: не вдалося прочитати оновлення: ",
+ 		"interval min %1 / avg %2 / max %3 ms": "interval min %1 / avg %2 / max %3 ms",
+ 		"interval n/a": "interval n/a",
++		"invalid syntax": "неправильний синтаксис",
+ 		"is a %1, not a document": "має тип %1, а не document",
+ 		"is a %1, not a document or an inputDocument": "має тип %1, а не document або inputDocument",
+ 		"is a webp file tele can't read": "є файлом webp, який tele не може прочитати",
+diff --git a/Telegram/SourceFiles/history/history_widget.cpp b/Telegram/SourceFiles/history/history_widget.cpp
+index 3e50cd50a6dd715f6cf597c552503d76143e7eab..84a8be73eda3c1ac0082f74e9717e33505466109 100644
+--- a/Telegram/SourceFiles/history/history_widget.cpp
++++ b/Telegram/SourceFiles/history/history_widget.cpp
+@@ -598,6 +598,7 @@ HistoryWidget::HistoryWidget(
+ 				|| _voiceRecordBar->isActive()
+ 				|| (_autocomplete && !_autocomplete->isHidden());
+ 		},
++		.replyTo = [=] { return replyTo(); },
+ 		.send = [=] { sendWithModifiers(Qt::KeyboardModifiers()); },
+ 	});
+ 	Tele::SetupCalcmulaInline(_field.data(), &session(), [=] {
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
+index 30a997d513382e879cbcaec22c163c76749a7eb7..19d4759a9eff566e074d25b7afacde8322e18bdc 100644
+--- a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
++++ b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
+@@ -3587,6 +3587,7 @@ void ComposeControls::initField() {
+ 				|| isRecording()
+ 				|| (_autocomplete && !_autocomplete->isHidden());
+ 		},
++		.replyTo = [=] { return replyingToMessage(); },
+ 		.send = [=] { _fieldSubmits.fire({}); },
+ 	});
+ 	Tele::SetupCalcmulaInline(_field, _session, [=] {
+diff --git a/Telegram/SourceFiles/tele/tele_calcmula.cpp b/Telegram/SourceFiles/tele/tele_calcmula.cpp
+index 92257845422304386cd908b3f158d0558e201335..0abf03603fdb6a2830226a86646d41614dfb3989 100644
+--- a/Telegram/SourceFiles/tele/tele_calcmula.cpp
++++ b/Telegram/SourceFiles/tele/tele_calcmula.cpp
+@@ -3,7 +3,10 @@
+ #include "api/api_common.h"
+ #include "apiwrap.h"
+ #include "data/components/ephemeral_messages.h"
++#include "data/data_session.h"
++#include "data/data_user.h"
+ #include "history/history.h"
++#include "history/history_item.h"
+ #include "main/main_session.h"
+ #include "storage/localimageloader.h"
+ #include "tele/tele_launch_flags.h"
+@@ -18,6 +21,7 @@
+ #include <QtCore/QJsonArray>
+ #include <QtCore/QJsonDocument>
+ #include <QtCore/QJsonObject>
++#include <QtCore/QRegularExpression>
+ #include <QtNetwork/QNetworkAccessManager>
+ #include <QtNetwork/QNetworkReply>
+ #include <QtNetwork/QNetworkRequest>
+@@ -32,6 +36,7 @@ constexpr auto kOffError = "calcmula is off for this launch";
+ constexpr auto kCacheSize = 32;
+ constexpr auto kCacheLifetime = 5 * 60 * crl::time(1000);
+ constexpr auto kPendingLifetime = 60 * crl::time(1000);
++constexpr auto kBotId = BareId(7530759671);
+ 
+ using Result = CalcmulaResult;
+ 
+@@ -54,6 +59,147 @@ Pending Next;
+ 	return text.startsWith(u"= "_q) ? text.mid(2).trimmed() : QString();
+ }
+ 
++[[nodiscard]] bool FromCalcmulaBot(not_null<HistoryItem*> item) {
++	const auto from = item->from();
++	if (from->id == peerFromUser(UserId(kBotId))) {
++		return true;
++	}
++	const auto user = from->asUser();
++	if (!user || !user->isBot()) {
++		return false;
++	}
++	const auto name = user->username().toLower();
++	return (name == u"calcmulabot"_q) || (name == u"calcapp"_q);
++}
++
++[[nodiscard]] std::optional<QString> MatrixSource(const QString &block) {
++	static const auto line = QRegularExpression(
++		uR"(^[[⎡⎢⎣] (.*) [\]⎤⎥⎦]$)"_q);
++	static const auto cells = QRegularExpression(u" {2,}"_q);
++	auto rows = std::vector<QStringList>();
++	for (const auto &text : block.split('\n')) {
++		const auto match = line.match(text);
++		rows.push_back(match.hasMatch()
++			? match.captured(1).trimmed().split(cells)
++			: QStringList());
++	}
++	const auto cols = rows.front().size();
++	if (!cols || ranges::any_of(rows, [&](const QStringList &row) {
++		return (row.size() != cols);
++	})) {
++		return std::nullopt;
++	}
++	auto joined = QStringList();
++	for (const auto &row : rows) {
++		joined.push_back(row.join(u", "_q));
++	}
++	return (joined.size() == 1)
++		? ('[' + joined.front() + u";]"_q)
++		: ('[' + joined.join(u"; "_q) + ']');
++}
++
++struct Answer {
++	QString exact;
++	QString approximate;
++};
++
++[[nodiscard]] Answer ValueSource(
++		const QString &text,
++		const EntityInText &value) {
++	const auto shown = text.mid(value.offset(), value.length());
++	if (value.type() == EntityType::Pre) {
++		return { MatrixSource(shown).value_or(shown) };
++	}
++	static const auto approximation = QRegularExpression(
++		uR"( ≈ (-?(?:∞|[\d.,]+(?:e[+-]?\d+)?)[^\s"'`«»„“”‘’\]]*(?: [^\s"'`«»„“”‘’\]]+)?)$)"_q,
++		QRegularExpression::UseUnicodePropertiesOption);
++	const auto match = approximation.match(shown);
++	return match.hasMatch()
++		? Answer{ shown.left(match.capturedStart()), match.captured(1) }
++		: Answer{ shown };
++}
++
++[[nodiscard]] Answer ReplyAnswer(const TextWithEntities &message) {
++	const auto &text = message.text;
++	auto quotes = std::vector<EntityInText>();
++	auto values = std::vector<EntityInText>();
++	for (const auto &entity : message.entities) {
++		if (entity.type() == EntityType::Blockquote) {
++			quotes.push_back(entity);
++		}
++	}
++	const auto quoted = [&](const EntityInText &entity) {
++		return ranges::any_of(quotes, [&](const EntityInText &quote) {
++			return (entity.offset() >= quote.offset())
++				&& (entity.offset() < quote.offset() + quote.length());
++		});
++	};
++	for (const auto &entity : message.entities) {
++		const auto type = entity.type();
++		if ((type == EntityType::Bold || type == EntityType::Pre)
++			&& !quoted(entity)) {
++			values.push_back(entity);
++		}
++	}
++	auto body = text;
++	for (const auto &quote : quotes | ranges::views::reverse) {
++		body.remove(quote.offset(), quote.length());
++	}
++	body = body.trimmed();
++	if (!body.startsWith('=') || values.empty()) {
++		return { body.startsWith(u"= "_q) ? body.mid(2) : body };
++	}
++	auto lines = std::vector<EntityInText>();
++	for (const auto &value : values) {
++		const auto before = text.left(value.offset());
++		if (value.type() == EntityType::Bold
++			&& before.endsWith(u"= "_q)
++			&& (before.size() == 2 || before[before.size() - 3] == '\n')) {
++			lines.push_back(value);
++		}
++	}
++	if (lines.size() < 2) {
++		return ValueSource(text, values.back());
++	}
++	auto exact = QStringList();
++	auto approximate = QStringList();
++	auto approximated = false;
++	for (const auto &line : lines) {
++		const auto source = ValueSource(text, line);
++		exact.push_back(source.exact);
++		approximated |= !source.approximate.isEmpty();
++		approximate.push_back(source.approximate.isEmpty()
++			? source.exact
++			: source.approximate);
++	}
++	return {
++		'[' + exact.join(u", "_q) + ']',
++		approximated ? ('[' + approximate.join(u", "_q) + ']') : QString(),
++	};
++}
++
++[[nodiscard]] QString Substitute(
++		const QString &into,
++		const QString &replacement) {
++	if (!into.contains('#') && !into.contains('?')) {
++		return (replacement + ' ' + into).trimmed();
++	}
++	static const auto placeholder = QRegularExpression(
++		uR"((?<=^|[\s([{,;:=+\-*/%^<>!&|×÷−·])[#?](?=$|[\s)\]},;.[+\-*/%^<>=!&|×÷−·]))"_q,
++		QRegularExpression::UseUnicodePropertiesOption);
++	auto result = QString();
++	auto from = 0;
++	auto matches = placeholder.globalMatch(into);
++	while (matches.hasNext()) {
++		const auto match = matches.next();
++		result.append(into.mid(from, match.capturedStart() - from));
++		result.append(replacement);
++		from = match.capturedEnd();
++	}
++	result.append(into.mid(from));
++	return result;
++}
++
+ [[nodiscard]] QNetworkAccessManager *Manager() {
+ 	static const auto result = new QNetworkAccessManager(
+ 		QCoreApplication::instance());
+@@ -234,8 +380,86 @@ void ComputeCached(
+ 	});
+ }
+ 
++void ComputeBuilt(
++		not_null<Main::Session*> session,
++		const CalcmulaBuilt &built,
++		Fn<void(QString, Result)> done) {
++	if (built.invalid) {
++		crl::on_main(session.get(), [=] {
++			done(built.query, Result{
++				.error = u"invalid syntax"_q,
++			});
++		});
++		return;
++	}
++	ComputeCached(session, built.query, [=](Result result) {
++		if (result.error.isEmpty()
++			|| built.fallback.isEmpty()
++			|| built.fallback == built.query) {
++			done(built.query, std::move(result));
++			return;
++		}
++		ComputeCached(session, built.fallback, [=](Result second) {
++			if (second.error.isEmpty()) {
++				done(built.fallback, std::move(second));
++			} else {
++				done(built.query, result);
++			}
++		});
++	});
++}
++
++[[nodiscard]] CalcmulaBuilt Build(
++		not_null<Main::Session*> session,
++		const std::optional<QString> &replacement,
++		const FullReplyTo &replyTo,
++		const QString &typed) {
++	return replacement
++		? CalcmulaBuilt{ .query = *replacement }
++		: CalcmulaBuild(session, replyTo, typed);
++}
++
+ } // namespace
+ 
++CalcmulaBuilt CalcmulaBuild(
++		not_null<Main::Session*> session,
++		const FullReplyTo &replyTo,
++		const QString &typed) {
++	auto result = CalcmulaBuilt{ .query = typed };
++	if (typed.isEmpty()) {
++		return result;
++	} else if (!replyTo.quote.text.isEmpty()) {
++		result.query = Substitute(typed, replyTo.quote.text);
++		return result;
++	}
++	const auto item = replyTo.messageId
++		? session->data().message(replyTo.messageId)
++		: nullptr;
++	if (!item || !FromCalcmulaBot(item)) {
++		return result;
++	}
++	const auto original = item->originalText();
++	if (original.text.isEmpty()) {
++		return result;
++	} else if (original.text.startsWith(QLatin1String("= error"))) {
++		result.invalid = true;
++		return result;
++	}
++	const auto answer = ReplyAnswer(original);
++	result.query = Substitute(typed, answer.exact);
++	if (!answer.approximate.isEmpty()) {
++		result.fallback = Substitute(typed, answer.approximate);
++	}
++	return result;
++}
++
++void CalcmulaComputeBuilt(
++		not_null<Main::Session*> session,
++		const CalcmulaBuilt &built,
++		Fn<void(QString query, CalcmulaResult result)> done) {
++	ComputeBuilt(session, built, std::move(done));
++}
++
+ bool CalcmulaMessage(const Api::MessageToSend &message) {
+ 	const auto typed = Query(message.textWithTags.text);
+ 	const auto replacement = Replacement(TakePending(), typed);
+@@ -247,14 +471,18 @@ bool CalcmulaMessage(const Api::MessageToSend &message) {
+ 		|| message.action.replaceMediaOf) {
+ 		return false;
+ 	}
+-	const auto query = replacement.value_or(typed);
+ 	const auto history = message.action.history;
+ 	const auto session = &history->session();
+ 	if (session->ephemeralMessages().wouldSend(message)) {
+ 		return false;
+ 	}
++	const auto built = Build(
++		session,
++		replacement,
++		message.action.replyTo,
++		typed);
+ 	const auto original = std::make_shared<Api::MessageToSend>(message);
+-	ComputeCached(session, query, [=](Result result) {
++	ComputeBuilt(session, built, [=](QString query, Result result) {
+ 		auto copy = *original;
+ 		if (!result.error.isEmpty()) {
+ 			ShowError(history, result.error);
+@@ -280,10 +508,15 @@ bool CalcmulaCaption(
+ 		|| message.action.replaceMediaOf) {
+ 		return false;
+ 	}
+-	const auto query = replacement.value_or(typed);
+ 	const auto history = message.action.history;
++	const auto session = &history->session();
++	const auto built = Build(
++		session,
++		replacement,
++		message.action.replyTo,
++		typed);
+ 	const auto original = std::make_shared<Api::MessageToSend>(message);
+-	ComputeCached(&history->session(), query, [=](Result result) {
++	ComputeBuilt(session, built, [=](QString query, Result result) {
+ 		auto copy = *original;
+ 		if (!result.error.isEmpty()) {
+ 			ShowError(history, result.error);
+@@ -306,12 +539,16 @@ bool CalcmulaFiles(
+ 	if (Resending || !Calcmula() || action.replaceMediaOf) {
+ 		return false;
+ 	}
+-	auto queries = std::vector<std::pair<int, QString>>();
++	const auto history = action.history;
++	const auto session = &history->session();
++	auto queries = std::vector<std::pair<int, CalcmulaBuilt>>();
+ 	for (auto i = 0, count = int(list.files.size()); i != count; ++i) {
+ 		const auto typed = Query(list.files[i].caption.text);
+ 		const auto replacement = Replacement(pending, typed);
+ 		if (!typed.isEmpty() && !(replacement && replacement->isEmpty())) {
+-			queries.emplace_back(i, replacement.value_or(typed));
++			queries.emplace_back(
++				i,
++				Build(session, replacement, action.replyTo, typed));
+ 		}
+ 	}
+ 	if (queries.empty()) {
+@@ -325,12 +562,9 @@ bool CalcmulaFiles(
+ 	const auto state = std::make_shared<State>();
+ 	state->list = std::move(list);
+ 	state->left = int(queries.size());
+-	const auto history = action.history;
+-	const auto session = &history->session();
+ 	for (const auto &entry : queries) {
+ 		const auto index = entry.first;
+-		const auto query = entry.second;
+-		ComputeCached(session, query, [=](Result result) {
++		ComputeBuilt(session, entry.second, [=](QString query, Result result) {
+ 			if (!result.error.isEmpty()) {
+ 				state->error = result.error;
+ 			} else {
+diff --git a/Telegram/SourceFiles/tele/tele_calcmula.h b/Telegram/SourceFiles/tele/tele_calcmula.h
+index 5f972bace75653f376e5f58d0ab0f20acc879885..92801ecadde8ffba8344003e432cb4ec56dead6e 100644
+--- a/Telegram/SourceFiles/tele/tele_calcmula.h
++++ b/Telegram/SourceFiles/tele/tele_calcmula.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ struct SendingAlbum;
++struct FullReplyTo;
+ enum class SendMediaType;
+ 
+ namespace Api {
+@@ -26,6 +27,12 @@ struct CalcmulaResult {
+ 	QString suggestionValue;
+ };
+ 
++struct CalcmulaBuilt {
++	QString query;
++	QString fallback;
++	bool invalid = false;
++};
++
+ [[nodiscard]] bool CalcmulaMessage(const Api::MessageToSend &message);
+ [[nodiscard]] bool CalcmulaCaption(
+ 	const Api::MessageToSend &message,
+@@ -42,6 +49,14 @@ void CalcmulaCompute(
+ 	not_null<Main::Session*> session,
+ 	const QString &query,
+ 	Fn<void(CalcmulaResult)> done);
++[[nodiscard]] CalcmulaBuilt CalcmulaBuild(
++	not_null<Main::Session*> session,
++	const FullReplyTo &replyTo,
++	const QString &typed);
++void CalcmulaComputeBuilt(
++	not_null<Main::Session*> session,
++	const CalcmulaBuilt &built,
++	Fn<void(QString query, CalcmulaResult result)> done);
+ void CalcmulaSendRaw(const QString &text, Fn<void()> send);
+ void CalcmulaSendSuggestion(
+ 	const QString &text,
+diff --git a/Telegram/SourceFiles/tele/tele_calcmula_preview.cpp b/Telegram/SourceFiles/tele/tele_calcmula_preview.cpp
+index dc6f4fd8b10abc7d408f3e41240d95d11db40b00..ad3ea4e57fdd7256b254092157962b7dc146aacc 100644
+--- a/Telegram/SourceFiles/tele/tele_calcmula_preview.cpp
++++ b/Telegram/SourceFiles/tele/tele_calcmula_preview.cpp
+@@ -4,6 +4,7 @@
+ #include "base/invoke_queued.h"
+ #include "base/timer.h"
+ #include "base/unique_qptr.h"
++#include "data/data_msg_id.h"
+ #include "menu/menu_send_details.h"
+ #include "tele/tele_calcmula.h"
+ #include "tele/tele_lowercase.h"
+@@ -136,7 +137,7 @@ private:
+ 	void cancel();
+ 	void updatePosition();
+ 	void paintRow(
+-		Painter &p,
++		QPainter &p,
+ 		int row,
+ 		const Ui::Text::String &title,
+ 		const style::color &titleFg,
+@@ -154,6 +155,7 @@ private:
+ 	const not_null<Ui::InputField*> _field;
+ 	const not_null<Main::Session*> _session;
+ 	const Fn<bool()> _blocked;
++	const Fn<FullReplyTo()> _replyTo;
+ 	const Fn<void()> _send;
+ 	const Ui::BoxShadow _shadow;
+ 	base::Timer _timer;
+@@ -165,6 +167,7 @@ private:
+ 	Title _titleState = Title::Value;
+ 	QPoint _bottomLeft;
+ 	QString _query;
++	CalcmulaBuilt _built;
+ 	QString _suggestion;
+ 	QString _suggestionQuery;
+ 	std::optional<QString> _dismissed;
+@@ -180,6 +183,7 @@ Preview::Preview(CalcmulaPreviewDescriptor &&descriptor)
+ , _field(descriptor.field)
+ , _session(descriptor.session)
+ , _blocked(std::move(descriptor.blocked))
++, _replyTo(std::move(descriptor.replyTo))
+ , _send(std::move(descriptor.send))
+ , _shadow(st::emojiPanAnimation.shadow)
+ , _timer([=] { request(); }) {
+@@ -209,7 +213,7 @@ void Preview::setupField() {
+ 		const auto type = e->type();
+ 		if (type == QEvent::Hide) {
+ 			cancel();
+-		} else if (type == QEvent::Show) {
++		} else if (type == QEvent::Show || type == QEvent::FocusIn) {
+ 			InvokeQueued(this, [=] { refresh(); });
+ 		} else if (type == QEvent::KeyPress && !isHidden()) {
+ 			const auto key = static_cast<QKeyEvent*>(e.get());
+@@ -273,20 +277,26 @@ void Preview::refresh() {
+ 	if (_dismissed && *_dismissed != text) {
+ 		_dismissed = std::nullopt;
+ 	}
+-	const auto query = allowed() ? CalcmulaQuery(text) : QString();
+-	if (query.isEmpty() || _dismissed) {
++	const auto typed = allowed() ? CalcmulaQuery(text) : QString();
++	if (typed.isEmpty() || _dismissed) {
+ 		cancel();
+ 		return;
+-	} else if (query == _query) {
++	}
++	const auto built = CalcmulaBuild(_session, _replyTo(), typed);
++	if (built.query == _query && built.invalid == _built.invalid) {
+ 		return;
+ 	}
++	const auto query = built.query;
+ 	_query = query;
++	_built = built;
+ 	++_requestId;
+ 	select(-1);
+ 	_description.setText(
+ 		st::defaultTextStyle,
+ 		TextUtilities::SingleLine(query));
+-	const auto cached = CalcmulaCached(query);
++	const auto cached = built.invalid
++		? CalcmulaResult()
++		: CalcmulaCached(query);
+ 	if (!cached.value.isEmpty()) {
+ 		_timer.cancel();
+ 		applyResult(cached);
+@@ -305,7 +315,8 @@ void Preview::request() {
+ 		return;
+ 	}
+ 	const auto id = ++_requestId;
+-	CalcmulaCompute(_session, _query, crl::guard(this, [=](
++	CalcmulaComputeBuilt(_session, _built, crl::guard(this, [=](
++			QString,
+ 			CalcmulaResult result) {
+ 		if (id == _requestId) {
+ 			applyResult(result);
+@@ -382,6 +393,7 @@ void Preview::cancel() {
+ 	_timer.cancel();
+ 	++_requestId;
+ 	_query = QString();
++	_built = CalcmulaBuilt();
+ 	_pressed = -1;
+ 	select(-1);
+ 	_wanted = false;
+@@ -462,7 +474,7 @@ Preview::Layout Preview::layout() const {
+ }
+ 
+ void Preview::paintRow(
+-		Painter &p,
++		QPainter &p,
+ 		int row,
+ 		const Ui::Text::String &title,
+ 		const style::color &titleFg,
+@@ -506,7 +518,7 @@ void Preview::paintRow(
+ }
+ 
+ void Preview::paintEvent(QPaintEvent *e) {
+-	auto p = Painter(this);
++	auto p = QPainter(this);
+ 	const auto inner = this->inner();
+ 	_shadow.paint(p, inner, st::roundRadiusSmall);
+ 	auto path = QPainterPath();
+diff --git a/Telegram/SourceFiles/tele/tele_calcmula_preview.h b/Telegram/SourceFiles/tele/tele_calcmula_preview.h
+index 21286f3032cc014136bc00d676279c36c27b75e0..6af1cae0238de2870440b5c0d2a969a578870cea 100644
+--- a/Telegram/SourceFiles/tele/tele_calcmula_preview.h
++++ b/Telegram/SourceFiles/tele/tele_calcmula_preview.h
+@@ -1,5 +1,7 @@
+ #pragma once
+ 
++struct FullReplyTo;
++
+ namespace Main {
+ class Session;
+ } // namespace Main
+@@ -20,6 +22,7 @@ struct CalcmulaPreviewDescriptor {
+ 	not_null<Main::Session*> session;
+ 	rpl::producer<QPoint> bottomLeft;
+ 	Fn<bool()> blocked;
++	Fn<FullReplyTo()> replyTo;
+ 	Fn<void()> send;
+ };
+ 

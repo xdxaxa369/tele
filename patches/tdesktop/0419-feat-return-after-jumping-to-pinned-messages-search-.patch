@@ -1,0 +1,316 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Fri, 11 Dec 2026 14:41:56 +0300
+Subject: [PATCH] feat: return after jumping to pinned messages, search results
+ and dates
+
+---
+ Telegram/Resources/tele/translations/ru.json  |  2 ++
+ Telegram/Resources/tele/translations/uk.json  |  2 ++
+ .../SourceFiles/history/history_widget.cpp    |  7 +++-
+ .../view/history_view_chat_section.cpp        | 24 +++++++++++--
+ .../SourceFiles/settings/settings_tele.cpp    |  4 +++
+ Telegram/SourceFiles/tele/tele_bookmarks.cpp  | 36 +++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_bookmarks.h    |  5 +++
+ Telegram/SourceFiles/tele/tele_options.cpp    | 11 ++++++
+ Telegram/SourceFiles/tele/tele_options.h      |  2 ++
+ .../SourceFiles/tele/tele_settings_io.cpp     |  1 +
+ 10 files changed, 90 insertions(+), 4 deletions(-)
+
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index 22f5c8f2a9ba087a63d02f8059836f5539ce2049..0ec3d0ffefae7b0cfe0c1d1075e8fe1ba14d161a 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -1843,6 +1843,7 @@
+ 		"Restore": "Восстановить",
+ 		"Restrict in message and userpic menus": "Пункт «Ограничить» в меню сообщения и аватара",
+ 		"Retry all failed in this chat": "Повторить все неотправленные в этом чате",
++		"Return after jumps": "Возврат после переходов",
+ 		"Return to where you were reading": "Возвращаться к месту чтения",
+ 		"Reveal spoilers automatically": "Автоматически раскрывать спойлеры",
+ 		"Review permissions": "Проверить разрешения",
+@@ -2262,6 +2263,7 @@
+ 		"The chat list opens on your first folder.": "Список чатов открывается на первой папке.",
+ 		"The clipboard has no layout for this menu.": "В буфере обмена нет макета для этого меню.",
+ 		"The collections are still loading.": "Коллекции ещё загружаются.",
++		"The down button also returns after the pinned bar, search results and the calendar.": "Кнопка вниз возвращает и после закреплённого сообщения, результатов поиска и календаря.",
+ 		"The encryption keys don't match.": "Ключи шифрования не совпадают.",
+ 		"The exe file and pinned shortcuts keep the original icon.": "Файл exe и закреплённые ярлыки сохраняют исходный значок.",
+ 		"The file is from a newer tele, what this version doesn't know is skipped.": "Файл создан в более новой версии tele. Неизвестные этой версии настройки будут пропущены.",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index 67a45ea75d5f8caa0c161312076c786b43d6adaa..83b0668cba6d70ade1a4dee6e4abb6cca5727267 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -1843,6 +1843,7 @@
+ 		"Restore": "Відновити",
+ 		"Restrict in message and userpic menus": "Пункт «Обмежити» в меню повідомлення та аватара",
+ 		"Retry all failed in this chat": "Повторити всі ненадіслані в цьому чаті",
++		"Return after jumps": "Повернення після переходів",
+ 		"Return to where you were reading": "Повертатися до місця читання",
+ 		"Reveal spoilers automatically": "Автоматично розкривати спойлери",
+ 		"Review permissions": "Переглянути дозволи",
+@@ -2262,6 +2263,7 @@
+ 		"The chat list opens on your first folder.": "Список чатів відкривається на першій папці.",
+ 		"The clipboard has no layout for this menu.": "У буфері обміну немає макета для цього меню.",
+ 		"The collections are still loading.": "Колекції ще завантажуються.",
++		"The down button also returns after the pinned bar, search results and the calendar.": "Кнопка вниз повертає й після закріпленого повідомлення, результатів пошуку та календаря.",
+ 		"The encryption keys don't match.": "Ключі шифрування не збігаються.",
+ 		"The exe file and pinned shortcuts keep the original icon.": "Файл exe і закріплені ярлики зберігають початковий значок.",
+ 		"The file is from a newer tele, what this version doesn't know is skipped.": "Файл із новішої версії tele; невідоме цій версії пропущено.",
+diff --git a/Telegram/SourceFiles/history/history_widget.cpp b/Telegram/SourceFiles/history/history_widget.cpp
+index ecc93f6328c60cebe1d414efec6e16e4c5189e47..fb58b419df8167e6e3e531f4d5d79ed38df657e9 100644
+--- a/Telegram/SourceFiles/history/history_widget.cpp
++++ b/Telegram/SourceFiles/history/history_widget.cpp
+@@ -187,6 +187,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_live_markdown.h"
+ #include "tele/tele_translate_out.h"
+ #include "tele/tele_merge_messages.h"
++#include "tele/tele_bookmarks.h"
+ #include "tele/tele_calls.h"
+ #include "tele/tele_start_param.h"
+ #include "tele/tele_confirm_send.h"
+@@ -7716,6 +7717,7 @@ void HistoryWidget::switchToSearch(QString query) {
+ 			auto params = ::Window::SectionShow(
+ 				::Window::SectionShow::Way::ClearStack);
+ 			params.highlight = Window::SearchHighlightId(activation.query);
++			Tele::AddReturnOrigin(params, _history);
+ 			controller()->showPeerHistory(
+ 				item->history()->peer->id,
+ 				params,
+@@ -10520,9 +10522,12 @@ void HistoryWidget::checkPinnedBarState() {
+ 	) | rpl::on_next([=] {
+ 		const auto id = _pinnedTracker->currentMessageId();
+ 		if (const auto item = session().data().message(id.message)) {
++			auto params = Window::SectionShow(
++				Window::SectionShow::Way::Forward);
++			Tele::AddReturnOrigin(params, _history);
+ 			controller()->showPeerHistory(
+ 				item->history()->peer,
+-				Window::SectionShow::Way::Forward,
++				params,
+ 				item->id);
+ 			if (const auto group = session().data().groups().find(item)) {
+ 				// Hack for the case when a non-first item of an album
+diff --git a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp b/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
+index 678e70526508831e2281bf19107809a320fc7fb5..ac9fbe675a0061edddc86c9f36a4f3e0a6f57e4b 100644
+--- a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "history/view/history_view_chat_section.h"
++#include "tele/tele_bookmarks.h"
+ 
+ #include "api/api_bot.h"
+ #include "api/api_chat_participants.h"
+@@ -578,7 +579,12 @@ ChatWidget::ChatWidget(
+ 				showAtStart();
+ 			},
+ 			.showAtPosition = [=](Data::MessagePosition position) {
+-				showAtPosition(position);
++				const auto thread = cornerButtonsThread();
++				showAtPosition(
++					position,
++					thread
++						? Tele::ReturnOriginBeforeJump(thread)
++						: FullMsgId());
+ 			},
+ 			.preparePinnedClickContext = [=](FullMsgId itemId) {
+ 				return _inner->prepareClickHandlerContext(itemId);
+@@ -6774,7 +6780,13 @@ void ChatWidget::searchInTopic() {
+ 		) | rpl::on_next([=](Activation activation) {
+ 			auto params = Window::SectionShow();
+ 			params.highlight = Window::SearchHighlightId(activation.query);
+-			showAtPosition(activation.item->position(), {}, params);
++			const auto thread = cornerButtonsThread();
++			showAtPosition(
++				activation.item->position(),
++				thread
++					? Tele::ReturnOriginBeforeJump(thread)
++					: FullMsgId(),
++				params);
+ 		}, _composeSearch->lifetime());
+ 
+ 		_composeSearch->destroyRequests(
+@@ -6829,7 +6841,13 @@ bool ChatWidget::searchInChatEmbedded(
+ 					anim::type::instant);
+ 				params.highlight = Window::SearchHighlightId(
+ 					activation.query);
+-				showAtPosition(activation.item->position(), {}, params);
++				const auto thread = cornerButtonsThread();
++				showAtPosition(
++					activation.item->position(),
++					thread
++						? Tele::ReturnOriginBeforeJump(thread)
++						: FullMsgId(),
++					params);
+ 			}, _composeSearch->lifetime());
+ 
+ 			_composeSearch->destroyRequests(
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index d72972a28014172e45c7a32c7afc2f5e8afa8ca7..f5e52eec73c861353c2ac5f6b64169337b9315ca 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3558,6 +3558,10 @@ void FillMessages(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionReturnPoint,
+ 		{ u"jump"_q, u"scroll"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionReturnAfterJumps,
++		{ u"jump"_q, u"pinned"_q, u"search"_q, u"calendar"_q, u"back"_q });
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Rich messages"_q);
+ 	AddRichMessageLength(builder);
+diff --git a/Telegram/SourceFiles/tele/tele_bookmarks.cpp b/Telegram/SourceFiles/tele/tele_bookmarks.cpp
+index 9dc17d23130984263e51a78132c2b4f32aad5e16..b5bcb97680e00947f5aeaec307b7eee13afa3259 100644
+--- a/Telegram/SourceFiles/tele/tele_bookmarks.cpp
++++ b/Telegram/SourceFiles/tele/tele_bookmarks.cpp
+@@ -571,6 +571,7 @@ public:
+ 	void update();
+ 	[[nodiscard]] QRegion place(QRect below, float64 belowShown);
+ 	void beforeSend(const Api::SendAction &action);
++	[[nodiscard]] HistoryItem *readingItem(not_null<Data::Thread*> thread) const;
+ 
+ private:
+ 	struct ScrollState {
+@@ -860,6 +861,18 @@ void Corner::beforeSend(const Api::SendAction &action) {
+ 	store->setReturnPoint(_awayKey, item->fullId());
+ }
+ 
++HistoryItem *Corner::readingItem(not_null<Data::Thread*> thread) const {
++	if (!_scroll->isVisible() || _delegate->cornerButtonsThread() != thread) {
++		return nullptr;
++	}
++	const auto state = scrollState();
++	if (!state.list) {
++		return nullptr;
++	}
++	const auto item = topVisible(state);
++	return (item && item->isRegular()) ? item : nullptr;
++}
++
+ void Corner::bookmarksClick() {
+ 	const auto thread = this->thread();
+ 	const auto store = thread ? Store::Find(&thread->session()) : nullptr;
+@@ -1164,6 +1177,29 @@ void BeforeSendAction(const Api::SendAction &action) {
+ 	}
+ }
+ 
++FullMsgId ReturnOriginBeforeJump(not_null<Data::Thread*> thread) {
++	if (!ReturnAfterJumps()) {
++		return {};
++	}
++	for (const auto corner : Corner::All()) {
++		if (const auto item = corner->readingItem(thread)) {
++			return item->fullId();
++		}
++	}
++	return {};
++}
++
++void AddReturnOrigin(
++		Window::SectionShow &params,
++		Data::Thread *thread) {
++	if (!thread) {
++		return;
++	}
++	if (const auto id = ReturnOriginBeforeJump(thread)) {
++		params.origin = Window::SectionShow::OriginMessage{ id };
++	}
++}
++
+ void SetupCornerBookmarks(
+ 		not_null<Ui::RpWidget*> column,
+ 		not_null<QWidget*> scroll,
+diff --git a/Telegram/SourceFiles/tele/tele_bookmarks.h b/Telegram/SourceFiles/tele/tele_bookmarks.h
+index ead0889fc7ff010d5726b35da12b6b9df619b903..0fe24ed348c14cf469913675528b070a28deb977 100644
+--- a/Telegram/SourceFiles/tele/tele_bookmarks.h
++++ b/Telegram/SourceFiles/tele/tele_bookmarks.h
+@@ -35,6 +35,7 @@ struct MenuCallback;
+ 
+ namespace Window {
+ class SessionController;
++struct SectionShow;
+ } // namespace Window
+ 
+ namespace Tele {
+@@ -85,6 +86,10 @@ void PaintBookmarkServiceIcon(
+ 	QRect geometry);
+ 
+ void BeforeSendAction(const Api::SendAction &action);
++[[nodiscard]] FullMsgId ReturnOriginBeforeJump(not_null<Data::Thread*> thread);
++void AddReturnOrigin(
++	Window::SectionShow &params,
++	Data::Thread *thread);
+ 
+ void SetupCornerBookmarks(
+ 	not_null<Ui::RpWidget*> column,
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index e5a88e23af8a06148783bd7b18f6c8a3802026a8..4545b2ed39dd2da93fb1941c2f69ee5a668b1d48 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -32,6 +32,7 @@ const char kOptionQuickRepliesByName[] = "tele-quick-replies-by-name";
+ const char kOptionRegexSearch[] = "tele-regex-search";
+ const char kOptionSearchTypes[] = "tele-search-types";
+ const char kOptionPlainSearchCalendar[] = "tele-plain-search-calendar";
++const char kOptionReturnAfterJumps[] = "tele-return-after-jumps";
+ const char kOptionTranslitGlobalSearch[] = "tele-translit-global-search";
+ const char kOptionBubbleBadges[] = "tele-bubble-badges";
+ const char kOptionOnlineInBigGroups[] = "tele-online-in-big-groups";
+@@ -485,6 +486,12 @@ base::options::toggle PlainSearchCalendarOption({
+ 	.description = "Without photo and video thumbnails on its days.",
+ });
+ 
++base::options::toggle ReturnAfterJumpsOption({
++	.id = kOptionReturnAfterJumps,
++	.name = "Return after jumps",
++	.description = "The down button also returns after the pinned bar, search results and the calendar.",
++});
++
+ base::options::toggle TranslitGlobalSearchOption({
+ 	.id = kOptionTranslitGlobalSearch,
+ 	.name = "Global search in Latin too",
+@@ -2371,6 +2378,10 @@ bool PlainSearchCalendar() {
+ 	return PlainSearchCalendarOption.value();
+ }
+ 
++bool ReturnAfterJumps() {
++	return ReturnAfterJumpsOption.value();
++}
++
+ bool TranslitGlobalSearch() {
+ 	return TranslitGlobalSearchOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index f109c8e68f5445917c8f9a2d68a91d6c73c961f3..18e37013453747320f13f9236f741468fcb85498 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -28,6 +28,7 @@ extern const char kOptionQuickRepliesByName[];
+ extern const char kOptionRegexSearch[];
+ extern const char kOptionSearchTypes[];
+ extern const char kOptionPlainSearchCalendar[];
++extern const char kOptionReturnAfterJumps[];
+ extern const char kOptionTranslitGlobalSearch[];
+ extern const char kOptionBubbleBadges[];
+ extern const char kOptionOnlineInBigGroups[];
+@@ -341,6 +342,7 @@ void SetKnownSettings(const QString &value);
+ [[nodiscard]] rpl::producer<bool> RegexSearchInChatsValue();
+ [[nodiscard]] bool SearchTypes();
+ [[nodiscard]] bool PlainSearchCalendar();
++[[nodiscard]] bool ReturnAfterJumps();
+ [[nodiscard]] bool TranslitGlobalSearch();
+ [[nodiscard]] rpl::producer<bool> SearchTypesValue();
+ [[nodiscard]] bool BubbleBadges();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 71d59333fd0e69d14ff90ff690b22a1d899dcb6a..d06da002c122a0f16138882312f1aa55c3391e22 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -142,6 +142,7 @@ struct Spec {
+ 		Toggle(kOptionRegexSearch),
+ 		Toggle(kOptionSearchTypes),
+ 		Toggle(kOptionPlainSearchCalendar),
++		Toggle(kOptionReturnAfterJumps),
+ 		Toggle(kOptionTranslitGlobalSearch),
+ 		Toggle(kOptionBubbleBadges),
+ 		Toggle(kOptionOnlineInBigGroups),

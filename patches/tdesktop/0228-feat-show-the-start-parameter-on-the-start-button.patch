@@ -1,0 +1,349 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 4 Oct 2026 13:22:04 +0300
+Subject: [PATCH] feat: show the start parameter on the start button
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ .../SourceFiles/history/history_widget.cpp    |   3 +
+ .../controls/history_view_bottom_controls.cpp |   3 +
+ .../SourceFiles/settings/settings_tele.cpp    |   4 +
+ Telegram/SourceFiles/tele/tele_options.cpp    |  15 ++
+ Telegram/SourceFiles/tele/tele_options.h      |   3 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |   1 +
+ .../SourceFiles/tele/tele_start_param.cpp     | 148 ++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_start_param.h  |  14 ++
+ 9 files changed, 193 insertions(+)
+ create mode 100644 Telegram/SourceFiles/tele/tele_start_param.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_start_param.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index cab4eab6bf1b628ed001951203054cc51aed6bc7..bf6460cd596445303e84984de41b9f3c1955814c 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3273,6 +3273,8 @@ PRIVATE
+     tele/tele_spoilers.h
+     tele/tele_stars_tools.cpp
+     tele/tele_stars_tools.h
++    tele/tele_start_param.cpp
++    tele/tele_start_param.h
+     tele/tele_sticker_captions.cpp
+     tele/tele_sticker_captions.h
+     tele/tele_sticker_truth.cpp
+diff --git a/Telegram/SourceFiles/history/history_widget.cpp b/Telegram/SourceFiles/history/history_widget.cpp
+index 004adb716dcd16c16535ec889d7dbaf5b447d6de..2fd1b9a3c45cba24a55d0d42434a0a5148a54e79 100644
+--- a/Telegram/SourceFiles/history/history_widget.cpp
++++ b/Telegram/SourceFiles/history/history_widget.cpp
+@@ -181,6 +181,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_link_previews.h"
+ #include "tele/tele_translate_out.h"
+ #include "tele/tele_calls.h"
++#include "tele/tele_start_param.h"
+ #include "tele/tele_confirm_send.h"
+ #include "tele/tele_drafts_compose.h"
+ #include "tele/tele_docked_media.h"
+@@ -4645,12 +4646,14 @@ void HistoryWidget::updateControlsVisibility() {
+ 		} else if (isReportMessages()) {
+ 			toggle(_reportMessages);
+ 		} else if (isBlocked()) {
++			Tele::RefreshBotRestartParam(_unblock.data(), _peer);
+ 			toggle(_unblock);
+ 		} else if (isJoinChannel()) {
+ 			toggle(_joinChannel);
+ 		} else if (isMuteUnmute()) {
+ 			toggle(_muteUnmute);
+ 		} else if (isBotStart()) {
++			Tele::RefreshBotStartParam(_botStart.data(), _peer);
+ 			toggle(_botStart);
+ 		}
+ 		_kbShown = false;
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_bottom_controls.cpp b/Telegram/SourceFiles/history/view/controls/history_view_bottom_controls.cpp
+index 48aa353c2a306515588a4f78e0e84c6b8c39b509..4f8508e1f1f13e4f6736b91a9af5b359715c47c8 100644
+--- a/Telegram/SourceFiles/history/view/controls/history_view_bottom_controls.cpp
++++ b/Telegram/SourceFiles/history/view/controls/history_view_bottom_controls.cpp
+@@ -29,6 +29,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "lang/lang_keys.h"
+ #include "main/main_session.h"
+ #include "tele/tele_options.h"
++#include "tele/tele_start_param.h"
+ #include "ui/text/text_utilities.h"
+ #include "ui/widgets/buttons.h"
+ #include "window/section_widget.h"
+@@ -168,6 +169,7 @@ void BottomControls::updateControlsVisibility() {
+ 		if (isReportMessages()) {
+ 			toggle(_reportMessages.get());
+ 		} else if (isBlocked()) {
++			Tele::RefreshBotRestartParam(_unblock.get(), _peer);
+ 			toggle(_unblock.get());
+ 		} else if (isJoinChannel()) {
+ 			toggle(_joinChannel.get());
+@@ -176,6 +178,7 @@ void BottomControls::updateControlsVisibility() {
+ 		} else if (isMuteUnmute()) {
+ 			toggle(_muteUnmute.get());
+ 		} else if (isBotStart()) {
++			Tele::RefreshBotStartParam(_botStart.get(), _peer);
+ 			toggle(_botStart.get());
+ 		} else {
+ 			toggle(nullptr);
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index a2ee5db11cace6e35eeae46940fcbe05de59ae55..5085039693c51141f8f174ff848d0b881c31ca0b 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3508,6 +3508,10 @@ void FillBots(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionInlineAsText,
+ 		{ u"inline bot"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionStartParam,
++		{ u"deep link"_q, u"payload"_q, u"referral"_q });
+ 	AddSkip(builder);
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 27ac2473b04c4d821037bf4179a357d33024465f..ffa3c91738f223e7eb006b3d9f72976af6d5a61a 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -131,6 +131,7 @@ const char kOptionSendOlderReplies[] = "tele-send-older-replies";
+ const char kOptionDoubleEnterSend[] = "tele-double-enter-send";
+ const char kOptionInlineWithoutVia[] = "tele-inline-without-via";
+ const char kOptionInlineAsText[] = "tele-inline-as-text";
++const char kOptionStartParam[] = "tele-start-param";
+ const char kOptionNoRichPastePrompt[] = "tele-no-rich-paste-prompt";
+ const char kOptionHideGiftButton[] = "tele-hide-gift-button";
+ const char kOptionSilentByDefault[] = "tele-silent-by-default";
+@@ -978,6 +979,12 @@ base::options::toggle InlineAsTextOption({
+ 	.defaultValue = true,
+ });
+ 
++base::options::toggle StartParamOption({
++	.id = kOptionStartParam,
++	.name = "Show the start parameter",
++	.description = "On the start button of a bot opened by a link.",
++});
++
+ base::options::toggle NoRichPastePromptOption({
+ 	.id = kOptionNoRichPastePrompt,
+ 	.name = "No rich message prompt on paste",
+@@ -2423,6 +2430,14 @@ bool InlineAsText() {
+ 	return InlineAsTextOption.value();
+ }
+ 
++bool ShowStartParam() {
++	return StartParamOption.value();
++}
++
++rpl::producer<> ShowStartParamChanges() {
++	return StartParamOption.changes();
++}
++
+ bool NoRichPastePrompt() {
+ 	return NoRichPastePromptOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index cda3f9b174c5b69df35ce615a4c6b2eafefe6d8a..6aa72aa8f3590a844a80c6aa4dbeea6dd1162d3a 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -126,6 +126,7 @@ extern const char kOptionSendOlderReplies[];
+ extern const char kOptionDoubleEnterSend[];
+ extern const char kOptionInlineWithoutVia[];
+ extern const char kOptionInlineAsText[];
++extern const char kOptionStartParam[];
+ extern const char kOptionNoRichPastePrompt[];
+ extern const char kOptionHideGiftButton[];
+ extern const char kOptionSilentByDefault[];
+@@ -395,6 +396,8 @@ void ClearMessageMenuLegacy();
+ [[nodiscard]] bool DoubleEnterSend();
+ [[nodiscard]] bool InlineWithoutVia();
+ [[nodiscard]] bool InlineAsText();
++[[nodiscard]] bool ShowStartParam();
++[[nodiscard]] rpl::producer<> ShowStartParamChanges();
+ [[nodiscard]] bool NoRichPastePrompt();
+ [[nodiscard]] bool HideGiftButton();
+ [[nodiscard]] rpl::producer<> HideGiftButtonChanges();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 1492f0518c4eda302c7acd1ab8755f9ec70a2707..712cf439c810c6501c3f64876698d0edde63f5db 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -108,6 +108,7 @@ struct Spec {
+ 		Toggle(kOptionButtonPayloads),
+ 		Toggle(kOptionCopyButtonData),
+ 		Toggle(kOptionInlineAsText),
++		Toggle(kOptionStartParam),
+ 		Toggle(kOptionAutoUpdate),
+ 		Toggle(kOptionShowChangelog),
+ 		Toggle(kOptionGroupQuickReplies),
+diff --git a/Telegram/SourceFiles/tele/tele_start_param.cpp b/Telegram/SourceFiles/tele/tele_start_param.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..f378a138c0603771848766acffe1ccb79ce58db7
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_start_param.cpp
+@@ -0,0 +1,148 @@
++#include "tele/tele_start_param.h"
++
++#include "base/event_filter.h"
++#include "data/data_user.h"
++#include "tele/tele_options.h"
++#include "ui/text/text_entity.h"
++#include "ui/ui_utility.h"
++#include "ui/widgets/buttons.h"
++#include "ui/widgets/tooltip.h"
++#include "styles/style_chat_helpers.h"
++
++namespace Tele {
++namespace {
++
++constexpr auto kTooltipDelay = crl::time(500);
++
++class ParamWatcher final
++	: public QObject
++	, public Ui::AbstractTooltipShower {
++public:
++	explicit ParamWatcher(not_null<Ui::FlatButton*> button);
++
++	void apply(const QString &param);
++
++	QString tooltipText() const override;
++	QPoint tooltipPos() const override;
++	bool tooltipWindowActive() const override;
++
++private:
++	[[nodiscard]] bool shown() const;
++	void refresh();
++
++	const not_null<Ui::FlatButton*> _button;
++	QString _param;
++	QString _base;
++	QString _set;
++	bool _applied = false;
++	rpl::lifetime _lifetime;
++
++};
++
++ParamWatcher::ParamWatcher(not_null<Ui::FlatButton*> button)
++: QObject(button.get())
++, _button(button) {
++	base::install_event_filter(this, _button, [=](not_null<QEvent*> e) {
++		switch (e->type()) {
++		case QEvent::Resize:
++			refresh();
++			break;
++		case QEvent::Enter:
++			if (shown()) {
++				Ui::Tooltip::Show(kTooltipDelay, this);
++			}
++			break;
++		case QEvent::Leave:
++		case QEvent::Hide:
++		case QEvent::MouseButtonPress:
++			if (shown()) {
++				Ui::Tooltip::Hide();
++			}
++			break;
++		default:
++			break;
++		}
++		return base::EventFilterResult::Continue;
++	});
++	ShowStartParamChanges(
++	) | rpl::on_next([=] {
++		refresh();
++	}, _lifetime);
++}
++
++void ParamWatcher::apply(const QString &param) {
++	_param = param;
++	refresh();
++}
++
++bool ParamWatcher::shown() const {
++	return ShowStartParam() && !_param.isEmpty();
++}
++
++void ParamWatcher::refresh() {
++	const auto current = _button->accessibilityName();
++	if (!_applied || current != _set) {
++		_base = current;
++	}
++	_applied = shown();
++	if (!_applied) {
++		_set = QString();
++		if (current != _base) {
++			_button->setText(_base);
++		}
++		return;
++	}
++	const auto &st = st::historyComposeButton;
++	const auto available = std::max(_button->width() - std::abs(st.width), 0);
++	_set = st.font->elided(
++		_base + u" \u00B7 "_q + TextUtilities::SingleLine(_param),
++		available);
++	if (current != _set) {
++		_button->setText(_set);
++	}
++}
++
++QString ParamWatcher::tooltipText() const {
++	return shown() ? _param : QString();
++}
++
++QPoint ParamWatcher::tooltipPos() const {
++	return QCursor::pos();
++}
++
++bool ParamWatcher::tooltipWindowActive() const {
++	return Ui::AppInFocus() && Ui::InFocusChain(_button->window());
++}
++
++[[nodiscard]] not_null<ParamWatcher*> Watcher(
++		not_null<Ui::FlatButton*> button) {
++	for (const auto child : button->children()) {
++		if (const auto watcher = dynamic_cast<ParamWatcher*>(child)) {
++			return watcher;
++		}
++	}
++	return new ParamWatcher(button);
++}
++
++[[nodiscard]] QString StartToken(PeerData *peer) {
++	const auto user = peer ? peer->asUser() : nullptr;
++	const auto info = user ? user->botInfo.get() : nullptr;
++	return info ? info->startToken : QString();
++}
++
++} // namespace
++
++void RefreshBotStartParam(not_null<Ui::FlatButton*> button, PeerData *peer) {
++	Watcher(button)->apply(StartToken(peer));
++}
++
++void RefreshBotRestartParam(
++		not_null<Ui::FlatButton*> button,
++		PeerData *peer) {
++	const auto user = peer ? peer->asUser() : nullptr;
++	Watcher(button)->apply((user && !user->isSupport())
++		? StartToken(peer)
++		: QString());
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_start_param.h b/Telegram/SourceFiles/tele/tele_start_param.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..a76e25cca5385f4ba27dd9f1083c46c001844996
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_start_param.h
+@@ -0,0 +1,14 @@
++#pragma once
++
++class PeerData;
++
++namespace Ui {
++class FlatButton;
++} // namespace Ui
++
++namespace Tele {
++
++void RefreshBotStartParam(not_null<Ui::FlatButton*> button, PeerData *peer);
++void RefreshBotRestartParam(not_null<Ui::FlatButton*> button, PeerData *peer);
++
++} // namespace Tele

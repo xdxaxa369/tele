@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sat, 17 Oct 2026 14:54:23 +0300
+Subject: [PATCH] feat: close the media viewer with mouse back
+
+---
+ .../media/view/media_view_overlay_widget.cpp           |  5 +++++
+ Telegram/SourceFiles/settings/settings_tele.cpp        |  6 ++++++
+ Telegram/SourceFiles/tele/tele_options.cpp             | 10 ++++++++++
+ Telegram/SourceFiles/tele/tele_options.h               |  2 ++
+ Telegram/SourceFiles/tele/tele_settings_io.cpp         |  1 +
+ 5 files changed, 24 insertions(+)
+
+diff --git a/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp b/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
+index 37d2c1e88dd40d99ced44858300094b10b337c82..1c70604b04f7d9ffe6d2402351d9d72e597b1963 100644
+--- a/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
++++ b/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
+@@ -8595,6 +8595,11 @@ void OverlayWidget::handleMousePress(
+ 		return;
+ 	}
+ 
++	if (button == Qt::BackButton && Tele::ViewerMouseBack()) {
++		close();
++		return;
++	}
++
+ 	ClickHandler::pressed();
+ 
+ 	if (button == Qt::LeftButton) {
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 3ba7ed183233ec47faa644e94473305022042d5c..2c6756123a1a23efc639ebe66448ce703415d925 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -2793,10 +2793,16 @@ void FillInterface(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionSmoothScroll,
+ 		{ u"wheel"_q, u"mouse"_q, u"animation"_q, u"scroll"_q });
++	AddGroupDivider(builder);
++	AddGroupTitle(builder, u"Media viewer"_q);
+ 	AddOptionToggle(
+ 		builder,
+ 		::Tele::kOptionScrollZoom,
+ 		{ u"trackpad"_q, u"touchpad"_q, u"wheel"_q, u"photo"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionViewerMouseBack,
++		{ u"mouse 4"_q, u"side button"_q, u"photo"_q, u"video"_q });
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Chat list"_q);
+ 	AddOptionToggle(builder, ::Tele::kOptionHideAllChats);
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index ef3394f52e0f1f01237bb09e4d076ae3a02f13de..d2cea6c4d3dee0ed14b0b5295ed2fb277878a98a 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -67,6 +67,7 @@ const char kOptionListKeys[] = "tele-list-keys";
+ const char kOptionSmoothScroll[] = "tele-smooth-scroll";
+ const char kOptionScrollStats[] = "tele-scroll-stats";
+ const char kOptionScrollZoom[] = "tele-scroll-zoom";
++const char kOptionViewerMouseBack[] = "tele-viewer-mouse-back";
+ const char kOptionStaticUserpicsChats[] = "tele-static-userpics-chats";
+ const char kOptionHideMentionsButton[] = "tele-hide-mentions-button";
+ const char kOptionHideReactionsButton[] = "tele-hide-reactions-button";
+@@ -649,6 +650,11 @@ base::options::toggle ScrollZoomOption({
+ 	.description = "Hold Ctrl or Cmd while scrolling to switch photos.",
+ });
+ 
++base::options::toggle ViewerMouseBackOption({
++	.id = kOptionViewerMouseBack,
++	.name = "Close the media viewer with mouse back",
++});
++
+ base::options::toggle StaticUserpicsChatsOption({
+ 	.id = kOptionStaticUserpicsChats,
+ 	.name = "Static userpics in chats and profiles",
+@@ -3590,6 +3596,10 @@ bool ScrollZoom() {
+ 	return ScrollZoomOption.value();
+ }
+ 
++bool ViewerMouseBack() {
++	return ViewerMouseBackOption.value();
++}
++
+ void SetViewerLoop(bool enabled) {
+ 	ViewerLoopOption.set(enabled);
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 45d9a26f3d5e0713d0320f2b146b67dc407f2a3f..8fd944ea58b76ff0e956d906374e11a0e07498c7 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -61,6 +61,7 @@ extern const char kOptionListKeys[];
+ extern const char kOptionSmoothScroll[];
+ extern const char kOptionScrollStats[];
+ extern const char kOptionScrollZoom[];
++extern const char kOptionViewerMouseBack[];
+ extern const char kOptionGhostInMenu[];
+ extern const char kOptionStaticUserpicsChats[];
+ extern const char kOptionHideMentionsButton[];
+@@ -346,6 +347,7 @@ void SetReduceMotionSaved(const QString &value);
+ [[nodiscard]] rpl::producer<bool> SmoothScrollValue();
+ [[nodiscard]] bool ScrollStats();
+ [[nodiscard]] bool ScrollZoom();
++[[nodiscard]] bool ViewerMouseBack();
+ [[nodiscard]] bool StaticUserpicsChats();
+ [[nodiscard]] rpl::producer<> StaticUserpicsChatsChanges();
+ [[nodiscard]] bool HideMentionsButton();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 26d5c6aa19852898c25b61e2574c04f07f2af1ec..0c3c23cd4c373045be9eaffa4e5f3ff1aa6df1c4 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -151,6 +151,7 @@ struct Spec {
+ 		Toggle(kOptionSmoothScroll),
+ 		Toggle(kOptionScrollStats),
+ 		Toggle(kOptionScrollZoom),
++		Toggle(kOptionViewerMouseBack),
+ 		Toggle(kOptionLocalFolders),
+ 		Toggle(kOptionUnsortedFolder),
+ 		Toggle(kOptionCompactFolders),

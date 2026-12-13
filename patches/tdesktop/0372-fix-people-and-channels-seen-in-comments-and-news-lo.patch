@@ -1,0 +1,302 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sat, 5 Dec 2026 18:46:36 +0300
+Subject: [PATCH] fix: people and channels seen in comments and news load their
+ real profiles
+
+---
+ Telegram/CMakeLists.txt                      |   2 +
+ Telegram/SourceFiles/apiwrap.cpp             |  14 +-
+ Telegram/SourceFiles/history/history.cpp     |   3 +
+ Telegram/SourceFiles/tele/tele_min_peers.cpp | 161 +++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_min_peers.h   |  20 +++
+ 5 files changed, 198 insertions(+), 2 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_min_peers.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_min_peers.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index eeb26e999d47e1b5f241a2a9ff322d2aa38b86b1..3df75269404b463d1f78dae37e9682b55ce942cc 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3270,6 +3270,8 @@ PRIVATE
+     tele/tele_gifts.h
+     tele/tele_ghost.cpp
+     tele/tele_ghost.h
++    tele/tele_min_peers.cpp
++    tele/tele_min_peers.h
+     tele/tele_ghost_preview.cpp
+     tele/tele_ghost_preview.h
+     tele/tele_ghost_pending.cpp
+diff --git a/Telegram/SourceFiles/apiwrap.cpp b/Telegram/SourceFiles/apiwrap.cpp
+index 0891e356de40574178239098d550715a3c4538b3..16b6aa0918dc2b181ad6a1e7f2d08e34820b5ca7 100644
+--- a/Telegram/SourceFiles/apiwrap.cpp
++++ b/Telegram/SourceFiles/apiwrap.cpp
+@@ -121,6 +121,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "window/window_session_controller.h"
+ #include "tele/scripting/tele_script_hooks.h"
+ #include "tele/secret/secret_chats.h"
++#include "tele/tele_min_peers.h"
+ #include "tele/tele_secret_media.h"
+ #include "tele/tele_ghost.h"
+ #include "tele/tele_inline_via.h"
+@@ -1322,6 +1323,10 @@ void ApiWrap::requestFullPeer(not_null<PeerData*> peer) {
+ 		return;
+ 	} else if (Tele::Secret::IsSecretPeer(peer)) {
+ 		return;
++	} else if (Tele::ResolveMinPeerFirst(peer, [=] {
++			requestFullPeer(peer);
++		})) {
++		return;
+ 	} else if (!peer->isUser() && !peer->barSettings().has_value()) {
+ 		requestPeerSettings(peer);
+ 	}
+@@ -1329,6 +1334,11 @@ void ApiWrap::requestFullPeer(not_null<PeerData*> peer) {
+ 	const auto requestId = [&] {
+ 		const auto failHandler = [=](const MTP::Error &error) {
+ 			_fullPeerRequests.remove(peer);
++			if (Tele::ResolveMinPeerAfterFail(peer, [=] {
++					requestFullPeer(peer);
++				})) {
++				return;
++			}
+ 			migrateFail(peer, error.type());
+ 		};
+ 		if (const auto user = peer->asUser()) {
+@@ -1336,7 +1346,7 @@ void ApiWrap::requestFullPeer(not_null<PeerData*> peer) {
+ 				_session->supportHelper().refreshInfo(user);
+ 			}
+ 			return request(MTPusers_GetFullUser(
+-				user->inputUser()
++				Tele::FullInputUser(user)
+ 			)).done([=](const MTPusers_UserFull &result) {
+ 				result.match([&](const MTPDusers_userFull &data) {
+ 					_session->data().processUsers(data.vusers());
+@@ -1352,7 +1362,7 @@ void ApiWrap::requestFullPeer(not_null<PeerData*> peer) {
+ 			}).fail(failHandler).send();
+ 		} else if (const auto channel = peer->asChannel()) {
+ 			return request(MTPchannels_GetFullChannel(
+-				channel->inputChannel()
++				Tele::FullInputChannel(channel)
+ 			)).done([=](const MTPmessages_ChatFull &result) {
+ 				gotChatFull(peer, result);
+ 				migrateDone(channel, channel);
+diff --git a/Telegram/SourceFiles/history/history.cpp b/Telegram/SourceFiles/history/history.cpp
+index 4277613c89681c7277bfa65b7281d158b2d7b35c..b44c900ac327d2906e1882ed549af16c4e05664a 100644
+--- a/Telegram/SourceFiles/history/history.cpp
++++ b/Telegram/SourceFiles/history/history.cpp
+@@ -76,6 +76,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "support/support_helper.h"
+ #include "tele/scripting/tele_script_peers.h"
+ #include "tele/scripting/tele_script_messages.h"
++#include "tele/tele_min_peers.h"
+ #include "tele/tele_drafts_compose.h"
+ #include "tgw/tgw_storage.h"
+ #include "ui/text/text_utilities.h"
+@@ -643,12 +644,14 @@ not_null<HistoryItem*> History::createItem(
+ 			owner().updateEditedMessage(message);
+ 		}
+ 		Tele::Scripting::MessageArrived(result, message, false);
++		Tele::RememberMinPeers(result);
+ 		return result;
+ 	}
+ 	const auto result = message.match([&](const auto &data) {
+ 		return makeMessage(id, data, localFlags);
+ 	});
+ 	Tele::Scripting::MessageArrived(result, message, true);
++	Tele::RememberMinPeers(result);
+ 	if (newMessage && result->out() && result->isRegular()) {
+ 		session().topPeers().increment(peer, result->date());
+ 		if (result->starsPaid()) {
+diff --git a/Telegram/SourceFiles/tele/tele_min_peers.cpp b/Telegram/SourceFiles/tele/tele_min_peers.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..bf2fca2ec6d0074f649cd0df5a3a116179fe0011
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_min_peers.cpp
+@@ -0,0 +1,161 @@
++#include "tele/tele_min_peers.h"
++
++#include "apiwrap.h"
++#include "data/data_channel.h"
++#include "data/data_peer.h"
++#include "data/data_session.h"
++#include "data/data_user.h"
++#include "history/history.h"
++#include "history/history_item.h"
++#include "main/main_session.h"
++
++namespace Tele {
++namespace {
++
++using Contexts = base::flat_map<PeerId, FullMsgId>;
++
++struct State {
++	base::flat_map<not_null<Main::Session*>, Contexts> contexts;
++	base::flat_set<not_null<PeerData*>> resolved;
++};
++
++[[nodiscard]] State &Get() {
++	static auto result = State();
++	return result;
++}
++
++[[nodiscard]] bool Minimal(not_null<PeerData*> peer) {
++	return peer->loadedStatus() == PeerData::LoadedStatus::Minimal;
++}
++
++[[nodiscard]] Contexts &SessionContexts(not_null<Main::Session*> session) {
++	auto &contexts = Get().contexts;
++	auto i = contexts.find(session);
++	if (i == end(contexts)) {
++		i = contexts.emplace(session, Contexts()).first;
++		session->lifetime().add([=] {
++			Get().contexts.remove(session);
++			auto &resolved = Get().resolved;
++			for (auto j = begin(resolved); j != end(resolved);) {
++				j = (&(*j)->session() == session) ? resolved.erase(j) : ++j;
++			}
++		});
++	}
++	return i->second;
++}
++
++void Remember(not_null<HistoryItem*> item, PeerData *peer) {
++	if (!peer
++		|| peer == item->history()->peer
++		|| !(peer->isUser() || peer->isChannel())
++		|| !Minimal(peer)) {
++		return;
++	}
++	SessionContexts(&item->history()->session())[peer->id]
++		= item->fullId();
++}
++
++[[nodiscard]] std::optional<MTPInputPeer> ContextPeer(
++		not_null<PeerData*> peer,
++		MsgId &msgId) {
++	auto &contexts = SessionContexts(&peer->session());
++	const auto i = contexts.find(peer->id);
++	if (i == end(contexts)) {
++		return std::nullopt;
++	}
++	const auto chat = peer->owner().peerLoaded(i->second.peer);
++	if (!chat || Minimal(chat)) {
++		return std::nullopt;
++	}
++	msgId = i->second.msg;
++	return chat->input();
++}
++
++[[nodiscard]] bool Resolve(
++		not_null<PeerData*> peer,
++		Fn<void()> retry) {
++	const auto username = peer->username();
++	if (username.isEmpty() || !Get().resolved.emplace(peer).second) {
++		return false;
++	}
++	LOG(("Tele Min Peers: resolving %1 by username.").arg(peer->id.value));
++	const auto session = &peer->session();
++	session->api().request(MTPcontacts_ResolveUsername(
++		MTP_flags(0),
++		MTP_string(username),
++		MTP_string()
++	)).done([=](const MTPcontacts_ResolvedPeer &result) {
++		session->data().processUsers(result.data().vusers());
++		session->data().processChats(result.data().vchats());
++		retry();
++	}).fail([=] {
++		retry();
++	}).send();
++	return true;
++}
++
++} // namespace
++
++void RememberMinPeers(not_null<HistoryItem*> item) {
++	if (!IsServerMsgId(item->id)) {
++		return;
++	}
++	Remember(item, item->from());
++	Remember(item, item->originalSender());
++}
++
++MTPInputUser FullInputUser(not_null<UserData*> user) {
++	if (Minimal(user)) {
++		auto msgId = MsgId();
++		if (const auto peer = ContextPeer(user, msgId)) {
++			LOG(("Tele Min Peers: loading user %1 from message %2."
++				).arg(user->id.value
++				).arg(msgId.bare));
++			return MTP_inputUserFromMessage(
++				*peer,
++				MTP_int(msgId.bare),
++				MTP_long(peerToUser(user->id).bare));
++		}
++	}
++	return user->inputUser();
++}
++
++MTPInputChannel FullInputChannel(not_null<ChannelData*> channel) {
++	if (Minimal(channel)) {
++		auto msgId = MsgId();
++		if (const auto peer = ContextPeer(channel, msgId)) {
++			LOG(("Tele Min Peers: loading channel %1 from message %2."
++				).arg(channel->id.value
++				).arg(msgId.bare));
++			return MTP_inputChannelFromMessage(
++				*peer,
++				MTP_int(msgId.bare),
++				MTP_long(peerToChannel(channel->id).bare));
++		}
++	}
++	return channel->inputChannel();
++}
++
++bool ResolveMinPeerFirst(not_null<PeerData*> peer, Fn<void()> retry) {
++	if (!Minimal(peer) || !(peer->isUser() || peer->isChannel())) {
++		return false;
++	}
++	auto msgId = MsgId();
++	if (ContextPeer(peer, msgId)) {
++		return false;
++	}
++	return Resolve(peer, std::move(retry));
++}
++
++bool ResolveMinPeerAfterFail(not_null<PeerData*> peer, Fn<void()> retry) {
++	if (!(peer->isUser() || peer->isChannel())) {
++		return false;
++	}
++	if (SessionContexts(&peer->session()).remove(peer->id)) {
++		LOG(("Tele Min Peers: loading %1 from a message failed."
++			).arg(peer->id.value));
++	}
++	return Minimal(peer) && Resolve(peer, std::move(retry));
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_min_peers.h b/Telegram/SourceFiles/tele/tele_min_peers.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..17c8c5c6a5453c40491275badc3093476e36b2f5
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_min_peers.h
+@@ -0,0 +1,20 @@
++#pragma once
++
++class ChannelData;
++class HistoryItem;
++class PeerData;
++class UserData;
++
++namespace Tele {
++
++void RememberMinPeers(not_null<HistoryItem*> item);
++[[nodiscard]] MTPInputUser FullInputUser(not_null<UserData*> user);
++[[nodiscard]] MTPInputChannel FullInputChannel(not_null<ChannelData*> channel);
++[[nodiscard]] bool ResolveMinPeerFirst(
++	not_null<PeerData*> peer,
++	Fn<void()> retry);
++[[nodiscard]] bool ResolveMinPeerAfterFail(
++	not_null<PeerData*> peer,
++	Fn<void()> retry);
++
++} // namespace Tele

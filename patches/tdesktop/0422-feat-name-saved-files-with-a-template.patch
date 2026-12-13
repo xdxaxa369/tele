@@ -1,0 +1,1748 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Fri, 11 Dec 2026 14:41:58 +0300
+Subject: [PATCH] feat: name saved files with a template
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ Telegram/Resources/tele/translations/ru.json  |  15 +
+ Telegram/Resources/tele/translations/uk.json  |  15 +
+ Telegram/SourceFiles/data/data_document.cpp   |  11 +
+ .../SourceFiles/data/data_document_media.cpp  |   1 +
+ .../history/history_inner_widget.cpp          |  12 +-
+ .../view/history_view_context_menu.cpp        |  15 +-
+ .../media/view/media_view_overlay_widget.cpp  |  93 ++++-
+ .../menu/menu_item_download_files.cpp         |  13 +
+ .../SourceFiles/settings/settings_tele.cpp    |  34 ++
+ Telegram/SourceFiles/storage/file_upload.cpp  |   2 +-
+ .../tele/tele_download_folders.cpp            |  10 +-
+ .../SourceFiles/tele/tele_download_folders.h  |   4 +
+ Telegram/SourceFiles/tele/tele_file_names.cpp | 371 ++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_file_names.h   |  59 +++
+ Telegram/SourceFiles/tele/tele_options.cpp    |  22 ++
+ Telegram/SourceFiles/tele/tele_options.h      |   3 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |  10 +
+ Telegram/SourceFiles/tele/tele_title_box.cpp  | 229 ++++++++++-
+ Telegram/SourceFiles/tele/tele_title_box.h    |  33 ++
+ .../SourceFiles/tele/tele_title_template.cpp  |  47 ++-
+ .../SourceFiles/tele/tele_title_template.h    |   8 +
+ 22 files changed, 957 insertions(+), 52 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_file_names.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_file_names.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index d84f5c0153a72381369711f09dfc50a4f7cfab27..2b8c7ac4405f63303c1aa9a5c6977b2131072c62 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3219,6 +3219,8 @@ PRIVATE
+     tele/tele_field_resize.h
+     tele/tele_file_dialog.cpp
+     tele/tele_file_dialog.h
++    tele/tele_file_names.cpp
++    tele/tele_file_names.h
+     tele/tele_flood_wait.h
+     tele/tele_folders.cpp
+     tele/tele_folders.h
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index 5248cb95747e6e5df9e8b22031f8febfc5a719ee..1c19673c317e23ee7817968ac975d016fa5d606a 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -507,6 +507,7 @@
+ 		": zlib couldn't start": ": не удалось запустить zlib",
+ 		": zlib failed": ": ошибка zlib",
+ 		":dd MMM": ":dd MMM",
++		":h-mm ap": ":h-mm ap",
+ 		":h:mm ap": ":h:mm ap",
+ 		"A +N pill next to Money in the main menu until you open it.": "Метка +N рядом с Money в главном меню, пока вы его не откроете.",
+ 		"A chat's menu can pick its own folder.": "В меню чата можно выбрать свою папку.",
+@@ -566,6 +567,7 @@
+ 		"Alias item in chat menus": "Псевдоним в меню чатов",
+ 		"Aliases": "Псевдонимы",
+ 		"Aliases, custom names, ignored users, ghost chats and backgrounds, tied to specific chats.": "Псевдонимы, свои имена, игнорируемые пользователи, чаты в режиме призрака и фоны, привязанные к конкретным чатам.",
++		"Alice": "Alice",
+ 		"All": "Все",
+ 		"All chats": "Все чаты",
+ 		"All gifts": "Все подарки",
+@@ -661,6 +663,8 @@
+ 		"Buy %1 gift for ": "Купить %1 подарок за ",
+ 		"Buy %1 gifts for ": "Купить подарки (%1) за ",
+ 		"Buying gifts": "Покупка подарков",
++		"CONIN$": "CONIN$",
++		"CONOUT$": "CONOUT$",
+ 		"CSV (*.csv);;": "CSV (*.csv);;",
+ 		"Calculate with calcmula.app": "Считать через calcmula.app",
+ 		"Call": "Позвонить",
+@@ -770,6 +774,7 @@
+ 		"Click a cell to set any gift, drag gifts to reorder them, right-click for more.": "Нажмите на ячейку, чтобы поставить любой подарок; перетаскивайте подарки, чтобы поменять порядок; правый клик — другие действия.",
+ 		"Click a reaction to change it, drag to reorder.": "Нажмите на реакцию, чтобы заменить её, или перетащите, чтобы изменить порядок.",
+ 		"Click a row to switch it. Still reveals you: %1.": "Нажмите на строку, чтобы переключить её. Вас всё ещё выдают: %1.",
++		"Click a variable to insert it, right-click it for other forms. A / makes a subfolder of the download folder. Without an extension the file's own one is added. [ … ] hides its part when a variable inside is empty, doubled brackets are literal. Size is in bytes.": "Нажмите на переменную, чтобы вставить её, правой кнопкой — другие формы. Символ / создаёт вложенную папку в папке загрузок. Если расширения нет, добавится расширение самого файла. [ … ] скрывает свою часть, если переменная внутри пуста, двойные скобки — это сами скобки. Размер указан в байтах.",
+ 		"Click a variable to insert it, right-click it for other forms. Modifiers go after |, left to right: lower, upper, title, cap, short, first, last, max:20, pad:2, k, default:text. [ … ] hides its part when a variable inside is empty or 0, doubled brackets are literal.": "Нажмите на переменную, чтобы вставить её, правой кнопкой — другие формы. Модификаторы пишутся после | и применяются слева направо: lower, upper, title, cap, short, first, last, max:20, pad:2, k, default:text. Часть в [ … ] скрывается, если переменная внутри пуста или равна 0, двойные скобки выводятся как есть.",
+ 		"Click again to send": "Нажмите ещё раз, чтобы отправить",
+ 		"Click it to copy.": "Нажмите, чтобы скопировать.",
+@@ -1023,6 +1028,7 @@
+ 		"Do you want to disable DEBUG logs?": "Отключить отладочные журналы?",
+ 		"Do you want to enable DEBUG logs?\n\nAll network events will be logged.": "Включить отладочные журналы?\n\nВ них будут записываться все сетевые события.",
+ 		"Docked media as album grid": "Прикреплённые медиа сеткой альбома",
++		"Document": "Документ",
+ 		"Don't ask again for trusted mini apps": "Больше не спрашивать для доверенных мини-приложений",
+ 		"Don't count this account": "Не учитывать непрочитанные этого аккаунта",
+ 		"Don't go online": "Не появляться в сети",
+@@ -1118,6 +1124,7 @@
+ 		"Favorites": "Избранное",
+ 		"Favorites and history": "Избранное и история",
+ 		"File": "Файл",
++		"File name template": "Шаблон имени файла",
+ 		"Files": "Файлы",
+ 		"Files in one chat still go one after another.": "Файлы в одном чате по-прежнему загружаются по очереди.",
+ 		"Files moved to recently discarded drafts.": "Файлы перемещены в удалённые черновики.",
+@@ -1154,6 +1161,7 @@
+ 		"Freeze report #%1 sent": "Отчёт о зависании #%1 отправлен",
+ 		"Freeze report sent": "Отчёт о зависании отправлен",
+ 		"Friend": "Друг",
++		"Friends": "Friends",
+ 		"From": "От",
+ 		"From %1": "От %1",
+ 		"From a chat's menu, in chats where you can't unpin.": "Через меню чата там, где вы не можете открепить сообщения.",
+@@ -1200,6 +1208,7 @@
+ 		"Group": "Группа",
+ 		"Group items": "Группировать",
+ 		"Groups and channels you own are skipped.": "Группы и каналы, где вы владелец, будут пропущены.",
++		"HH-mm-ss": "HH-mm-ss",
+ 		"HH:mm": "HH:mm",
+ 		"HH:mm:ss": "HH:mm:ss",
+ 		"HH:mm:ss.zzz": "HH:mm:ss.zzz",
+@@ -1496,6 +1505,7 @@
+ 		"Name item in chat menus": "Пункт «Переименовать для себя» в меню чатов",
+ 		"Name only you see": "Имя, которое видите только вы",
+ 		"Names and badges": "Имена и значки",
++		"Names and sorts downloaded files, empty keeps Telegram's names.": "Задаёт имена и папки скачанных файлов, пустой шаблон оставляет имена Telegram.",
+ 		"Names instead of phone numbers in chats": "Имена вместо номеров телефонов в чатах",
+ 		"Need attention": "Требуют внимания",
+ 		"Needs tele %1 or newer.": "Нужен tele %1 или новее.",
+@@ -1672,6 +1682,7 @@
+ 		"People": "Люди",
+ 		"People lists": "Списки людей",
+ 		"Permissions": "Разрешения",
++		"Photo": "Фото",
+ 		"Phrase": "Фраза",
+ 		"Pick a collection first.": "Сначала выберите коллекцию.",
+ 		"Pick a collection on the left and press upgrade.": "Выберите коллекцию слева и нажмите «Улучшить».",
+@@ -2240,6 +2251,8 @@
+ 		"Telegram settings are skipped, they can't be read.": "Настройки Telegram пропущены: их не удалось прочитать.",
+ 		"Telegram settings are skipped, they're from a newer Telegram.": "Настройки Telegram пропущены: они из более новой версии Telegram.",
+ 		"Telegram settings will change after a restart.": "Настройки Telegram изменятся после перезапуска.",
++		"Telegram's name": "имя Telegram",
++		"Telegram's own names": "Имена Telegram",
+ 		"Telegram.lnk": "Telegram.lnk",
+ 		"Template": "Шаблон",
+ 		"Test a link": "Проверить ссылку",
+@@ -2600,6 +2613,7 @@
+ 		"[This file couldn't be verified]": "[Не удалось проверить этот файл]",
+ 		"[This media isn't supported in tele yet]": "[Этот медиафайл пока не поддерживается в tele]",
+ 		"[worker ": "[worker ",
++		"[{sender} - ]{name}": "[{sender} - ]{name}",
+ 		"[{status} · ]{chat|max:30}": "[{status} · ]{chat|max:30}",
+ 		"\\b(class|struct) ": "\\b(class|struct) ",
+ 		"a decoration is an object": "оформление должно быть объектом",
+@@ -3088,6 +3102,7 @@
+ 		"zip error %1": "ошибка zip %1",
+ 		"{app} is the chosen program, {url} the original link, {uri} the app link, quote paths with spaces.": "{app} — выбранная программа, {url} — исходная ссылка, {uri} — ссылка для приложения; пути с пробелами берите в кавычки.",
+ 		"{chat|max:40}[ ({chat_unread|k})] – tele": "{chat|max:40}[ ({chat_unread|k})] – tele",
++		"{date} {time} {name}": "{date} {time} {name}",
+ 		"{name}[ · {unread} unread]": "{name}[ · {unread} непрочитанных]",
+ 		"{time:HH:mm} · {weekday|short}": "{time:HH:mm} · {weekday|short}",
+ 		"{weekday|short|lower} {day} {month|short|lower} · {time}": "{weekday|short|lower} {day} {month|short|lower} · {time}"
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index b31655cb0e66414b7adf0e86a4da25f056985aab..0d58227d2f1855e95aee7dc827f6132c41c449ae 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -507,6 +507,7 @@
+ 		": zlib couldn't start": ": не вдалося запустити zlib",
+ 		": zlib failed": ": помилка zlib",
+ 		":dd MMM": ":dd MMM",
++		":h-mm ap": ":h-mm ap",
+ 		":h:mm ap": ":h:mm ap",
+ 		"A +N pill next to Money in the main menu until you open it.": "Позначка +N поруч із Money в головному меню, доки ви його не відкриєте.",
+ 		"A chat's menu can pick its own folder.": "У меню чату можна вибрати для нього окрему папку.",
+@@ -566,6 +567,7 @@
+ 		"Alias item in chat menus": "Псевдонім у меню чатів",
+ 		"Aliases": "Псевдоніми",
+ 		"Aliases, custom names, ignored users, ghost chats and backgrounds, tied to specific chats.": "Псевдоніми, імена для мене, ігноровані користувачі, чати в режимі привида й фони, прив'язані до конкретних чатів.",
++		"Alice": "Alice",
+ 		"All": "Усі",
+ 		"All chats": "Усі чати",
+ 		"All gifts": "Усі подарунки",
+@@ -661,6 +663,8 @@
+ 		"Buy %1 gift for ": "Купити %1 подарунок за ",
+ 		"Buy %1 gifts for ": "Купити подарунки (%1) за ",
+ 		"Buying gifts": "Купівля подарунків",
++		"CONIN$": "CONIN$",
++		"CONOUT$": "CONOUT$",
+ 		"CSV (*.csv);;": "CSV (*.csv);;",
+ 		"Calculate with calcmula.app": "Обчислювати через calcmula.app",
+ 		"Call": "Подзвонити",
+@@ -770,6 +774,7 @@
+ 		"Click a cell to set any gift, drag gifts to reorder them, right-click for more.": "Натисніть на клітинку, щоб поставити будь-який подарунок; перетягуйте подарунки, щоб змінити порядок; правий клік — інші дії.",
+ 		"Click a reaction to change it, drag to reorder.": "Натисніть на реакцію, щоб змінити її, перетягніть, щоб змінити порядок.",
+ 		"Click a row to switch it. Still reveals you: %1.": "Натисніть на рядок, щоб перемкнути його. Вас усе ще видають: %1.",
++		"Click a variable to insert it, right-click it for other forms. A / makes a subfolder of the download folder. Without an extension the file's own one is added. [ … ] hides its part when a variable inside is empty, doubled brackets are literal. Size is in bytes.": "Натисніть на змінну, щоб вставити її, правою кнопкою — інші форми. Символ / створює вкладену теку в теці завантажень. Якщо розширення немає, додасться розширення самого файлу. [ … ] ховає свою частину, якщо змінна всередині порожня, подвоєні дужки — це самі дужки. Розмір указано в байтах.",
+ 		"Click a variable to insert it, right-click it for other forms. Modifiers go after |, left to right: lower, upper, title, cap, short, first, last, max:20, pad:2, k, default:text. [ … ] hides its part when a variable inside is empty or 0, doubled brackets are literal.": "Натисніть на змінну, щоб вставити її, правою кнопкою — інші форми. Модифікатори йдуть після |, зліва направо: lower, upper, title, cap, short, first, last, max:20, pad:2, k, default:text. [ … ] приховує свою частину, якщо змінна всередині порожня або дорівнює 0, подвійні дужки виводяться як є.",
+ 		"Click again to send": "Натисніть ще раз, щоб надіслати",
+ 		"Click it to copy.": "Натисніть, щоб скопіювати.",
+@@ -1023,6 +1028,7 @@
+ 		"Do you want to disable DEBUG logs?": "Вимкнути журнали DEBUG?",
+ 		"Do you want to enable DEBUG logs?\n\nAll network events will be logged.": "Увімкнути журнали DEBUG?\n\nУсі мережеві події записуватимуться.",
+ 		"Docked media as album grid": "Прикріплені медіа сіткою альбому",
++		"Document": "Документ",
+ 		"Don't ask again for trusted mini apps": "Не питати знову для довірених міні-застосунків",
+ 		"Don't count this account": "Не враховувати цей акаунт",
+ 		"Don't go online": "Не з'являтися в мережі",
+@@ -1118,6 +1124,7 @@
+ 		"Favorites": "Обране",
+ 		"Favorites and history": "Обране та історія",
+ 		"File": "Файл",
++		"File name template": "Шаблон імені файлу",
+ 		"Files": "Файли",
+ 		"Files in one chat still go one after another.": "Файли в одному чаті все одно надсилаються по черзі.",
+ 		"Files moved to recently discarded drafts.": "Файли переміщено до нещодавно відкинутих чернеток.",
+@@ -1154,6 +1161,7 @@
+ 		"Freeze report #%1 sent": "Звіт про зависання #%1 надіслано",
+ 		"Freeze report sent": "Звіт про зависання надіслано",
+ 		"Friend": "Друг",
++		"Friends": "Friends",
+ 		"From": "Від",
+ 		"From %1": "Від %1",
+ 		"From a chat's menu, in chats where you can't unpin.": "З меню чату, в чатах, де ви не можете відкріпити.",
+@@ -1200,6 +1208,7 @@
+ 		"Group": "Група",
+ 		"Group items": "Згрупувати",
+ 		"Groups and channels you own are skipped.": "Групи й канали, де ви власник, буде пропущено.",
++		"HH-mm-ss": "HH-mm-ss",
+ 		"HH:mm": "HH:mm",
+ 		"HH:mm:ss": "HH:mm:ss",
+ 		"HH:mm:ss.zzz": "HH:mm:ss.zzz",
+@@ -1496,6 +1505,7 @@
+ 		"Name item in chat menus": "Пункт імені в меню чатів",
+ 		"Name only you see": "Ім'я, яке бачите лише ви",
+ 		"Names and badges": "Імена та значки",
++		"Names and sorts downloaded files, empty keeps Telegram's names.": "Задає імена й теки завантажених файлів, порожній шаблон залишає імена Telegram.",
+ 		"Names instead of phone numbers in chats": "Імена замість номерів телефонів у чатах",
+ 		"Need attention": "Потребують уваги",
+ 		"Needs tele %1 or newer.": "Потрібен tele %1 або новіший.",
+@@ -1672,6 +1682,7 @@
+ 		"People": "Люди",
+ 		"People lists": "Списки людей",
+ 		"Permissions": "Дозволи",
++		"Photo": "Фото",
+ 		"Phrase": "Фраза",
+ 		"Pick a collection first.": "Спершу виберіть колекцію.",
+ 		"Pick a collection on the left and press upgrade.": "Виберіть колекцію ліворуч і натисніть «Покращити».",
+@@ -2240,6 +2251,8 @@
+ 		"Telegram settings are skipped, they can't be read.": "Налаштування Telegram пропущено: їх не вдалося прочитати.",
+ 		"Telegram settings are skipped, they're from a newer Telegram.": "Налаштування Telegram пропущено: вони з новішої версії Telegram.",
+ 		"Telegram settings will change after a restart.": "Налаштування Telegram зміняться після перезапуску.",
++		"Telegram's name": "ім’я Telegram",
++		"Telegram's own names": "Імена Telegram",
+ 		"Telegram.lnk": "Telegram.lnk",
+ 		"Template": "Шаблон",
+ 		"Test a link": "Перевірити посилання",
+@@ -2600,6 +2613,7 @@
+ 		"[This file couldn't be verified]": "[Не вдалося перевірити цей файл]",
+ 		"[This media isn't supported in tele yet]": "[Цей медіафайл поки не підтримується в tele]",
+ 		"[worker ": "[worker ",
++		"[{sender} - ]{name}": "[{sender} - ]{name}",
+ 		"[{status} · ]{chat|max:30}": "[{status} · ]{chat|max:30}",
+ 		"\\b(class|struct) ": "\\b(class|struct) ",
+ 		"a decoration is an object": "оформлення — це об'єкт",
+@@ -3088,6 +3102,7 @@
+ 		"zip error %1": "помилка zip %1",
+ 		"{app} is the chosen program, {url} the original link, {uri} the app link, quote paths with spaces.": "{app} — вибрана програма, {url} — початкове посилання, {uri} — посилання для застосунку; шляхи з пробілами беріть у лапки.",
+ 		"{chat|max:40}[ ({chat_unread|k})] – tele": "{chat|max:40}[ ({chat_unread|k})] – tele",
++		"{date} {time} {name}": "{date} {time} {name}",
+ 		"{name}[ · {unread} unread]": "{name}[ · {unread} непрочитаних]",
+ 		"{time:HH:mm} · {weekday|short}": "{time:HH:mm} · {weekday|short}",
+ 		"{weekday|short|lower} {day} {month|short|lower} · {time}": "{weekday|short|lower} {day} {month|short|lower} · {time}"
+diff --git a/Telegram/SourceFiles/data/data_document.cpp b/Telegram/SourceFiles/data/data_document.cpp
+index 78cb93381cf2d01c3db4ac05e6339f90920ea9c8..8996a4c3235ffdad1b9672775b46fc53b5e78aee 100644
+--- a/Telegram/SourceFiles/data/data_document.cpp
++++ b/Telegram/SourceFiles/data/data_document.cpp
+@@ -42,6 +42,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/boxes/confirm_box.h"
+ #include "window/window_session_controller.h"
+ #include "tele/tele_download_folders.h"
++#include "tele/tele_file_names.h"
+ #include "tele/tele_download_paths.h"
+ #include "tele/secret/secret_chats.h"
+ #include "tele/tele_sticker_truth.h"
+@@ -131,6 +132,13 @@ QString FileNameUnsafe(
+ 		bool savingAs,
+ 		const QDir &dir) {
+ 	name = base::FileNameFromUserString(name);
++	auto subfolders = QString();
++	if (const auto templated = Tele::TemplatedFileName(session, name, prefix);
++		!templated.isEmpty()) {
++		const auto slash = templated.lastIndexOf('/');
++		subfolders = templated.left(slash + 1);
++		name = templated.mid(slash + 1);
++	}
+ 	const auto toDirectory = !savingAs && (dir.path() != u"."_q);
+ 	if (savingAs
+ 		|| (Core::App().settings().askDownloadPath() && !toDirectory)) {
+@@ -193,6 +201,7 @@ QString FileNameUnsafe(
+ 		path = Tele::ChatDownloadPath(session, path);
+ 	}
+ 	if (path.isEmpty()) return QString();
++	path += subfolders;
+ 	if (name.isEmpty()) name = u".unknown"_q;
+ 	if (name.at(0) == QChar::fromLatin1('.')) {
+ 		if (!QDir().exists(path)) QDir().mkpath(path);
+@@ -250,6 +259,8 @@ QString DocumentFileNameForSave(
+ 		bool forceSavingAs,
+ 		const QString &already,
+ 		const QDir &dir) {
++	const auto subject = Tele::FileNameSubject(
++		const_cast<DocumentData*>(data.get()));
+ 	const auto toDirectory = !forceSavingAs && (dir.path() != u"."_q);
+ 	const auto alreadySavingFilename = data->loadingFilePath();
+ 	if (!alreadySavingFilename.isEmpty()
+diff --git a/Telegram/SourceFiles/data/data_document_media.cpp b/Telegram/SourceFiles/data/data_document_media.cpp
+index 897c48bc8f0ce577ac5f652f7622cc673e3a41ed..99081d707bfebe2fd6c1f516f2eef62197dece78 100644
+--- a/Telegram/SourceFiles/data/data_document_media.cpp
++++ b/Telegram/SourceFiles/data/data_document_media.cpp
+@@ -361,6 +361,7 @@ void DocumentMedia::automaticLoad(
+ 		return;
+ 	}
+ 	const auto indata = _owner->filename();
++	const auto nameItem = Tele::FileNameItem(origin);
+ 	const auto filename = toCache
+ 		? QString()
+ 		: DocumentFileNameForSave(_owner);
+diff --git a/Telegram/SourceFiles/history/history_inner_widget.cpp b/Telegram/SourceFiles/history/history_inner_widget.cpp
+index 1c83fdcf3c067e5eb4f81df9e3382bb7ddf6ff07..df886e526c99eefab63c429261f20dae315cdac1 100644
+--- a/Telegram/SourceFiles/history/history_inner_widget.cpp
++++ b/Telegram/SourceFiles/history/history_inner_widget.cpp
+@@ -135,6 +135,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "window/window_peer_menu.h"
+ #include "window/window_session_controller.h"
+ #include "tele/scripting/tele_script_local.h"
++#include "tele/tele_file_names.h"
+ #include "tele/tele_restrict.h"
+ #include "tele/tele_bookmarks.h"
+ #include "tele/tele_button_payload.h"
+@@ -3338,6 +3339,7 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
+ 		const auto itemId = item ? item->fullId() : FullMsgId();
+ 		if (!photo->isNull() && media && media->loaded() && !hasCopyMediaRestriction(item)) {
+ 			_menu->addAction(tr::lng_context_save_image(tr::now), base::fn_delayed(st::defaultDropdownMenu.menu.ripple.hideDuration, this, [=] {
++				const auto nameItem = Tele::FileNameItem(itemId);
+ 				savePhotoToFile(photo);
+ 			}), &st::menuIconSaveImage);
+ 			_menu->addAction(tr::lng_context_copy_image(tr::now), [=] {
+@@ -4350,7 +4352,15 @@ void HistoryInner::savePhotoToFile(not_null<PhotoData*> photo) {
+ 		this,
+ 		tr::lng_save_photo(tr::now),
+ 		filter,
+-		filedialogDefaultName(u"photo"_q, u".jpg"_q),
++		[&] {
++			const auto templated = Tele::TemplatedPhotoDialogPath(
++				photo,
++				Tele::CurrentFileNameItem(),
++				u".jpg"_q);
++			return templated.isEmpty()
++				? filedialogDefaultName(u"photo"_q, u".jpg"_q)
++				: templated;
++		}(),
+ 		crl::guard(this, [=](const QString &result) {
+ 			if (!result.isEmpty()) {
+ 				media->saveToFile(result);
+diff --git a/Telegram/SourceFiles/history/view/history_view_context_menu.cpp b/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
+index dfbb82cc10f2272fe7766de78a4bffa3828219fe..5bab80500dc63fd7715d2b06a1f15faeeaea2bc9 100644
+--- a/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
+@@ -117,6 +117,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "window/window_peer_menu_contact.h"
+ #include "window/window_session_controller.h"
+ #include "tele/secret/secret_chats.h"
++#include "tele/tele_file_names.h"
+ #include "tele/tele_restrict.h"
+ #include "tele/tele_bookmarks.h"
+ #include "tele/tele_button_payload.h"
+@@ -337,7 +338,7 @@ bool HasEditMessageAction(
+ 	return true;
+ }
+ 
+-void SavePhotoToFile(not_null<PhotoData*> photo) {
++void SavePhotoToFile(not_null<PhotoData*> photo, FullMsgId item) {
+ 	const auto media = photo->activeMediaView();
+ 	if (photo->isNull() || !media || !media->loaded()) {
+ 		return;
+@@ -348,7 +349,15 @@ void SavePhotoToFile(not_null<PhotoData*> photo) {
+ 		Core::App().getFileDialogParent(),
+ 		tr::lng_save_photo(tr::now),
+ 		u"JPEG Image (*.jpg);;"_q + FileDialog::AllFilesFilter(),
+-		filedialogDefaultName(u"photo"_q, u".jpg"_q),
++		[&] {
++			const auto templated = Tele::TemplatedPhotoDialogPath(
++				photo,
++				item,
++				u".jpg"_q);
++			return templated.isEmpty()
++				? filedialogDefaultName(u"photo"_q, u".jpg"_q)
++				: templated;
++		}(),
+ 		crl::guard(&photo->session(), [=](const QString &result) {
+ 			if (!result.isEmpty()) {
+ 				media->saveToFile(result);
+@@ -389,7 +398,7 @@ void AddPhotoActions(
+ 			base::fn_delayed(
+ 				st::defaultDropdownMenu.menu.ripple.hideDuration,
+ 				&photo->session(),
+-				[=] { SavePhotoToFile(photo); }),
++				[=] { SavePhotoToFile(photo, contextId); }),
+ 			&st::menuIconSaveImage);
+ 		menu->addAction(tr::lng_context_copy_image(tr::now), [=] {
+ 			const auto item = photo->owner().message(contextId);
+diff --git a/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp b/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
+index 069ebeb523c021d4f59edd8448e3b3af2b3e73f5..d03bbd73b506bf89f2de6e0fa91f2587a6c275ac 100644
+--- a/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
++++ b/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
+@@ -125,6 +125,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/scripting/tele_script_mediaviewer.h"
+ #include "tele/scripting/tele_script_stories.h"
+ #include "tele/tele_download_folders.h"
++#include "tele/tele_file_names.h"
+ #include "tele/tele_invisible_stories.h"
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_options.h"
+@@ -382,6 +383,39 @@ void RefreshCaptionQuoteCaches(
+ 	pre.icon = withAlpha(mono, Ui::kDefaultOutline3Opacity);
+ }
+ 
++[[nodiscard]] QString PhotoDialogName(
++		not_null<PhotoData*> photo,
++		FullMsgId item,
++		const QString &extension) {
++	const auto templated = Tele::TemplatedPhotoDialogPath(
++		photo,
++		item,
++		extension);
++	return !templated.isEmpty()
++		? templated
++		: filedialogDefaultName(
++			u"photo"_q,
++			extension,
++			QString(),
++			false,
++			photo->date());
++}
++
++[[nodiscard]] QString PhotoSavePath(
++		not_null<PhotoData*> photo,
++		FullMsgId item,
++		const QString &extension,
++		const QString &directory) {
++	const auto templated = Tele::TemplatedPhotoPath(
++		photo,
++		item,
++		extension,
++		directory);
++	return !templated.isEmpty()
++		? templated
++		: filedialogDefaultName(u"photo"_q, extension, directory);
++}
++
+ } // namespace
+ 
+ class OverlayWidget::SponsoredButton : public Ui::RippleButton {
+@@ -3545,6 +3579,9 @@ void OverlayWidget::saveAs() {
+ 			}
+ 
+ 			const auto document = _document;
++			const auto nameItem = Tele::FileNameItem(
++				_message ? _message->fullId() : FullMsgId());
++			const auto nameSubject = Tele::FileNameSubject(_document);
+ 			file = FileNameForSave(
+ 				_session,
+ 				tr::lng_save_file(tr::now),
+@@ -3603,12 +3640,10 @@ void OverlayWidget::saveAs() {
+ 				_window.get(),
+ 				tr::lng_save_video(tr::now),
+ 				filter,
+-				filedialogDefaultName(
+-					u"photo"_q,
+-					u".mp4"_q,
+-					QString(),
+-					false,
+-					_photo->date()),
++				PhotoDialogName(
++					_photo,
++					_message ? _message->fullId() : FullMsgId(),
++					u".mp4"_q),
+ 				crl::guard(_window, [=](const QString &result) {
+ 					QFile f(result);
+ 					if (!result.isEmpty()
+@@ -3638,12 +3673,10 @@ void OverlayWidget::saveAs() {
+ 			_window.get(),
+ 			tr::lng_save_photo(tr::now),
+ 			filter,
+-			filedialogDefaultName(
+-				u"photo"_q,
+-				u".jpg"_q,
+-				QString(),
+-				false,
+-				_photo->date()),
++			PhotoDialogName(
++				_photo,
++				_message ? _message->fullId() : FullMsgId(),
++				u".jpg"_q),
+ 			crl::guard(_window, [=](const QString &result) {
+ 				if (!result.isEmpty() && _photo == photo) {
+ 					media->saveToFile(result);
+@@ -3729,11 +3762,25 @@ void OverlayWidget::downloadMedia() {
+ 	if (_document) {
+ 		const auto &location = _document->location(true);
+ 		if (location.accessEnable()) {
+-			if (!QDir().exists(path)) QDir().mkpath(path);
+-			toName = filedialogNextFilename(
+-				base::FileNameFromUserString(_document->filename()),
+-				location.name(),
+-				path);
++			auto folder = path;
++			auto leaf = base::FileNameFromUserString(_document->filename());
++			{
++				const auto nameItem = Tele::FileNameItem(
++					_message ? _message->fullId() : FullMsgId());
++				const auto nameSubject = Tele::FileNameSubject(_document);
++				const auto templated = Tele::TemplatedFileName(
++					&_document->session(),
++					leaf,
++					u"doc"_q);
++				if (!templated.isEmpty()) {
++					const auto slash = templated.lastIndexOf('/');
++					folder = (path.endsWith('/') ? path : (path + '/'))
++						+ templated.left(slash + 1);
++					leaf = templated.mid(slash + 1);
++				}
++			}
++			if (!QDir().exists(folder)) QDir().mkpath(folder);
++			toName = filedialogNextFilename(leaf, location.name(), folder);
+ 			if (!toName.isEmpty() && toName != location.name()) {
+ 				QFile(toName).remove();
+ 				if (!QFile(location.name()).copy(toName)) {
+@@ -3784,7 +3831,11 @@ void OverlayWidget::downloadMedia() {
+ 			if (!QDir().exists(path)) {
+ 				QDir().mkpath(path);
+ 			}
+-			toName = filedialogDefaultName(u"photo"_q, u".mp4"_q, path);
++			toName = PhotoSavePath(
++				_photo,
++				_message ? _message->fullId() : FullMsgId(),
++				u".mp4"_q,
++				path);
+ 			if (!_photoMedia->saveToFile(toName)) {
+ 				toName = QString();
+ 			}
+@@ -3800,7 +3851,11 @@ void OverlayWidget::downloadMedia() {
+ 			if (!QDir().exists(path)) {
+ 				QDir().mkpath(path);
+ 			}
+-			toName = filedialogDefaultName(u"photo"_q, u".jpg"_q, path);
++			toName = PhotoSavePath(
++				_photo,
++				_message ? _message->fullId() : FullMsgId(),
++				u".jpg"_q,
++				path);
+ 			const auto saved = _photoMedia->saveToFile(toName);
+ 			if (!saved) {
+ 				toName = QString();
+diff --git a/Telegram/SourceFiles/menu/menu_item_download_files.cpp b/Telegram/SourceFiles/menu/menu_item_download_files.cpp
+index 527b955aad7e000c87d930922176a64818c80167..ad2b71b10b45ca55d5714f1e4e79e9ccc540baa2 100644
+--- a/Telegram/SourceFiles/menu/menu_item_download_files.cpp
++++ b/Telegram/SourceFiles/menu/menu_item_download_files.cpp
+@@ -25,6 +25,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "main/main_session.h"
+ #include "storage/storage_account.h"
+ #include "tele/tele_download_folders.h"
++#include "tele/tele_file_names.h"
+ #include "tele/tele_protected.h"
+ #include "ui/toast/toast.h"
+ #include "ui/widgets/popup_menu.h"
+@@ -150,6 +151,17 @@ void AddAction(
+ 
+ 		const auto saveToFiles = [=] {
+ 			const auto fullPath = [&](int i) {
++				if (views.size() == photos.size()) {
++					const auto &[photo, fullId] = photos[i - 1];
++					const auto templated = Tele::TemplatedPhotoPath(
++						photo,
++						fullId,
++						u".jpg"_q,
++						path);
++					if (!templated.isEmpty()) {
++						return templated;
++					}
++				}
+ 				return filedialogDefaultName(
+ 					u"photo_"_q + QString::number(i),
+ 					u".jpg"_q,
+@@ -221,6 +233,7 @@ void AddAction(
+ 					document->save(origin, loading);
+ 					continue;
+ 				}
++				const auto nameItem = Tele::FileNameItem(origin);
+ 				auto path = DocumentFileNameForSave(
+ 					document,
+ 					false,
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index eef4589fd8b14e00408818d495d2c168f8410fc7..cf69a81fd4d64b4e3789af739314861780a37e9b 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -1446,6 +1446,39 @@ void AddTitle(SectionBuilder &builder) {
+ 	AddAbout(builder, windowOption.id(), windowDescription);
+ }
+ 
++void AddFileNameTemplate(SectionBuilder &builder) {
++	const auto &option = base::options::lookup<QString>(
++		::Tele::kOptionFileNameTemplate);
++	const auto controller = builder.controller();
++	const auto description = ::Tele::Lower(option.description());
++	const auto button = AddButton(builder, {
++		.id = option.id(),
++		.title = rpl::single(::Tele::Lower(option.name())),
++		.st = &st::settingsButtonNoIcon,
++		.label = ::Tele::FileNameTemplateValue(
++		) | rpl::map([](const QString &text) {
++			return text.isEmpty() ? ::Tele::Lower(u"off"_q) : text;
++		}),
++		.onClick = [=] {
++			controller->show(Box(
++				::Tele::FileNameTemplateBox,
++				&controller->window()));
++		},
++		.keywords = {
++			description,
++			option.name(),
++			u"download"_q,
++			u"save"_q,
++			u"folder"_q,
++			u"rename"_q,
++		},
++	});
++	if (button) {
++		SetupLink(button, option.id());
++	}
++	AddAbout(builder, option.id(), description);
++}
++
+ [[nodiscard]] QString MenuRowId(const QString &menu) {
+ 	return u"tele-menu-"_q + menu;
+ }
+@@ -3272,6 +3305,7 @@ void FillChats(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionQuickView,
+ 		{ u"json"_q, u"csv"_q, u"log"_q, u"code"_q, u"preview"_q, u"markdown"_q });
++	AddFileNameTemplate(builder);
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Ads"_q);
+ 	AddOptionToggle(
+diff --git a/Telegram/SourceFiles/storage/file_upload.cpp b/Telegram/SourceFiles/storage/file_upload.cpp
+index 16f9875ac93095c8eaf03f875d6371244391606c..419ac12554ba6695c20425acf506b434a16f71a2 100644
+--- a/Telegram/SourceFiles/storage/file_upload.cpp
++++ b/Telegram/SourceFiles/storage/file_upload.cpp
+@@ -376,7 +376,7 @@ void Uploader::upload(
+ 			&& !document->forbidsFileSave()
+ 			&& !document->useStreamingLoader()
+ 			&& Core::App().canSaveFileWithoutAskingForPath()) {
+-			const auto chat = Tele::DownloadChat(itemId.peer);
++			const auto chat = Tele::DownloadChat(itemId);
+ 			const auto path = DocumentFileNameForSave(document);
+ 			if (!path.isEmpty()) {
+ 				auto f = QFile(path);
+diff --git a/Telegram/SourceFiles/tele/tele_download_folders.cpp b/Telegram/SourceFiles/tele/tele_download_folders.cpp
+index 94a4f8574778953cbff2f962ab063cecc3e66a7f..ca655bc103bddf48a0581af891386c8db2de583c 100644
+--- a/Telegram/SourceFiles/tele/tele_download_folders.cpp
++++ b/Telegram/SourceFiles/tele/tele_download_folders.cpp
+@@ -316,13 +316,19 @@ void ChooseFolder(
+ } // namespace
+ 
+ DownloadChat::DownloadChat(PeerId peer)
+-: _was(std::exchange(CurrentChat, peer)) {
++: _was(std::exchange(CurrentChat, peer))
++, _item(CurrentFileNameItem()) {
++}
++
++DownloadChat::DownloadChat(FullMsgId item)
++: _was(std::exchange(CurrentChat, item.peer))
++, _item(item) {
+ }
+ 
+ DownloadChat::DownloadChat(const Data::FileOrigin &origin)
+ : DownloadChat([&] {
+ 	const auto message = std::get_if<Data::FileOriginMessage>(&origin.data);
+-	return message ? message->peer : PeerId();
++	return message ? *message : FullMsgId();
+ }()) {
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_download_folders.h b/Telegram/SourceFiles/tele/tele_download_folders.h
+index 5cbcaba39ba87eafc097ffe99f6ac829839bd76e..322ba942a897c4b9e12c3b412033b921d3573126 100644
+--- a/Telegram/SourceFiles/tele/tele_download_folders.h
++++ b/Telegram/SourceFiles/tele/tele_download_folders.h
+@@ -1,5 +1,7 @@
+ #pragma once
+ 
++#include "tele/tele_file_names.h"
++
+ class DocumentData;
+ class FileLoader;
+ class PeerData;
+@@ -25,6 +27,7 @@ namespace Tele {
+ class DownloadChat final {
+ public:
+ 	explicit DownloadChat(PeerId peer);
++	explicit DownloadChat(FullMsgId item);
+ 	explicit DownloadChat(const Data::FileOrigin &origin);
+ 	DownloadChat(const DownloadChat &) = delete;
+ 	DownloadChat &operator=(const DownloadChat &) = delete;
+@@ -32,6 +35,7 @@ public:
+ 
+ private:
+ 	PeerId _was;
++	FileNameItem _item;
+ 
+ };
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_file_names.cpp b/Telegram/SourceFiles/tele/tele_file_names.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..94301b1dfdcf2db17de98ce6eaa89fc69467432a
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_file_names.cpp
+@@ -0,0 +1,371 @@
++#include "tele/tele_file_names.h"
++
++#include "base/unixtime.h"
++#include "data/data_document.h"
++#include "data/data_file_origin.h"
++#include "data/data_peer.h"
++#include "data/data_photo.h"
++#include "data/data_session.h"
++#include "history/history.h"
++#include "history/history_item.h"
++#include "lang/lang_keys.h"
++#include "main/main_session.h"
++#include "platform/platform_file_utilities.h"
++#include "settings.h"
++#include "tele/tele_download_paths.h"
++#include "tele/tele_options.h"
++#include "tele/tele_title_template.h"
++
++#include <QtCore/QDir>
++#include <QtCore/QFileInfo>
++
++namespace Tele {
++namespace {
++
++constexpr auto kMaxPartLength = 120;
++constexpr auto kMaxLeafLength = 180;
++constexpr auto kMaxExtensionLength = 16;
++
++FullMsgId CurrentItem;
++DocumentData *CurrentDocument = nullptr;
++
++struct Values {
++	QString name;
++	QString extension;
++	QString type;
++	QString chat;
++	QString sender;
++	QString id;
++	QDateTime date;
++	int64 size = 0;
++};
++
++[[nodiscard]] QString Safe(const QString &text) {
++	const auto illegal = u"<>:\"/\\|?*"_q;
++	auto result = QString();
++	result.reserve(text.size());
++	for (const auto &ch : text) {
++		const auto category = ch.category();
++		if (ch.unicode() < 0x20
++			|| category == QChar::Other_Control
++			|| category == QChar::Other_Format) {
++			continue;
++		}
++		result.append(illegal.contains(ch) ? QChar('_') : ch);
++	}
++	return result;
++}
++
++[[nodiscard]] bool IsReservedName(const QString &name) {
++	const auto base = name.section('.', 0, 0).trimmed().toUpper();
++	if (base == u"CON"_q
++		|| base == u"PRN"_q
++		|| base == u"AUX"_q
++		|| base == u"NUL"_q
++		|| base == u"CONIN$"_q
++		|| base == u"CONOUT$"_q) {
++		return true;
++	}
++	const auto digit = (base.size() == 4) ? base[3] : QChar();
++	return (base.startsWith(u"COM"_q) || base.startsWith(u"LPT"_q))
++		&& ((digit >= QChar('0') && digit <= QChar('9'))
++			|| digit == QChar(0x00B9)
++			|| digit == QChar(0x00B2)
++			|| digit == QChar(0x00B3));
++}
++
++[[nodiscard]] QString CleanPart(QString part, int limit) {
++	part = Safe(part);
++	if (part.size() > limit) {
++		part.truncate(limit);
++		if (part.at(part.size() - 1).isHighSurrogate()) {
++			part.chop(1);
++		}
++	}
++	auto from = 0;
++	while (from < part.size() && part[from] == QChar('.')) {
++		++from;
++	}
++	auto till = int(part.size());
++	while (till > from
++		&& (part[till - 1] == QChar('.') || part[till - 1].isSpace())) {
++		--till;
++	}
++	part = part.mid(from, till - from).trimmed();
++	return IsReservedName(part) ? (part + '_') : part;
++}
++
++[[nodiscard]] QString TypeOf(not_null<DocumentData*> document) {
++	return document->sticker()
++		? u"sticker"_q
++		: document->isVoiceMessage()
++		? u"voice"_q
++		: document->isVideoMessage()
++		? u"round"_q
++		: document->isAnimation()
++		? u"gif"_q
++		: document->isVideoFile()
++		? u"video"_q
++		: document->isAudioFile()
++		? u"audio"_q
++		: u"file"_q;
++}
++
++[[nodiscard]] QString Generated(const QString &prefix) {
++	return prefix + QDateTime::currentDateTime().toString(
++		u"_yyyy-MM-dd_HH-mm-ss"_q);
++}
++
++[[nodiscard]] QString FinishPath(
++		const QString &rendered,
++		const QString &extension) {
++	auto text = rendered.trimmed();
++	text.replace('\\', '/');
++	if (text.isEmpty()
++		|| text.startsWith('/')
++		|| (text.size() >= 2 && text[0].isLetter() && text[1] == ':')) {
++		return QString();
++	}
++	auto parts = QStringList();
++	for (const auto &part : text.split('/')) {
++		const auto trimmed = part.trimmed();
++		if (trimmed.isEmpty() || trimmed == u"."_q) {
++			continue;
++		} else if (trimmed == u".."_q) {
++			return QString();
++		}
++		auto clean = CleanPart(trimmed, kMaxPartLength);
++		if (!clean.isEmpty()) {
++			parts.push_back(std::move(clean));
++		}
++	}
++	if (parts.isEmpty()) {
++		return QString();
++	}
++	auto leaf = CleanPart(parts.takeLast(), kMaxLeafLength);
++	const auto suffix = CleanPart(extension, kMaxExtensionLength);
++	if (QFileInfo(leaf).suffix().isEmpty()
++		&& !suffix.isEmpty()
++		&& extension.size() <= kMaxExtensionLength
++		&& !suffix.contains('.')) {
++		leaf = CleanPart(leaf + '.' + suffix, kMaxLeafLength + 1 + kMaxExtensionLength);
++	}
++	if (leaf.isEmpty()) {
++		return QString();
++	}
++	parts.push_back(leaf);
++	return parts.join('/');
++}
++
++[[nodiscard]] QString RenderPath(
++		const QString &source,
++		const Values &values) {
++	const auto parsed = Titles::Parse(source, Titles::Mode::Files);
++	if (!parsed.errors.isEmpty()) {
++		return QString();
++	}
++	const auto resolve = [&](const Titles::Token &token)
++	-> std::optional<QString> {
++		const auto &name = token.name;
++		const auto &format = token.format;
++		if (name == u"name"_q) {
++			return Safe(values.name);
++		} else if (name == u"ext"_q) {
++			return Safe(values.extension);
++		} else if (name == u"date"_q) {
++			return Safe(values.date.toString(format.isEmpty()
++				? u"yyyy-MM-dd"_q
++				: format));
++		} else if (name == u"time"_q) {
++			return Safe(values.date.toString(format.isEmpty()
++				? u"HH-mm-ss"_q
++				: format));
++		} else if (name == u"chat"_q) {
++			return Safe(values.chat);
++		} else if (name == u"sender"_q) {
++			return Safe(values.sender);
++		} else if (name == u"id"_q) {
++			return values.id;
++		} else if (name == u"type"_q) {
++			return values.type;
++		} else if (name == u"size"_q) {
++			return (values.size > 0)
++				? QString::number(values.size)
++				: QString();
++		}
++		return std::nullopt;
++	};
++	const auto rendered = Titles::Render(parsed.tokens, resolve);
++	return rendered ? FinishPath(*rendered, values.extension) : QString();
++}
++
++void FillFromItem(
++		Values &values,
++		not_null<Main::Session*> session,
++		FullMsgId id) {
++	if (!id) {
++		return;
++	}
++	const auto item = session->data().message(id);
++	if (!item) {
++		return;
++	}
++	values.date = base::unixtime::parse(item->date());
++	const auto peer = item->history()->peer;
++	values.chat = peer->isSelf()
++		? tr::lng_saved_messages(tr::now)
++		: peer->name();
++	if (const auto from = item->from()) {
++		values.sender = from->name();
++	}
++	if (IsServerMsgId(id.msg)) {
++		values.id = QString::number(id.msg.bare);
++	}
++}
++
++[[nodiscard]] QString SaveDirectory(const QString &directory) {
++	return directory.endsWith('/') ? directory : (directory + '/');
++}
++
++[[nodiscard]] QString PhotoRelative(
++		not_null<PhotoData*> photo,
++		FullMsgId item,
++		const QString &extension) {
++	const auto source = FileNameTemplate();
++	if (source.isEmpty()) {
++		return QString();
++	}
++	auto values = Values{
++		.name = Generated(u"photo"_q),
++		.extension = extension.startsWith('.')
++			? extension.mid(1)
++			: extension,
++		.type = u"photo"_q,
++		.date = base::unixtime::parse(photo->date()),
++		.size = photo->imageByteSize(Data::PhotoSize::Large),
++	};
++	FillFromItem(values, &photo->session(), item);
++	return RenderPath(source, values);
++}
++
++} // namespace
++
++FileNameItem::FileNameItem(FullMsgId item)
++: _was(std::exchange(CurrentItem, item)) {
++}
++
++FileNameItem::FileNameItem(const Data::FileOrigin &origin)
++: FileNameItem([&] {
++	const auto message = std::get_if<Data::FileOriginMessage>(&origin.data);
++	return message ? *message : FullMsgId();
++}()) {
++}
++
++FileNameItem::~FileNameItem() {
++	CurrentItem = _was;
++}
++
++FileNameSubject::FileNameSubject(not_null<DocumentData*> document)
++: _was(std::exchange(CurrentDocument, document.get())) {
++}
++
++FileNameSubject::~FileNameSubject() {
++	CurrentDocument = _was;
++}
++
++FullMsgId CurrentFileNameItem() {
++	return CurrentItem;
++}
++
++QString TemplatedFileName(
++		not_null<Main::Session*> session,
++		const QString &name,
++		const QString &prefix) {
++	const auto source = FileNameTemplate();
++	if (source.isEmpty() || (!CurrentItem && !CurrentDocument)) {
++		return QString();
++	}
++	auto values = Values{ .date = QDateTime::currentDateTime() };
++	const auto original = CurrentDocument
++		? CurrentDocument->filename()
++		: name.startsWith('.')
++		? QString()
++		: name;
++	if (original.isEmpty()) {
++		values.name = Generated(prefix);
++		values.extension = name.startsWith('.')
++			? name.mid(1)
++			: QFileInfo(name).suffix();
++	} else {
++		const auto dot = original.lastIndexOf('.');
++		values.name = (dot > 0) ? original.left(dot) : original;
++		values.extension = (dot > 0) ? original.mid(dot + 1) : QString();
++	}
++	if (CurrentDocument) {
++		values.type = TypeOf(CurrentDocument);
++		values.size = CurrentDocument->size;
++	}
++	FillFromItem(values, session, CurrentItem);
++	return RenderPath(source, values);
++}
++
++QString TemplatedPhotoPath(
++		not_null<PhotoData*> photo,
++		FullMsgId item,
++		const QString &extension,
++		const QString &directory) {
++	const auto relative = PhotoRelative(photo, item, extension);
++	if (relative.isEmpty() || directory.isEmpty()) {
++		return QString();
++	}
++	const auto slash = relative.lastIndexOf('/');
++	const auto folder = SaveDirectory(directory)
++		+ ((slash >= 0) ? relative.left(slash + 1) : QString());
++	const auto leaf = relative.mid(slash + 1);
++	if (!QDir().exists(folder) && !QDir().mkpath(folder)) {
++		return QString();
++	}
++	const auto dot = leaf.lastIndexOf('.');
++	const auto base = folder + ((dot > 0) ? leaf.left(dot) : leaf);
++	const auto suffix = (dot > 0) ? leaf.mid(dot) : QString();
++	auto result = base + suffix;
++	for (auto i = 0; Tele::DownloadPathTaken(result); ++i) {
++		result = base + u" (%1)"_q.arg(i + 2) + suffix;
++	}
++	return result;
++}
++
++QString TemplatedPhotoDialogPath(
++		not_null<PhotoData*> photo,
++		FullMsgId item,
++		const QString &extension) {
++	const auto relative = PhotoRelative(photo, item, extension);
++	if (relative.isEmpty()) {
++		return QString();
++	}
++	return SaveDirectory(FileDialogDirectory())
++		+ relative.mid(relative.lastIndexOf('/') + 1);
++}
++
++QString FileDialogDirectory() {
++	if (cDialogLastPath().isEmpty()) {
++		Platform::FileDialog::InitLastPath();
++	}
++	return QDir(cDialogLastPath()).absolutePath();
++}
++
++QString PreviewFileName(const QString &source, bool photo) {
++	auto values = Values{
++		.name = photo ? Generated(u"photo"_q) : u"report"_q,
++		.extension = photo ? u"jpg"_q : u"pdf"_q,
++		.type = photo ? u"photo"_q : u"file"_q,
++		.chat = u"Friends"_q,
++		.sender = u"Alice"_q,
++		.id = u"12345"_q,
++		.date = QDateTime::currentDateTime(),
++		.size = photo ? 128 * 1024 : 482304,
++	};
++	return RenderPath(source, values);
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_file_names.h b/Telegram/SourceFiles/tele/tele_file_names.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..fa8e6cdcf6852d8f486c206d8f26131da66e1508
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_file_names.h
+@@ -0,0 +1,59 @@
++#pragma once
++
++class DocumentData;
++class PhotoData;
++
++namespace Data {
++struct FileOrigin;
++} // namespace Data
++
++namespace Main {
++class Session;
++} // namespace Main
++
++namespace Tele {
++
++class FileNameItem final {
++public:
++	explicit FileNameItem(FullMsgId item);
++	explicit FileNameItem(const Data::FileOrigin &origin);
++	FileNameItem(const FileNameItem &) = delete;
++	FileNameItem &operator=(const FileNameItem &) = delete;
++	~FileNameItem();
++
++private:
++	FullMsgId _was;
++
++};
++
++class FileNameSubject final {
++public:
++	explicit FileNameSubject(not_null<DocumentData*> document);
++	FileNameSubject(const FileNameSubject &) = delete;
++	FileNameSubject &operator=(const FileNameSubject &) = delete;
++	~FileNameSubject();
++
++private:
++	DocumentData *_was = nullptr;
++
++};
++
++[[nodiscard]] FullMsgId CurrentFileNameItem();
++
++[[nodiscard]] QString TemplatedFileName(
++	not_null<Main::Session*> session,
++	const QString &name,
++	const QString &prefix);
++[[nodiscard]] QString TemplatedPhotoPath(
++	not_null<PhotoData*> photo,
++	FullMsgId item,
++	const QString &extension,
++	const QString &directory);
++[[nodiscard]] QString TemplatedPhotoDialogPath(
++	not_null<PhotoData*> photo,
++	FullMsgId item,
++	const QString &extension);
++[[nodiscard]] QString FileDialogDirectory();
++[[nodiscard]] QString PreviewFileName(const QString &source, bool photo);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 1bb45de54706988f40e4a65de00c20fe8656e150..e6cd57b4fe42a699200ac868165bd132b71be2c9 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -106,6 +106,7 @@ const char kOptionIncomingTransfersBadge[] = "tele-money-incoming-badge";
+ const char kOptionEmojiPanelClick[] = "tele-emoji-panel-click";
+ const char kOptionAttachMenuClick[] = "tele-attach-menu-click";
+ const char kOptionPinSets[] = "tele-pin-sets";
++const char kOptionFileNameTemplate[] = "tele-file-name";
+ const char kOptionMediaPastLimit[] = "tele-media-past-limit";
+ const char kOptionStickerFormats[] = "tele-sticker-formats";
+ const char kOptionShowGiftIds[] = "tele-show-gift-ids";
+@@ -932,6 +933,13 @@ base::options::toggle PinSetsOption({
+ 	.description = "Right-click a set in the panel footer.",
+ });
+ 
++base::options::option<QString> FileNameTemplateOption({
++	.id = kOptionFileNameTemplate,
++	.name = "File name template",
++	.description = "Names and sorts downloaded files, empty keeps "
++		"Telegram's names.",
++});
++
+ base::options::toggle MediaPastLimitOption({
+ 	.id = kOptionMediaPastLimit,
+ 	.name = "Saved GIFs and stickers past the limit",
+@@ -2999,6 +3007,20 @@ bool PinSets() {
+ 	return PinSetsOption.value();
+ }
+ 
++QString FileNameTemplate() {
++	return FileNameTemplateOption.value();
++}
++
++rpl::producer<QString> FileNameTemplateValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(
++		FileNameTemplateOption.changes()
++	) | rpl::map([] {
++		return FileNameTemplateOption.value();
++	});
++}
++
+ rpl::producer<> PinSetsChanges() {
+ 	return PinSetsOption.changes();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 094033fa95e7cb7063473cb77aaf76cdbaa196d8..41a16c1b9fd3d664e08d3141ed3bc20fb32286f9 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -101,6 +101,7 @@ extern const char kOptionIncomingTransfersBadge[];
+ extern const char kOptionEmojiPanelClick[];
+ extern const char kOptionAttachMenuClick[];
+ extern const char kOptionPinSets[];
++extern const char kOptionFileNameTemplate[];
+ extern const char kOptionMediaPastLimit[];
+ extern const char kOptionStickerFormats[];
+ extern const char kOptionShowGiftIds[];
+@@ -461,6 +462,8 @@ void SetMoneyHideBalances(bool hidden);
+ [[nodiscard]] bool EmojiPanelClick();
+ [[nodiscard]] bool AttachMenuClick();
+ [[nodiscard]] bool PinSets();
++[[nodiscard]] QString FileNameTemplate();
++[[nodiscard]] rpl::producer<QString> FileNameTemplateValue();
+ [[nodiscard]] rpl::producer<> PinSetsChanges();
+ [[nodiscard]] bool MediaPastLimit();
+ [[nodiscard]] rpl::producer<> MediaPastLimitChanges();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 718623ec96d783599a61e8978c4c620143d09c36..ba389897eb4276dbef941e98c397845e7845fffc 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -46,6 +46,7 @@ enum class Kind : uchar {
+ 	Integer,
+ 	Title,
+ 	WindowTitle,
++	FileName,
+ 	MenuLayouts,
+ 	LinkRewrites,
+ 	ServerUrl,
+@@ -432,6 +433,7 @@ struct Spec {
+ 		Text(kOptionServerUrl, Kind::ServerUrl),
+ 		Text(kOptionTitleTemplate, Kind::Title),
+ 		Text(kOptionWindowTitleTemplate, Kind::WindowTitle),
++		Text(kOptionFileNameTemplate, Kind::FileName),
+ 		Text(kOptionMenuLayouts, Kind::MenuLayouts),
+ 		Text(kOptionLinkRewrites, Kind::LinkRewrites),
+ 		Text(kOptionAppLinks, Kind::AppLinks),
+@@ -844,6 +846,14 @@ void Parser::parseText(const Spec &spec, const QString &value) {
+ 			skip(spec, errors.front());
+ 		}
+ 	} return;
++	case Kind::FileName: {
++		const auto errors = Titles::Parse(value, Titles::Mode::Files).errors;
++		if (errors.isEmpty()) {
++			text(value);
++		} else {
++			skip(spec, errors.front());
++		}
++	} return;
+ 	case Kind::MenuLayouts:
+ 		if (const auto layouts = NormalizeMenuLayouts(value)) {
+ 			text(*layouts);
+diff --git a/Telegram/SourceFiles/tele/tele_title_box.cpp b/Telegram/SourceFiles/tele/tele_title_box.cpp
+index c3f2f6992d49a9e4889b692f93920d5721fd272c..c8cc93cfbac8f8e5762f346c9c86ff72130d6390 100644
+--- a/Telegram/SourceFiles/tele/tele_title_box.cpp
++++ b/Telegram/SourceFiles/tele/tele_title_box.cpp
+@@ -5,6 +5,7 @@
+ #include "base/timer.h"
+ #include "lang/lang_keys.h"
+ #include "tele/tele_lowercase.h"
++#include "tele/tele_file_names.h"
+ #include "tele/tele_options.h"
+ #include "tele/tele_title.h"
+ #include "tele/tele_title_template.h"
+@@ -30,15 +31,8 @@
+ namespace Tele {
+ namespace {
+ 
+-struct Variable {
+-	QString name;
+-	std::vector<QString> variants;
+-};
+-
+-struct Group {
+-	QString title;
+-	std::vector<Variable> variables;
+-};
++using Variable = TemplateVariable;
++using Group = TemplateGroup;
+ 
+ [[nodiscard]] std::vector<Group> Groups(bool window) {
+ 	auto result = std::vector<Group>{
+@@ -117,6 +111,50 @@ struct Group {
+ 		};
+ }
+ 
++[[nodiscard]] std::vector<Group> FileGroups() {
++	return {
++		{ u"File"_q, {
++			{ u"name"_q, { QString(), u"|lower"_q, u"|max:40"_q } },
++			{ u"ext"_q, { QString(), u"|upper"_q } },
++			{ u"type"_q, { QString(), u"|upper"_q } },
++			{ u"size"_q, { QString(), u"|k"_q } },
++		} },
++		{ u"Message"_q, {
++			{ u"date"_q, {
++				QString(),
++				u":yyyy-MM-dd"_q,
++				u":yyyy-MM"_q,
++				u":yyyy"_q,
++				u":dd.MM.yyyy"_q,
++			} },
++			{ u"time"_q, { QString(), u":HH-mm"_q, u":h-mm ap"_q } },
++			{ u"chat"_q, { QString(), u"|max:30"_q } },
++			{ u"sender"_q, { QString(), u"|max:30"_q } },
++			{ u"id"_q, { QString() } },
++		} },
++	};
++}
++
++[[nodiscard]] std::vector<QString> FilePresets() {
++	return {
++		QString(),
++		u"{chat}/{name}"_q,
++		u"{chat}/{type}/{name}"_q,
++		u"{date:yyyy-MM}/{name}"_q,
++		u"{date} {time} {name}"_q,
++		u"[{sender} - ]{name}"_q,
++		u"{type}/{date:yyyy}/{date}_{name}"_q,
++	};
++}
++
++[[nodiscard]] QString FileTokenValue(const QString &token) {
++	auto value = PreviewFileName(token, false);
++	if (value.endsWith(u".pdf"_q)) {
++		value.chop(4);
++	}
++	return value;
++}
++
+ [[nodiscard]] QString MakeToken(const QString &name, const QString &variant) {
+ 	return u"{"_q + name + variant + u"}"_q;
+ }
+@@ -129,30 +167,32 @@ struct Group {
+ 
+ class Highlighter final : public QSyntaxHighlighter {
+ public:
+-	Highlighter(not_null<QTextDocument*> document, bool window);
++	Highlighter(not_null<QTextDocument*> document, Titles::Mode mode);
+ 
+ protected:
+ 	void highlightBlock(const QString &text) override;
+ 
+ private:
+-	const bool _window = false;
++	const Titles::Mode _mode = Titles::Mode::Title;
+ 
+ };
+ 
+-Highlighter::Highlighter(not_null<QTextDocument*> document, bool window)
++Highlighter::Highlighter(
++	not_null<QTextDocument*> document,
++	Titles::Mode mode)
+ : QSyntaxHighlighter(document.get())
+-, _window(window) {
++, _mode(mode) {
+ }
+ 
+ void Highlighter::highlightBlock(const QString &text) {
+-	for (const auto &span : Titles::Parse(text, _window).spans) {
++	for (const auto &span : Titles::Parse(text, _mode).spans) {
+ 		auto format = QTextCharFormat();
+ 		format.setForeground(SpanColor(span.type));
+ 		setFormat(span.from, span.till - span.from, format);
+ 	}
+ }
+ 
+-void PaintChips(not_null<QTextEdit*> edit, bool window) {
++void PaintChips(not_null<QTextEdit*> edit, Titles::Mode mode) {
+ 	const auto document = edit->document();
+ 	const auto layout = document->documentLayout();
+ 	const auto shift = QPoint(
+@@ -171,7 +211,7 @@ void PaintChips(not_null<QTextEdit*> edit, bool window) {
+ 		const auto origin = layout->blockBoundingRect(block).topLeft()
+ 			+ QPointF(shift);
+ 		const auto count = std::max(lines->lineCount(), 0);
+-		for (const auto &span : Titles::Parse(block.text(), window).spans) {
++		for (const auto &span : Titles::Parse(block.text(), mode).spans) {
+ 			if (span.type == Titles::SpanType::Bracket) {
+ 				continue;
+ 			}
+@@ -445,10 +485,11 @@ void TitleTemplateBox(
+ 		rpl::single(Lower(u"Template"_q)),
+ 		option->value()));
+ 	const auto edit = field->rawTextEdit();
+-	const auto highlighter = new Highlighter(edit->document(), windowTitle);
++	const auto mode = windowTitle ? Titles::Mode::Window : Titles::Mode::Title;
++	const auto highlighter = new Highlighter(edit->document(), mode);
+ 	base::install_event_filter(edit->viewport(), [=](not_null<QEvent*> e) {
+ 		if (e->type() == QEvent::Paint) {
+-			PaintChips(edit, windowTitle);
++			PaintChips(edit, mode);
+ 		}
+ 		return base::EventFilterResult::Continue;
+ 	}, field->lifetime());
+@@ -579,4 +620,156 @@ void TitleTemplateBox(
+ 	});
+ }
+ 
++void TemplateBox(
++		not_null<Ui::GenericBox*> box,
++		TemplateBoxArgs args) {
++	box->setWidth(st::boxWideWidth);
++	box->setTitle(rpl::single(args.title));
++	const auto field = box->addRow(object_ptr<Ui::InputField>(
++		box,
++		st::defaultInputField,
++		rpl::single(Lower(u"Template"_q)),
++		args.initial));
++	const auto edit = field->rawTextEdit();
++	const auto mode = args.mode;
++	const auto highlighter = new Highlighter(edit->document(), mode);
++	base::install_event_filter(edit->viewport(), [=](not_null<QEvent*> e) {
++		if (e->type() == QEvent::Paint) {
++			PaintChips(edit, mode);
++		}
++		return base::EventFilterResult::Continue;
++	}, field->lifetime());
++	style::PaletteChanged(
++	) | rpl::on_next([=] {
++		highlighter->rehighlight();
++	}, field->lifetime());
++	const auto preview = box->addRow(
++		object_ptr<Ui::FlatLabel>(box, QString(), st::boxLabel),
++		RowMargins(st::boxRowPadding.left() / 2));
++	const auto error = box->addRow(
++		object_ptr<Ui::SlideWrap<Ui::FlatLabel>>(
++			box,
++			object_ptr<Ui::FlatLabel>(box, QString(), st::boxDividerLabel)),
++		RowMargins(st::boxRowPadding.left() / 3));
++	error->entity()->setTextColorOverride(st::boxTextFgError->c);
++	error->hide(anim::type::instant);
++	const auto previewFor = args.preview;
++	const auto refresh = [=] {
++		const auto source = field->getLastText();
++		const auto errors = Titles::Parse(source, mode).errors;
++		preview->setText(errors.isEmpty()
++			? previewFor(source)
++			: QString());
++		if (!errors.isEmpty()) {
++			error->entity()->setText(errors.join('\n'));
++		}
++		error->toggle(!errors.isEmpty(), anim::type::normal);
++	};
++	const auto setTemplate = [=](const QString &text) {
++		field->setText(text);
++		field->setCursorPosition(int(text.size()));
++		field->setFocusFast();
++		refresh();
++	};
++	const auto links = box->addRow(
++		object_ptr<Ui::RpWidget>(box),
++		RowMargins(st::boxRowPadding.left() / 2));
++	const auto presetsLink = Ui::CreateChild<Ui::LinkButton>(
++		links,
++		Lower(u"Presets"_q),
++		st::boxLinkButton);
++	links->resize(links->width(), presetsLink->height());
++	const auto menu = box->lifetime().make_state<
++		base::unique_qptr<Ui::PopupMenu>>();
++	const auto presets = args.presets;
++	presetsLink->setClickedCallback([=] {
++		*menu = base::make_unique_q<Ui::PopupMenu>(
++			presetsLink,
++			st::defaultPopupMenu);
++		for (const auto &preset : presets) {
++			(*menu)->addAction(
++				!preset.isEmpty() ? preset : Lower(u"Default"_q),
++				[=] { setTemplate(preset); });
++		}
++		(*menu)->popup(
++			presetsLink->mapToGlobal(QPoint(0, presetsLink->height())));
++	});
++	box->addRow(
++		object_ptr<Palette>(
++			box,
++			std::move(args.groups),
++			args.value,
++			[=](const QString &token) {
++				field->rawTextEdit()->insertPlainText(token);
++				field->setFocusFast();
++			}),
++		RowMargins(st::boxRowPadding.left() / 2));
++	box->addRow(
++		object_ptr<Ui::FlatLabel>(box, args.hint, st::boxDividerLabel),
++		RowMargins(st::boxRowPadding.left() / 2));
++	field->changes(
++	) | rpl::on_next(refresh, field->lifetime());
++	refresh();
++	const auto saveCallback = args.save;
++	const auto save = [=] {
++		if (!Titles::Parse(field->getLastText(), mode).errors.isEmpty()) {
++			field->showError();
++			return;
++		}
++		saveCallback(field->getLastText());
++		box->closeBox();
++	};
++	field->submits(
++	) | rpl::on_next([=](Qt::KeyboardModifiers) {
++		save();
++	}, field->lifetime());
++	box->setFocusCallback([=] {
++		field->setFocusFast();
++	});
++	box->addButton(tr::lng_settings_save(), save);
++	box->addButton(tr::lng_cancel(), [=] {
++		box->closeBox();
++	});
++	const auto defaultValue = args.defaultValue;
++	box->addLeftButton(rpl::single(Lower(u"Reset"_q)), [=] {
++		setTemplate(defaultValue);
++	});
++}
++
++void FileNameTemplateBox(
++		not_null<Ui::GenericBox*> box,
++		not_null<Window::Controller*> window) {
++	const auto option = &base::options::lookup<QString>(
++		kOptionFileNameTemplate);
++	TemplateBox(box, {
++		.title = Lower(u"File name template"_q),
++		.initial = option->value(),
++		.defaultValue = option->defaultValue(),
++		.mode = Titles::Mode::Files,
++		.groups = FileGroups(),
++		.presets = FilePresets(),
++		.hint = Lower(u"Click a variable to insert it, right-click it for "
++			"other forms. A / makes a subfolder of the download folder. "
++			"Without an extension the file's own one is added. [ \u2026 ] "
++			"hides its part when a variable inside is empty, doubled "
++			"brackets are literal. Size is in bytes."_q),
++		.preview = [](const QString &source) {
++			if (source.isEmpty()) {
++				return Lower(u"Telegram's own names"_q);
++			}
++			const auto line = [&](const QString &title, bool photo) {
++				const auto name = PreviewFileName(source, photo);
++				return Lower(title)
++					+ u": "_q
++					+ (name.isEmpty() ? Lower(u"Telegram's name"_q) : name);
++			};
++			return line(u"Photo"_q, true)
++				+ '\n'
++				+ line(u"Document"_q, false);
++		},
++		.value = FileTokenValue,
++		.save = [=](QString text) { option->set(text); },
++	});
++}
++
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_title_box.h b/Telegram/SourceFiles/tele/tele_title_box.h
+index ee68663f6afcbff9bf437e54417da7b430360f5e..9ad92a8c0b7f5bc087ccd44a5624b3d35740c2d7 100644
+--- a/Telegram/SourceFiles/tele/tele_title_box.h
++++ b/Telegram/SourceFiles/tele/tele_title_box.h
+@@ -1,5 +1,7 @@
+ #pragma once
+ 
++#include "tele/tele_title_template.h"
++
+ namespace Ui {
+ class GenericBox;
+ } // namespace Ui
+@@ -10,9 +12,40 @@ class Controller;
+ 
+ namespace Tele {
+ 
++struct TemplateVariable {
++	QString name;
++	std::vector<QString> variants;
++};
++
++struct TemplateGroup {
++	QString title;
++	std::vector<TemplateVariable> variables;
++};
++
++struct TemplateBoxArgs {
++	QString title;
++	QString initial;
++	QString defaultValue;
++	Titles::Mode mode = Titles::Mode::Files;
++	std::vector<TemplateGroup> groups;
++	std::vector<QString> presets;
++	QString hint;
++	Fn<QString(const QString &source)> preview;
++	Fn<QString(const QString &token)> value;
++	Fn<void(QString)> save;
++};
++
++void TemplateBox(
++	not_null<Ui::GenericBox*> box,
++	TemplateBoxArgs args);
++
+ void TitleTemplateBox(
+ 	not_null<Ui::GenericBox*> box,
+ 	not_null<Window::Controller*> window,
+ 	bool windowTitle);
+ 
++void FileNameTemplateBox(
++	not_null<Ui::GenericBox*> box,
++	not_null<Window::Controller*> window);
++
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_title_template.cpp b/Telegram/SourceFiles/tele/tele_title_template.cpp
+index 5d45016cde156ebd50b256df8915f95cc25010ff..332a67ca104913266e2cfea0f409bcc20ff340a8 100644
+--- a/Telegram/SourceFiles/tele/tele_title_template.cpp
++++ b/Telegram/SourceFiles/tele/tele_title_template.cpp
+@@ -16,7 +16,34 @@ struct ModifierResult {
+ 	QString error;
+ };
+ 
+-[[nodiscard]] bool Known(const QString &name) {
++[[nodiscard]] bool Known(const QString &name, Mode mode) {
++	if (mode == Mode::Stickers) {
++		static const auto stickers = QStringList{
++			u"number"_q,
++			u"index"_q,
++			u"emoji"_q,
++			u"emojis"_q,
++			u"id"_q,
++			u"set"_q,
++			u"title"_q,
++			u"format"_q,
++		};
++		return stickers.contains(name);
++	}
++	if (mode == Mode::Files) {
++		static const auto files = QStringList{
++			u"name"_q,
++			u"ext"_q,
++			u"date"_q,
++			u"time"_q,
++			u"chat"_q,
++			u"sender"_q,
++			u"id"_q,
++			u"type"_q,
++			u"size"_q,
++		};
++		return files.contains(name);
++	}
+ 	static const auto list = QStringList{
+ 		u"build"_q,
+ 		u"version"_q,
+@@ -142,7 +169,7 @@ struct ModifierResult {
+ 		const QString &source,
+ 		int from,
+ 		int till,
+-		bool window,
++		Mode mode,
+ 		Template &out) {
+ 	auto token = Token{
+ 		.text = source.mid(from, till - from),
+@@ -208,11 +235,11 @@ struct ModifierResult {
+ 			out.errors.push_back(token.text + u": "_q + error);
+ 		}
+ 	}
+-	if (!Known(token.name)) {
++	if (!Known(token.name, mode)) {
+ 		invalid = true;
+ 		out.errors.push_back(
+ 			Lower(u"%1: unknown variable"_q).arg(token.text));
+-	} else if (token.name == u"label"_q && !window) {
++	} else if (token.name == u"label"_q && mode != Mode::Window) {
+ 		invalid = true;
+ 		out.errors.push_back(
+ 			Lower(u"%1: only works in the window title"_q).arg(token.text));
+@@ -234,7 +261,7 @@ struct ModifierResult {
+ 		int &position,
+ 		bool nested,
+ 		bool &closed,
+-		bool window,
++		Mode mode,
+ 		Template &out) {
+ 	auto result = std::vector<Token>();
+ 	auto literal = QString();
+@@ -270,7 +297,7 @@ struct ModifierResult {
+ 			}
+ 			flush();
+ 			result.push_back(
+-				ParseVariable(source, position, end + 1, window, out));
++				ParseVariable(source, position, end + 1, mode, out));
+ 			position = end + 1;
+ 		} else if (ch == '[') {
+ 			const auto open = position;
+@@ -281,7 +308,7 @@ struct ModifierResult {
+ 				inner,
+ 				true,
+ 				innerClosed,
+-				window,
++				mode,
+ 				out);
+ 			if (!innerClosed) {
+ 				invalid(open, ch);
+@@ -451,6 +478,10 @@ void Apply(const Modifier &modifier, QString &text, bool &filled) {
+ } // namespace
+ 
+ Template Parse(const QString &source, bool window) {
++	return Parse(source, window ? Mode::Window : Mode::Title);
++}
++
++Template Parse(const QString &source, Mode mode) {
+ 	auto result = Template();
+ 	auto position = 0;
+ 	auto closed = false;
+@@ -459,7 +490,7 @@ Template Parse(const QString &source, bool window) {
+ 		position,
+ 		false,
+ 		closed,
+-		window,
++		mode,
+ 		result);
+ 	result.tick = TickFor(result.tokens);
+ 	result.label = UsesLabel(result.tokens);
+diff --git a/Telegram/SourceFiles/tele/tele_title_template.h b/Telegram/SourceFiles/tele/tele_title_template.h
+index 2e7de42a1d79070bd09b0363e3a925ca2892e6f6..6161403d622ecda289a7cb3d5543913820156cf7 100644
+--- a/Telegram/SourceFiles/tele/tele_title_template.h
++++ b/Telegram/SourceFiles/tele/tele_title_template.h
+@@ -2,6 +2,13 @@
+ 
+ namespace Tele::Titles {
+ 
++enum class Mode {
++	Title,
++	Window,
++	Files,
++	Stickers,
++};
++
+ enum class Tick {
+ 	None,
+ 	Minute,
+@@ -49,6 +56,7 @@ struct Template {
+ using Resolver = Fn<std::optional<QString>(const Token &token)>;
+ 
+ [[nodiscard]] Template Parse(const QString &source, bool window = false);
++[[nodiscard]] Template Parse(const QString &source, Mode mode);
+ [[nodiscard]] std::optional<QString> Render(
+ 	const std::vector<Token> &tokens,
+ 	const Resolver &resolve,

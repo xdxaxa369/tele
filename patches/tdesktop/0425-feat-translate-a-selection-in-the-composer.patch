@@ -1,0 +1,205 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Fri, 11 Dec 2026 14:42:00 +0300
+Subject: [PATCH] feat: translate a selection in the composer
+
+---
+ Telegram/Resources/tele/translations/ru.json  |  1 +
+ Telegram/Resources/tele/translations/uk.json  |  1 +
+ .../SourceFiles/tele/tele_translate_out.cpp   | 93 ++++++++++++++++---
+ 3 files changed, 81 insertions(+), 14 deletions(-)
+
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index 6a2e228e5148f5e19da6de146725563814e80261..2fc71e145a253f29bc12a3870106b732d948bd75 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -2465,6 +2465,7 @@
+ 		},
+ 		"Transferring gifts": "Передача подарков",
+ 		"Translate before sending": "Перевод перед отправкой",
++		"Translate selection…": "Перевести выделенное…",
+ 		"Translate your message to": "Переводить свои сообщения на",
+ 		"Translate…": "Перевести…",
+ 		"Transparent": "Прозрачный",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index e5d1090aac1ac8e63ae022a47609c342d3128c6b..dbd77c06d0d7e36e7b11755ad7189f94df938434 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -2465,6 +2465,7 @@
+ 		},
+ 		"Transferring gifts": "Передача подарунків",
+ 		"Translate before sending": "Переклад перед надсиланням",
++		"Translate selection…": "Перекласти виділене…",
+ 		"Translate your message to": "Перекладати ваше повідомлення на",
+ 		"Translate…": "Перекласти…",
+ 		"Transparent": "Прозорий",
+diff --git a/Telegram/SourceFiles/tele/tele_translate_out.cpp b/Telegram/SourceFiles/tele/tele_translate_out.cpp
+index bb735845f657aac858663dc137d0f0cba50f45cb..2c9c66118e49a0289b0cc2dfa9ca463af53c4eb7 100644
+--- a/Telegram/SourceFiles/tele/tele_translate_out.cpp
++++ b/Telegram/SourceFiles/tele/tele_translate_out.cpp
+@@ -24,6 +24,20 @@
+ namespace Tele {
+ namespace {
+ 
++struct Selection {
++	int from = 0;
++	int till = 0;
++};
++
++void AppendPart(TextWithTags &to, const TextWithTags &part) {
++	const auto shift = int(to.text.size());
++	to.text.append(part.text);
++	for (auto tag : part.tags) {
++		tag.offset += shift;
++		to.tags.push_back(std::move(tag));
++	}
++}
++
+ class Translator final : public QObject {
+ public:
+ 	Translator(
+@@ -31,11 +45,15 @@ public:
+ 		std::shared_ptr<ChatHelpers::Show> show);
+ 
+ 	[[nodiscard]] bool available() const;
+-	void choose();
++	[[nodiscard]] std::optional<Selection> selection() const;
++	void choose(std::optional<Selection> selection = std::nullopt);
+ 
+ private:
+-	void translate(LanguageId to);
+-	void apply(const QString &original, TextWithEntities result);
++	void translate(LanguageId to, std::optional<Selection> selection);
++	void apply(
++		const QString &original,
++		TextWithEntities result,
++		std::optional<Selection> selection);
+ 	void fail(const QString &original);
+ 
+ 	const not_null<Ui::InputField*> _field;
+@@ -58,7 +76,22 @@ bool Translator::available() const {
+ 	return TranslateOut() && !_field->getLastText().trimmed().isEmpty();
+ }
+ 
+-void Translator::choose() {
++std::optional<Selection> Translator::selection() const {
++	const auto cursor = _field->textCursor();
++	if (!cursor.hasSelection()) {
++		return std::nullopt;
++	}
++	const auto result = Selection{
++		.from = cursor.selectionStart(),
++		.till = cursor.selectionEnd(),
++	};
++	return _field->getTextWithTagsPart(result.from, result.till)
++		.text.trimmed().isEmpty()
++		? std::nullopt
++		: std::make_optional(result);
++}
++
++void Translator::choose(std::optional<Selection> selection) {
+ 	const auto saved = LanguageId::FromName(TranslateOutTo());
+ 	auto selected = std::vector<LanguageId>();
+ 	if (saved) {
+@@ -74,7 +107,7 @@ void Translator::choose() {
+ 			}
+ 			SetTranslateOutTo(ids.front().name());
+ 			if (weak) {
+-				weak->translate(ids.front());
++				weak->translate(ids.front(), selection);
+ 			}
+ 		},
+ 		std::move(selected),
+@@ -82,13 +115,17 @@ void Translator::choose() {
+ 		nullptr));
+ }
+ 
+-void Translator::translate(LanguageId to) {
++void Translator::translate(
++		LanguageId to,
++		std::optional<Selection> selection) {
+ 	using Flag = MTPmessages_TranslateText::Flag;
+ 	if (!available()) {
+ 		return;
+ 	}
+ 	const auto original = _field->getLastText();
+-	const auto text = _field->getTextWithAppliedMarkdown();
++	const auto text = selection
++		? _field->getTextWithTagsPart(selection->from, selection->till)
++		: _field->getTextWithAppliedMarkdown();
+ 	const auto session = &_show->session();
+ 	_api.request(base::take(_requestId)).cancel();
+ 	_requestId = _api.request(MTPmessages_TranslateText(
+@@ -110,7 +147,10 @@ void Translator::translate(LanguageId to) {
+ 			fail(original);
+ 			return;
+ 		}
+-		apply(original, Api::ParseTextWithEntities(session, list.front()));
++		apply(
++			original,
++			Api::ParseTextWithEntities(session, list.front()),
++			selection);
+ 	}).fail([=](const MTP::Error &error) {
+ 		_requestId = 0;
+ 		if (!MTP::IgnoreError(error)) {
+@@ -119,18 +159,40 @@ void Translator::translate(LanguageId to) {
+ 	}).send();
+ }
+ 
+-void Translator::apply(const QString &original, TextWithEntities result) {
++void Translator::apply(
++		const QString &original,
++		TextWithEntities result,
++		std::optional<Selection> selection) {
+ 	if (_field->getLastText() != original) {
+ 		return;
+ 	} else if (result.text.trimmed().isEmpty()) {
+ 		fail(original);
+ 		return;
+ 	}
+-	_field->setTextWithTags({
++	const auto translated = TextWithTags{
+ 		result.text,
+ 		TextUtilities::ConvertEntitiesToTextTags(result.entities),
+-	}, Ui::InputField::HistoryAction::NewEntry);
+-	_field->setCursorPosition(_field->getLastText().size());
++	};
++	if (!selection) {
++		_field->setTextWithTags(
++			translated,
++			Ui::InputField::HistoryAction::NewEntry);
++		_field->setCursorPosition(_field->getLastText().size());
++		_field->setFocus();
++		return;
++	}
++	auto combined = _field->getTextWithTagsPart(0, selection->from);
++	const auto start = int(combined.text.size());
++	AppendPart(combined, translated);
++	const auto end = int(combined.text.size());
++	AppendPart(combined, _field->getTextWithTagsPart(selection->till, -1));
++	_field->setTextWithTags(
++		combined,
++		Ui::InputField::HistoryAction::NewEntry);
++	auto cursor = _field->textCursor();
++	cursor.setPosition(start);
++	cursor.setPosition(end, QTextCursor::KeepAnchor);
++	_field->setTextCursor(cursor);
+ 	_field->setFocus();
+ }
+ 
+@@ -164,10 +226,13 @@ void SetupTranslateOut(
+ 		if (!translator->available()) {
+ 			return;
+ 		}
++		const auto selection = translator->selection();
+ 		request.menu->addSeparator();
+-		const auto action = request.menu->addAction(MenuText());
++		const auto action = request.menu->addAction(selection
++			? Lower(u"Translate selection\u2026"_q)
++			: MenuText());
+ 		QObject::connect(action, &QAction::triggered, translator, [=] {
+-			translator->choose();
++			translator->choose(selection);
+ 		});
+ 	});
+ }

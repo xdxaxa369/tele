@@ -1,0 +1,164 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 4 Oct 2026 13:02:08 +0300
+Subject: [PATCH] fix: tgs stickers telegram would reject
+
+---
+ .../SourceFiles/storage/localimageloader.cpp  |  1 +
+ .../tele/tele_gift_studio_export.cpp          |  8 +++++++
+ .../SourceFiles/tele/tele_sticker_truth.cpp   | 21 ++++++++++++++++++-
+ .../SourceFiles/tele/tele_sticker_truth.h     |  1 +
+ Telegram/SourceFiles/tele/tele_tgs_rules.cpp  | 20 ++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_tgs_rules.h    |  1 +
+ 6 files changed, 51 insertions(+), 1 deletion(-)
+
+diff --git a/Telegram/SourceFiles/storage/localimageloader.cpp b/Telegram/SourceFiles/storage/localimageloader.cpp
+index 6885d9405829f95599be4d9005e9f9bae880afe8..5eb5deb85a4c0bef4e2ec5fd421ee2d008dfa68a 100644
+--- a/Telegram/SourceFiles/storage/localimageloader.cpp
++++ b/Telegram/SourceFiles/storage/localimageloader.cpp
+@@ -800,6 +800,7 @@ void FileLoadTask::process(ProcessArgs &&args) {
+ 	auto fullimage = QImage();
+ 	auto fullimagebytes = QByteArray();
+ 	auto fullimageformat = QByteArray();
++	Tele::RepairTgsUpload(_filepath, _content);
+ 	auto info = _filepath.isEmpty() ? QFileInfo() : QFileInfo(_filepath);
+ 	if (isVoice && !_filepath.isEmpty()) {
+ 		const auto media = info.isFile()
+diff --git a/Telegram/SourceFiles/tele/tele_gift_studio_export.cpp b/Telegram/SourceFiles/tele/tele_gift_studio_export.cpp
+index 134e0db6881d3acc04944b24dc772d702cf35104..d4123d6ef07eb9ceed316226cb1bd3445f4b207a 100644
+--- a/Telegram/SourceFiles/tele/tele_gift_studio_export.cpp
++++ b/Telegram/SourceFiles/tele/tele_gift_studio_export.cpp
+@@ -1664,6 +1664,8 @@ constexpr auto kMarkVertices = (kMarkBits * kMarkCopies) / 6;
+ 	return result;
+ }
+ 
++constexpr auto kGzipUnix = 3;
++
+ [[nodiscard]] QByteArray Gzip(const QByteArray &bytes) {
+ 	auto stream = z_stream();
+ 	if (deflateInit2(
+@@ -1675,6 +1677,12 @@ constexpr auto kMarkVertices = (kMarkBits * kMarkCopies) / 6;
+ 			Z_DEFAULT_STRATEGY) != Z_OK) {
+ 		return QByteArray();
+ 	}
++	auto header = gz_header();
++	header.os = kGzipUnix;
++	if (deflateSetHeader(&stream, &header) != Z_OK) {
++		deflateEnd(&stream);
++		return QByteArray();
++	}
+ 	auto result = QByteArray(
+ 		int(deflateBound(&stream, uLong(bytes.size()))),
+ 		Qt::Uninitialized);
+diff --git a/Telegram/SourceFiles/tele/tele_sticker_truth.cpp b/Telegram/SourceFiles/tele/tele_sticker_truth.cpp
+index 57fa7028e126dca84153f0ec9ac5fa31e98a8975..ef094cacfd880e31dec9b3c00420ecab7c4e4369 100644
+--- a/Telegram/SourceFiles/tele/tele_sticker_truth.cpp
++++ b/Telegram/SourceFiles/tele/tele_sticker_truth.cpp
+@@ -4,6 +4,7 @@
+ #include "lottie/lottie_common.h"
+ #include "tele/tele_tgs_rules.h"
+ 
++#include <QtCore/QFile>
+ #include <QtCore/QMimeDatabase>
+ 
+ namespace Tele {
+@@ -28,7 +29,8 @@ QImage ReadStickerThumbnail(
+ 		const QByteArray &content,
+ 		const QString &filepath,
+ 		QString &filemime) {
+-	const auto bytes = Lottie::ReadContent(content, filepath);
++	auto bytes = Lottie::ReadContent(content, filepath);
++	RepairTgsHeader(bytes);
+ 	const auto bundled = filepath.startsWith(u":/"_q);
+ 	auto result = (!bytes.isEmpty()
+ 		&& (bundled
+@@ -42,6 +44,23 @@ QImage ReadStickerThumbnail(
+ 	return result;
+ }
+ 
++void RepairTgsUpload(const QString &filepath, QByteArray &content) {
++	if (!filepath.endsWith(u".tgs"_q, Qt::CaseInsensitive)) {
++		return;
++	} else if (!content.isEmpty()) {
++		RepairTgsHeader(content);
++		return;
++	}
++	auto file = QFile(filepath);
++	if (file.size() > kMaxTgsBytes || !file.open(QIODevice::ReadOnly)) {
++		return;
++	}
++	auto bytes = file.readAll();
++	if (RepairTgsHeader(bytes)) {
++		content = std::move(bytes);
++	}
++}
++
+ bool LacksStickerAttribute(
+ 		const QVector<MTPDocumentAttribute> &attributes) {
+ 	return ranges::none_of(attributes, [](const MTPDocumentAttribute &a) {
+diff --git a/Telegram/SourceFiles/tele/tele_sticker_truth.h b/Telegram/SourceFiles/tele/tele_sticker_truth.h
+index c39a05a6c01e12fb319750166711f62365145f0b..4903a6f96e391a3a0dfdfde290bb1f0a301957d8 100644
+--- a/Telegram/SourceFiles/tele/tele_sticker_truth.h
++++ b/Telegram/SourceFiles/tele/tele_sticker_truth.h
+@@ -6,6 +6,7 @@ namespace Tele {
+ 	const QByteArray &content,
+ 	const QString &filepath,
+ 	QString &filemime);
++void RepairTgsUpload(const QString &filepath, QByteArray &content);
+ [[nodiscard]] bool LacksStickerAttribute(
+ 	const QVector<MTPDocumentAttribute> &attributes);
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_tgs_rules.cpp b/Telegram/SourceFiles/tele/tele_tgs_rules.cpp
+index d0a0433f0078434c74abcf5e3840b6d864ecc364..5024f0729c1a28c12c21b3d834db70c6af963435 100644
+--- a/Telegram/SourceFiles/tele/tele_tgs_rules.cpp
++++ b/Telegram/SourceFiles/tele/tele_tgs_rules.cpp
+@@ -11,6 +11,9 @@ namespace Tele {
+ namespace {
+ 
+ constexpr auto kMaxDepth = 256;
++constexpr auto kGzipTops20 = 10;
++constexpr auto kGzipUnix = 3;
++constexpr auto kGzipHeaderCrc = 0x02;
+ 
+ struct Found {
+ 	int expressions = 0;
+@@ -117,6 +120,11 @@ TgsReport CheckTgsSticker(const QByteArray &file) {
+ 		result.errors.push_back(Lower(u"it isn't gzip-compressed"_q));
+ 		return result;
+ 	}
++	if (file.size() > 9 && uchar(file[9]) == kGzipTops20) {
++		result.errors.push_back(
++			Lower(u"its gzip header names TOPS-20 as the OS, which Telegram "
++				"rejects"_q));
++	}
+ 	auto error = QJsonParseError();
+ 	const auto document = QJsonDocument::fromJson(
+ 		Images::UnpackGzip(file),
+@@ -185,4 +193,16 @@ bool PassesTgsServerChecks(const QByteArray &file) {
+ 	return CheckTgsSticker(file).errors.isEmpty();
+ }
+ 
++bool RepairTgsHeader(QByteArray &file) {
++	if (file.size() <= 9
++		|| uchar(file[0]) != 0x1F
++		|| uchar(file[1]) != 0x8B
++		|| (uchar(file[3]) & kGzipHeaderCrc)
++		|| uchar(file[9]) != kGzipTops20) {
++		return false;
++	}
++	file[9] = char(kGzipUnix);
++	return true;
++}
++
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_tgs_rules.h b/Telegram/SourceFiles/tele/tele_tgs_rules.h
+index 8741bffc038ab5bdad6a8c6544ba3cb06619ce79..728a23f9f3e24b9b9dfb7c77d857bba3c8e7d692 100644
+--- a/Telegram/SourceFiles/tele/tele_tgs_rules.h
++++ b/Telegram/SourceFiles/tele/tele_tgs_rules.h
+@@ -13,5 +13,6 @@ inline constexpr auto kTgsMaxFrames = 180;
+ 
+ [[nodiscard]] TgsReport CheckTgsSticker(const QByteArray &file);
+ [[nodiscard]] bool PassesTgsServerChecks(const QByteArray &file);
++bool RepairTgsHeader(QByteArray &file);
+ 
+ } // namespace Tele

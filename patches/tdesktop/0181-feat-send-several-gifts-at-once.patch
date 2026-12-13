@@ -1,0 +1,640 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Fri, 2 Oct 2026 11:40:38 +0300
+Subject: [PATCH] feat: send several gifts at once
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ Telegram/SourceFiles/boxes/star_gift_box.cpp  |  22 +-
+ .../SourceFiles/settings/settings_tele.cpp    |   4 +
+ .../SourceFiles/tele/tele_gift_quantity.cpp   | 418 ++++++++++++++++++
+ .../SourceFiles/tele/tele_gift_quantity.h     |  43 ++
+ Telegram/SourceFiles/tele/tele_options.cpp    |  10 +
+ Telegram/SourceFiles/tele/tele_options.h      |   2 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |   1 +
+ 8 files changed, 496 insertions(+), 6 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_gift_quantity.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_gift_quantity.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 7d8a24e9eca6e80a3c8ab4712ea46e65fc5ee054..61857f808cdca469cdaa35af3148875faeadf779 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3072,6 +3072,8 @@ PRIVATE
+     tele/tele_full_preview.h
+     tele/tele_gif_video.cpp
+     tele/tele_gif_video.h
++    tele/tele_gift_quantity.cpp
++    tele/tele_gift_quantity.h
+     tele/tele_gifts.cpp
+     tele/tele_gifts.h
+     tele/tele_ghost.cpp
+diff --git a/Telegram/SourceFiles/boxes/star_gift_box.cpp b/Telegram/SourceFiles/boxes/star_gift_box.cpp
+index 8db2eeb688c3f8dedf73845eb5f5c07bc90a480c..4f6788ffa704a5148ad2e17e39aee9286861d57c 100644
+--- a/Telegram/SourceFiles/boxes/star_gift_box.cpp
++++ b/Telegram/SourceFiles/boxes/star_gift_box.cpp
+@@ -73,6 +73,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "settings/sections/settings_credits.h"
+ #include "settings/sections/settings_premium.h"
+ #include "settings/settings_credits_graphics.h"
++#include "tele/tele_gift_quantity.h"
+ #include "ui/boxes/about_cocoon_box.h" // Ui::AddUniqueCloseButton
+ #include "ui/boxes/boost_box.h"
+ #include "ui/boxes/confirm_box.h"
+@@ -5122,6 +5123,11 @@ void SendGiftBox(
+ 	box->setFocusCallback([=] {
+ 		text->setFocusFast();
+ 	});
++	const auto quantity = Tele::AddGiftQuantity(
++		box,
++		container,
++		descriptor,
++		auction);
+ 	if (stars) {
+ 		if (costToUpgrade > 0 && !peer->isSelf() && !disallowLimited && !disallowUnique) {
+ 			const auto stargiftInfo = stars->info;
+@@ -5253,6 +5259,11 @@ void SendGiftBox(
+ 			}, box->lifetime());
+ 			return;
+ 		}
++		if (Tele::SendGiftQuantity(quantity, window, peer, details, [=] {
++			state->submitting = false;
++		})) {
++			return;
++		}
+ 		const auto copy = state->media; // Let media outlive the box.
+ 		const auto weak = base::make_weak(box);
+ 		const auto weakWindow = base::make_weak(window);
+@@ -5325,12 +5336,11 @@ void SendGiftBox(
+ 	} else {
+ 		SetButtonMarkedLabel(
+ 			button,
+-			(peer->isSelf()
+-				? tr::lng_gift_send_button_self
+-				: tr::lng_gift_send_button)(
+-					lt_cost,
+-					std::move(cost),
+-					tr::marked),
++			Tele::GiftQuantitySendLabel(
++				quantity,
++				peer->isSelf(),
++				state->details.value(),
++				std::move(cost)),
+ 			session,
+ 			st::creditsBoxButtonLabel,
+ 			&st::giftBox.button.textFg);
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 061e7ee2030e97df5d7364551ef7ada6693409f4..a24afba9669be1e305ea62c105fb56e623bd73f0 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3118,6 +3118,10 @@ void FillProfiles(SectionBuilder &builder) {
+ 	AddGroupTitle(builder, u"Gifts"_q);
+ 	AddOptionToggle(builder, ::Tele::kOptionShowGiftIds);
+ 	AddOptionToggle(builder, ::Tele::kOptionShowRegularGiftIds);
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionGiftQuantity,
++		{ u"quantity"_q, u"multiple"_q, u"bulk"_q });
+ 	AddOptionToggle(builder, ::Tele::kOptionSeeTgButton);
+ 	AddOptionToggle(
+ 		builder,
+diff --git a/Telegram/SourceFiles/tele/tele_gift_quantity.cpp b/Telegram/SourceFiles/tele/tele_gift_quantity.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..808a0b24046cc71feb874911e2564ffe11188146
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_gift_quantity.cpp
+@@ -0,0 +1,418 @@
++#include "tele/tele_gift_quantity.h"
++
++#include "api/api_text_entities.h"
++#include "apiwrap.h"
++#include "base/weak_ptr.h"
++#include "boxes/send_credits_box.h"
++#include "data/components/credits.h"
++#include "data/data_peer.h"
++#include "info/peer_gifts/info_peer_gifts_common.h"
++#include "lang/lang_keys.h"
++#include "lang/lang_tag.h"
++#include "main/main_session.h"
++#include "settings/settings_credits_graphics.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_options.h"
++#include "ui/boxes/confirm_box.h"
++#include "ui/layers/generic_box.h"
++#include "ui/text/text_utilities.h"
++#include "ui/toast/toast.h"
++#include "ui/widgets/buttons.h"
++#include "ui/widgets/fields/number_input.h"
++#include "ui/widgets/labels.h"
++#include "ui/wrap/vertical_layout.h"
++#include "window/window_session_controller.h"
++#include "styles/style_credits.h"
++#include "styles/style_layers.h"
++#include "styles/style_settings.h"
++#include "styles/style_widgets.h"
++
++namespace Tele {
++
++struct GiftCounter : base::has_weak_ptr {
++	explicit GiftCounter(not_null<Ui::GenericBox*> box) : box(box) {
++	}
++
++	not_null<Ui::GenericBox*> box;
++	rpl::variable<int> count = 1;
++	rpl::variable<int> sending = 0;
++	int total = 0;
++};
++
++namespace {
++
++using Info::PeerGifts::GiftDescriptor;
++using Info::PeerGifts::GiftSendDetails;
++using Info::PeerGifts::GiftTypeStars;
++
++[[nodiscard]] const style::RoundButton &StepButtonStyle() {
++	static const auto result = [] {
++		auto copy = st::defaultLightButton;
++		copy.width = copy.height;
++		return copy;
++	}();
++	return result;
++}
++
++[[nodiscard]] const style::InputField &CountFieldStyle() {
++	static const auto result = [] {
++		auto copy = st::defaultInputField;
++		const auto height = st::defaultLightButton.height;
++		const auto font = copy.style.font->height;
++		const auto top = (height - font) / 2;
++		copy.textMargins = QMargins(0, top, 0, height - font - top);
++		copy.textAlign = style::al_top;
++		copy.placeholderScale = 0.;
++		copy.heightMin = height;
++		return copy;
++	}();
++	return result;
++}
++
++[[nodiscard]] int64 GiftPrice(const GiftSendDetails &details) {
++	const auto stars = std::get_if<GiftTypeStars>(&details.descriptor);
++	return stars
++		? (std::abs(stars->info.stars)
++			+ (details.upgraded ? stars->info.starsToUpgrade : 0))
++		: 0;
++}
++
++void AddCounterRow(
++		not_null<Ui::VerticalLayout*> container,
++		not_null<GiftCounter*> counter) {
++	const auto &padding = st::settingsButtonNoIcon.padding;
++	const auto height = st::defaultLightButton.height
++		+ padding.top()
++		+ padding.bottom();
++	const auto row = container->add(
++		object_ptr<Ui::FixedHeightWidget>(container, height));
++	const auto label = Ui::CreateChild<Ui::FlatLabel>(
++		row,
++		Lower(u"Quantity"_q),
++		st::boxLabel);
++	const auto minus = Ui::CreateChild<Ui::RoundButton>(
++		row,
++		rpl::single(QString(QChar(0x2212))),
++		StepButtonStyle());
++	const auto plus = Ui::CreateChild<Ui::RoundButton>(
++		row,
++		rpl::single(u"+"_q),
++		StepButtonStyle());
++	const auto field = Ui::CreateChild<Ui::NumberInput>(
++		row,
++		CountFieldStyle(),
++		rpl::single(u"1"_q),
++		u"1"_q,
++		std::numeric_limits<int>::max());
++	minus->setTextTransform(Ui::RoundButtonTextTransform::NoTransform);
++	plus->setTextTransform(Ui::RoundButtonTextTransform::NoTransform);
++	const auto fieldWidth = st::defaultLightButton.height * 2;
++	field->resize(fieldWidth, st::defaultLightButton.height);
++
++	const auto set = [=](int value) {
++		counter->count = std::max(value, 1);
++		const auto text = QString::number(counter->count.current());
++		if (field->getLastText() != text) {
++			field->setText(text);
++		}
++	};
++	QObject::connect(field, &Ui::NumberInput::changed, [=] {
++		counter->count = std::max(field->getLastText().toInt(), 1);
++	});
++	QObject::connect(field, &Ui::NumberInput::blurred, [=] {
++		set(counter->count.current());
++	});
++	minus->setClickedCallback([=] {
++		set(counter->count.current() - 1);
++	});
++	plus->setClickedCallback([=] {
++		const auto now = counter->count.current();
++		set((now < std::numeric_limits<int>::max()) ? (now + 1) : now);
++	});
++	counter->count.value() | rpl::on_next([=](int value) {
++		minus->setDisabled(value <= 1);
++	}, minus->lifetime());
++
++	row->widthValue() | rpl::on_next([=](int width) {
++		const auto top = padding.top();
++		auto right = width - padding.right();
++		right -= plus->width();
++		plus->moveToLeft(right, top, width);
++		right -= field->width();
++		field->moveToLeft(right, top, width);
++		right -= minus->width();
++		minus->moveToLeft(right, top, width);
++		label->resizeToWidth(std::max(right - padding.left(), 1));
++		label->moveToLeft(
++			padding.left(),
++			(height - label->height()) / 2,
++			width);
++	}, row->lifetime());
++}
++
++[[nodiscard]] MTPInputInvoice GiftInvoice(
++		not_null<PeerData*> peer,
++		const GiftSendDetails &details) {
++	const auto &gift = v::get<GiftTypeStars>(details.descriptor).info;
++	using Flag = MTPDinputInvoiceStarGift::Flag;
++	return MTP_inputInvoiceStarGift(
++		MTP_flags((details.anonymous ? Flag::f_hide_name : Flag(0))
++			| (details.text.empty() ? Flag(0) : Flag::f_message)
++			| (details.upgraded ? Flag::f_include_upgrade : Flag(0))),
++		peer->input(),
++		MTP_long(gift.id),
++		MTP_textWithEntities(
++			MTP_string(details.text.text),
++			Api::EntitiesToMTP(
++				&peer->session(),
++				details.text.entities,
++				Api::ConvertOption::SkipLocal)));
++}
++
++[[nodiscard]] TextWithEntities ErrorText(
++		const QString &type,
++		const Data::StarGift &gift) {
++	if (type == u"STARGIFT_USAGE_LIMITED"_q) {
++		return { tr::lng_gift_sold_out_title(tr::now) };
++	} else if (type == u"STARGIFT_USER_USAGE_LIMITED"_q) {
++		return tr::lng_gift_sent_finished(
++			tr::now,
++			lt_count,
++			std::max(gift.perUserTotal, 1),
++			tr::rich);
++	} else if (type == u"USER_DISALLOWED_STARGIFTS"_q) {
++		return { tr::lng_edit_privacy_gifts_restricted(tr::now) };
++	} else if (type == u"STARGIFT_MESSAGE_INVALID"_q) {
++		return { tr::lng_gift_send_message_restricted(tr::now) };
++	}
++	return { type };
++}
++
++void SendOne(
++		not_null<Main::Session*> session,
++		MTPInputInvoice invoice,
++		Data::StarGift gift,
++		Fn<void(std::optional<TextWithEntities>)> done) {
++	const auto fail = [=](const MTP::Error &error) {
++		done(ErrorText(error.type(), gift));
++	};
++	session->api().request(MTPpayments_GetPaymentForm(
++		MTP_flags(0),
++		invoice,
++		MTPDataJSON()
++	)).done([=](const MTPpayments_PaymentForm &result) {
++		const auto formId = result.match([](
++				const MTPDpayments_paymentFormStarGift &data) {
++			return data.vform_id().v;
++		}, [](const MTPDpayments_paymentFormStars &data) {
++			return data.vform_id().v;
++		}, [](const auto &) {
++			return uint64();
++		});
++		if (!formId) {
++			done(ErrorText(u"PAYMENT_FORM_INVALID"_q, gift));
++			return;
++		}
++		session->api().request(MTPpayments_SendStarsForm(
++			MTP_long(formId),
++			invoice
++		)).done([=](const MTPpayments_PaymentResult &result) {
++			result.match([&](const MTPDpayments_paymentResult &data) {
++				session->api().applyUpdates(data.vupdates());
++				done(std::nullopt);
++			}, [&](const MTPDpayments_paymentVerificationNeeded &) {
++				done(ErrorText(u"PAYMENT_VERIFICATION_NEEDED"_q, gift));
++			});
++		}).fail(fail).send();
++	}).fail(fail).send();
++}
++
++void SendAll(
++		not_null<GiftCounter*> counter,
++		not_null<Window::SessionController*> window,
++		not_null<PeerData*> peer,
++		GiftSendDetails details,
++		int count) {
++	struct State {
++		int sent = 0;
++		Fn<void()> next;
++	};
++	const auto state = std::make_shared<State>();
++	const auto session = &peer->session();
++	const auto show = window->uiShow();
++	const auto weak = base::make_weak(counter);
++	const auto weakWindow = base::make_weak(window);
++	const auto invoice = GiftInvoice(peer, details);
++	const auto gift = v::get<GiftTypeStars>(details.descriptor).info;
++	const auto finish = [=](std::optional<TextWithEntities> error) {
++		state->next = nullptr;
++		const auto sent = state->sent;
++		session->credits().load(true);
++		if (sent > 0) {
++			if (const auto strong = weakWindow.get()) {
++				strong->showPeerHistory(peer);
++			}
++		}
++		auto toast = Ui::Toast::Config();
++		if (!error && sent == count) {
++			toast.title = tr::lng_gift_sent_title(tr::now);
++			toast.text = { Lower(u"Sent %1 gifts."_q).arg(sent) };
++		} else {
++			toast.title = Lower(u"Sent %1 of %2 gifts"_q).arg(sent).arg(count);
++			toast.text = error.value_or(TextWithEntities());
++		}
++		show->showToast(std::move(toast));
++		if (const auto strong = weak.get()) {
++			strong->sending = 0;
++			strong->box->closeBox();
++		}
++	};
++	state->next = [=] {
++		const auto strong = weak.get();
++		if (!strong) {
++			finish(std::nullopt);
++			return;
++		} else if (state->sent >= count) {
++			finish(std::nullopt);
++			return;
++		}
++		strong->sending = state->sent + 1;
++		SendOne(session, invoice, gift, [=](
++				std::optional<TextWithEntities> error) {
++			if (error) {
++				finish(std::move(error));
++				return;
++			}
++			++state->sent;
++			if (const auto next = state->next) {
++				next();
++			}
++		});
++	};
++	counter->total = count;
++	const auto first = state->next;
++	first();
++}
++
++} // namespace
++
++GiftCounter *AddGiftQuantity(
++		not_null<Ui::GenericBox*> box,
++		not_null<Ui::VerticalLayout*> container,
++		const GiftDescriptor &descriptor,
++		bool auction) {
++	const auto stars = std::get_if<GiftTypeStars>(&descriptor);
++	if (!GiftQuantity()
++		|| !stars
++		|| auction
++		|| stars->info.auction()
++		|| stars->info.unique) {
++		return nullptr;
++	}
++	const auto counter = box->lifetime().make_state<GiftCounter>(box);
++	AddCounterRow(container, counter);
++	return counter;
++}
++
++rpl::producer<TextWithEntities> GiftQuantitySendLabel(
++		GiftCounter *counter,
++		bool self,
++		rpl::producer<GiftSendDetails> details,
++		rpl::producer<TextWithEntities> cost) {
++	const auto phrase = self
++		? tr::lng_gift_send_button_self
++		: tr::lng_gift_send_button;
++	if (!counter) {
++		return phrase(lt_cost, std::move(cost), tr::marked);
++	}
++	return rpl::combine(
++		counter->count.value(),
++		counter->sending.value(),
++		std::move(details),
++		std::move(cost)
++	) | rpl::map([=](
++			int count,
++			int sending,
++			const GiftSendDetails &details,
++			const TextWithEntities &cost) {
++		if (sending) {
++			return TextWithEntities{
++				Lower(u"Sending %1 of %2\u2026"_q)
++					.arg(sending)
++					.arg(counter->total),
++			};
++		} else if (count <= 1) {
++			return phrase(tr::now, lt_cost, cost, tr::marked);
++		}
++		return TextWithEntities{
++			Lower(self
++				? u"Buy %1 gifts for "_q
++				: u"Send %1 gifts for "_q).arg(
++					Lang::FormatCountDecimal(count)),
++		}.append(Ui::CreditsEmojiSmall()).append(
++			Lang::FormatCountDecimal(GiftPrice(details) * count));
++	});
++}
++
++bool SendGiftQuantity(
++		GiftCounter *counter,
++		not_null<Window::SessionController*> window,
++		not_null<PeerData*> peer,
++		const GiftSendDetails &details,
++		Fn<void()> cancelled) {
++	const auto count = counter ? counter->count.current() : 1;
++	if (count <= 1 || !v::is<GiftTypeStars>(details.descriptor)) {
++		return false;
++	}
++	const auto total = GiftPrice(details) * count;
++	const auto show = window->uiShow();
++	const auto weak = base::make_weak(counter);
++	const auto weakWindow = base::make_weak(window);
++	const auto start = [=] {
++		const auto strong = weak.get();
++		const auto strongWindow = weakWindow.get();
++		if (!strong) {
++			return;
++		} else if (!strongWindow) {
++			cancelled();
++			return;
++		}
++		SendAll(strong, strongWindow, peer, details, count);
++	};
++	const auto confirmed = [=](Fn<void()> close) {
++		close();
++		Settings::MaybeRequestBalanceIncrease(
++			show,
++			uint64(total),
++			Settings::SmallBalanceStarGift{ .recipientId = peer->id },
++			[=](Settings::SmallBalanceResult result) {
++				using Result = Settings::SmallBalanceResult;
++				if (result == Result::Already || result == Result::Success) {
++					start();
++				} else if (weak) {
++					cancelled();
++				}
++			});
++	};
++	const auto text = TextWithEntities{
++		Lower(u"Send %1 gifts for %2 "_q)
++			.arg(Lang::FormatCountDecimal(count))
++			.arg(Lang::FormatCountDecimal(total)),
++	}.append(
++		Ui::Text::IconEmoji(&st::starIconEmojiColored)
++	).append(u"?"_q);
++	show->show(Ui::MakeConfirmBox({
++		.text = text,
++		.confirmed = confirmed,
++		.cancelled = [=](Fn<void()> close) {
++			if (weak) {
++				cancelled();
++			}
++			close();
++		},
++		.confirmText = tr::lng_send_button(),
++	}));
++	return true;
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_gift_quantity.h b/Telegram/SourceFiles/tele/tele_gift_quantity.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..02fec064f56f831029fedbf306e0b3ee31c0d0c1
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_gift_quantity.h
+@@ -0,0 +1,43 @@
++#pragma once
++
++class PeerData;
++struct TextWithEntities;
++
++namespace Info::PeerGifts {
++struct GiftDescriptor;
++struct GiftSendDetails;
++} // namespace Info::PeerGifts
++
++namespace Ui {
++class GenericBox;
++class VerticalLayout;
++} // namespace Ui
++
++namespace Window {
++class SessionController;
++} // namespace Window
++
++namespace Tele {
++
++struct GiftCounter;
++
++[[nodiscard]] GiftCounter *AddGiftQuantity(
++	not_null<Ui::GenericBox*> box,
++	not_null<Ui::VerticalLayout*> container,
++	const Info::PeerGifts::GiftDescriptor &descriptor,
++	bool auction);
++
++[[nodiscard]] rpl::producer<TextWithEntities> GiftQuantitySendLabel(
++	GiftCounter *counter,
++	bool self,
++	rpl::producer<Info::PeerGifts::GiftSendDetails> details,
++	rpl::producer<TextWithEntities> cost);
++
++[[nodiscard]] bool SendGiftQuantity(
++	GiftCounter *counter,
++	not_null<Window::SessionController*> window,
++	not_null<PeerData*> peer,
++	const Info::PeerGifts::GiftSendDetails &details,
++	Fn<void()> cancelled);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 915bbbd54fd2b71de0458afff6d2e6b64c41c414..ab7c6524a0a82aff1ea14ce9b691cbe1c9f8e3e3 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -61,6 +61,7 @@ const char kOptionPinSets[] = "tele-pin-sets";
+ const char kOptionMediaPastLimit[] = "tele-media-past-limit";
+ const char kOptionShowGiftIds[] = "tele-show-gift-ids";
+ const char kOptionShowRegularGiftIds[] = "tele-show-regular-gift-ids";
++const char kOptionGiftQuantity[] = "tele-gift-quantity";
+ const char kOptionSeeTgButton[] = "tele-seetg-button";
+ const char kOptionNoCollectibleTooltip[] = "tele-no-collectible-tooltip";
+ const char kOptionPeerIdsWithoutSpaces[] = "tele-peer-ids-without-spaces";
+@@ -519,6 +520,11 @@ base::options::toggle ShowRegularGiftIdsOption({
+ 	.description = "The gift type ID, click to copy.",
+ });
+ 
++base::options::toggle GiftQuantityOption({
++	.id = kOptionGiftQuantity,
++	.name = "Send several gifts at once",
++});
++
+ base::options::toggle SeeTgButtonOption({
+ 	.id = kOptionSeeTgButton,
+ 	.name = "See.tg button on collectible gifts",
+@@ -1615,6 +1621,10 @@ bool ShowRegularGiftIds() {
+ 	return ShowRegularGiftIdsOption.value();
+ }
+ 
++bool GiftQuantity() {
++	return GiftQuantityOption.value();
++}
++
+ bool SeeTgButton() {
+ 	return SeeTgButtonOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 094356a8bd763d6a2372872236e8d7c8239b785e..a0777b45061d628a915fc597bf4884e8a46c74b7 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -56,6 +56,7 @@ extern const char kOptionPinSets[];
+ extern const char kOptionMediaPastLimit[];
+ extern const char kOptionShowGiftIds[];
+ extern const char kOptionShowRegularGiftIds[];
++extern const char kOptionGiftQuantity[];
+ extern const char kOptionSeeTgButton[];
+ extern const char kOptionNoCollectibleTooltip[];
+ extern const char kOptionPeerIdsWithoutSpaces[];
+@@ -252,6 +253,7 @@ void SetReduceMotionSaved(const QString &value);
+ [[nodiscard]] rpl::producer<> MediaPastLimitChanges();
+ [[nodiscard]] bool ShowGiftIds();
+ [[nodiscard]] bool ShowRegularGiftIds();
++[[nodiscard]] bool GiftQuantity();
+ [[nodiscard]] bool SeeTgButton();
+ [[nodiscard]] bool NoCollectibleTooltip();
+ [[nodiscard]] bool PeerIdsWithoutSpaces();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index ee7cc2c3966a81331d94955d9c662c1c007734ed..52e2d0df777008c7d271ec17d9b754516b6a9076 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -142,6 +142,7 @@ struct Spec {
+ 		Toggle(kOptionMediaPastLimit),
+ 		Toggle(kOptionShowGiftIds),
+ 		Toggle(kOptionShowRegularGiftIds),
++		Toggle(kOptionGiftQuantity),
+ 		Toggle(kOptionSeeTgButton),
+ 		Toggle(kOptionNoCollectibleTooltip),
+ 		Toggle(Info::Profile::kOptionShowPeerIdBelowAbout),

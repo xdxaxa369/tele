@@ -1,0 +1,250 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 16:07:38 +0100
+Subject: [PATCH] feat: hide your ip from the other person in private calls
+
+---
+ Telegram/CMakeLists.txt                       |  1 +
+ Telegram/Resources/tele/translations/ru.json  |  2 +
+ Telegram/Resources/tele/translations/uk.json  |  2 +
+ Telegram/SourceFiles/calls/calls_call.cpp     | 14 ++++---
+ .../SourceFiles/settings/settings_tele.cpp    |  4 ++
+ Telegram/SourceFiles/tele/tele_call_relay.h   | 38 +++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_options.cpp    | 11 ++++++
+ Telegram/SourceFiles/tele/tele_options.h      |  2 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |  1 +
+ 9 files changed, 69 insertions(+), 6 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_call_relay.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 1ea8063220588efce5c4257e6a0aa3656a59f1d9..b6e1da2ec79e26f4f22bd85ccd0ca17e2f90bacc 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3148,6 +3148,7 @@ PRIVATE
+     tele/tele_bubble_padding.h
+     tele/tele_button_payload.cpp
+     tele/tele_button_payload.h
++    tele/tele_call_relay.h
+     tele/tele_calcmula.cpp
+     tele/tele_calcmula.h
+     tele/tele_calcmula_local.cpp
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index bb184956970cf583e719a166ac5629a89093381f..3902bb36d5547646efbd5205918f4debd0dfa907 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -1322,6 +1322,7 @@
+ 		"Hidden from the profile": "Скрыт из профиля",
+ 		"Hidden words": "Скрытые слова",
+ 		"Hide": "Скрыть",
++		"Hide IP in private calls": "Скрывать IP-адрес в личных звонках",
+ 		"Hide OS version": "Скрывать версию ОС",
+ 		"Hide and show the pinned bar": "Скрывать и показывать панель закреплённых сообщений",
+ 		"Hide birthday banners and effects": "Скрывать баннеры и эффекты дней рождения",
+@@ -1628,6 +1629,7 @@
+ 		"Never ghost": "Всегда выключен",
+ 		"Never ghost in": "Не включать режим призрака в чатах",
+ 		"Never open web apps in fullscreen": "Не открывать мини-приложения на весь экран",
++		"New calls will fail if no relay is available.": "Новые звонки не пройдут, если сервер-ретранслятор недоступен.",
+ 		"New grants:": "Новые разрешения:",
+ 		"New in %1": "Новое в %1",
+ 		"New line": "Новая строка",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index b01347462d4414e55a9584804e61b67df138a17c..0e108e759236b20e32f484eabdee5067a1a0d4c9 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -1322,6 +1322,7 @@
+ 		"Hidden from the profile": "Приховано в профілі",
+ 		"Hidden words": "Приховані слова",
+ 		"Hide": "Приховувати",
++		"Hide IP in private calls": "Приховувати IP-адресу в особистих дзвінках",
+ 		"Hide OS version": "Приховувати версію ОС",
+ 		"Hide and show the pinned bar": "Приховувати й показувати панель закріплених",
+ 		"Hide birthday banners and effects": "Приховати банери й ефекти днів народження",
+@@ -1628,6 +1629,7 @@
+ 		"Never ghost": "Завжди вимкнено",
+ 		"Never ghost in": "Ніколи в режимі привида",
+ 		"Never open web apps in fullscreen": "Не відкривати міні-застосунки на весь екран",
++		"New calls will fail if no relay is available.": "Нові дзвінки не відбудуться, якщо сервер-ретранслятор недоступний.",
+ 		"New grants:": "Нові дозволи:",
+ 		"New in %1": "Нове в %1",
+ 		"New line": "Новий рядок",
+diff --git a/Telegram/SourceFiles/calls/calls_call.cpp b/Telegram/SourceFiles/calls/calls_call.cpp
+index 89f32a8676936effefa479c45f26eca15da50aba..a97153599451ddee582b4c8df8039d614d3b5317 100644
+--- a/Telegram/SourceFiles/calls/calls_call.cpp
++++ b/Telegram/SourceFiles/calls/calls_call.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "calls/calls_call.h"
++#include "tele/tele_call_relay.h"
+ #include "tele/tele_diagnostics.h"
+ 
+ #include "apiwrap.h"
+@@ -396,8 +397,7 @@ void Call::startOutgoing() {
+ 		MTP_int(base::RandomValue<int32>()),
+ 		MTP_bytes(_gaHash),
+ 		MTP_phoneCallProtocol(
+-			MTP_flags(MTPDphoneCallProtocol::Flag::f_udp_p2p
+-				| MTPDphoneCallProtocol::Flag::f_udp_reflector),
++			MTP_flags(Tele::PrivateCallFlags()),
+ 			MTP_int(kMinLayer),
+ 			MTP_int(tgcalls::Meta::MaxLayer()),
+ 			MTP_vector(CollectVersionsForApi()))
+@@ -530,8 +530,7 @@ void Call::actuallyAnswer() {
+ 		MTP_inputPhoneCall(MTP_long(_id), MTP_long(_accessHash)),
+ 		MTP_bytes(_gb),
+ 		MTP_phoneCallProtocol(
+-			MTP_flags(MTPDphoneCallProtocol::Flag::f_udp_p2p
+-				| MTPDphoneCallProtocol::Flag::f_udp_reflector),
++			MTP_flags(Tele::PrivateCallFlags()),
+ 			MTP_int(kMinLayer),
+ 			MTP_int(tgcalls::Meta::MaxLayer()),
+ 			MTP_vector(CollectVersionsForApi()))
+@@ -1096,8 +1095,7 @@ void Call::confirmAcceptedCall(const MTPDphoneCallAccepted &call) {
+ 		MTP_bytes(_ga),
+ 		MTP_long(_keyFingerprint),
+ 		MTP_phoneCallProtocol(
+-			MTP_flags(MTPDphoneCallProtocol::Flag::f_udp_p2p
+-				| MTPDphoneCallProtocol::Flag::f_udp_reflector),
++			MTP_flags(Tele::PrivateCallFlags()),
+ 			MTP_int(kMinLayer),
+ 			MTP_int(tgcalls::Meta::MaxLayer()),
+ 			MTP_vector(CollectVersionsForApi()))
+@@ -1310,6 +1308,10 @@ void Call::createAndStartController(const MTPDphoneCall &call) {
+ 			}
+ 		}
+ 	}
++	if (!Tele::PreparePrivateCall(descriptor)) {
++		finish(FinishType::Failed);
++		return;
++	}
+ 	_instance = tgcalls::Meta::Create(versionString, std::move(descriptor));
+ 	if (!_instance) {
+ 		LOG(("Call Error: Wrong library version: %1."
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 8c8790e0a014c7278b92ec5f5ad903ee37c399b3..0b45d51f1a20ce297fc161d792764bedb9a639ee 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -4060,6 +4060,10 @@ void FillPrivacy(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionHideSystemVersion,
+ 		{ u"device"_q, u"operating system"_q, u"sessions"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionRelayPrivateCalls,
++		{ u"p2p"_q, u"relay"_q, u"peer to peer"_q });
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Statistics"_q);
+ 	AddOptionToggle(
+diff --git a/Telegram/SourceFiles/tele/tele_call_relay.h b/Telegram/SourceFiles/tele/tele_call_relay.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..7cfc4a5a5b16836c612df962d36ede04d2e2ff95
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_call_relay.h
+@@ -0,0 +1,38 @@
++#pragma once
++
++#include "scheme.h"
++#include "tele/tele_options.h"
++
++#include <tgcalls/Instance.h>
++
++namespace Tele {
++
++[[nodiscard]] inline MTPDphoneCallProtocol::Flags PrivateCallFlags() {
++	using Flag = MTPDphoneCallProtocol::Flag;
++	auto flags = MTPDphoneCallProtocol::Flags(Flag::f_udp_reflector);
++	if (!RelayPrivateCalls()) {
++		flags |= Flag::f_udp_p2p;
++	}
++	return flags;
++}
++
++[[nodiscard]] inline bool PreparePrivateCall(tgcalls::Descriptor &call) {
++	if (!RelayPrivateCalls()) {
++		return true;
++	}
++	call.config.enableP2P = false;
++	call.config.relayOnly = true;
++	call.directConnectionChannel.reset();
++	call.endpoints.clear();
++	std::erase_if(call.rtcServers, [](const tgcalls::RtcServer &server) {
++		return !server.isTurn
++			|| server.host.empty()
++			|| !server.port
++			|| server.login.empty()
++			|| server.password.empty()
++			|| (server.login == "reflector" && server.password.size() != 32);
++	});
++	return !call.rtcServers.empty();
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index c43a129b0f10f43fad1dcabffc2f34f74c7c456e..2cb4c44d395479665a88ac4d2b209fe07b262f8c 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -9,6 +9,7 @@ const char kOptionHideStories[] = "tele-hide-stories";
+ const char kOptionInvisibleStories[] = "tele-invisible-stories";
+ const char kOptionReduceConnectionDetails[] = "tele-reduce-connection-details";
+ const char kOptionHideSystemVersion[] = "tele-hide-system-version";
++const char kOptionRelayPrivateCalls[] = "tele-relay-private-calls";
+ const char kOptionNoReadMetrics[] = "tele-no-read-metrics";
+ const char kOptionHideBotPreviews[] = "tele-hide-bot-previews";
+ const char kOptionGhost[] = "tele-ghost";
+@@ -343,6 +344,12 @@ base::options::toggle HideSystemVersionOption({
+ 	.restartRequired = true,
+ });
+ 
++base::options::toggle RelayPrivateCallsOption({
++	.id = kOptionRelayPrivateCalls,
++	.name = "Hide IP in private calls",
++	.description = "New calls will fail if no relay is available.",
++});
++
+ base::options::toggle NoReadMetricsOption({
+ 	.id = kOptionNoReadMetrics,
+ 	.name = "Don't send post reading statistics",
+@@ -2231,6 +2238,10 @@ bool HideSystemVersion() {
+ 	return HideSystemVersionOption.value();
+ }
+ 
++bool RelayPrivateCalls() {
++	return RelayPrivateCallsOption.value();
++}
++
+ bool NoReadMetrics() {
+ 	return NoReadMetricsOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 91e7e2d8bb37dee7f7848c83a699627862ef90fb..c00f08f2f61611f3d295cd7a19019aa77378e1c0 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -6,6 +6,7 @@ extern const char kOptionHideStories[];
+ extern const char kOptionInvisibleStories[];
+ extern const char kOptionReduceConnectionDetails[];
+ extern const char kOptionHideSystemVersion[];
++extern const char kOptionRelayPrivateCalls[];
+ extern const char kOptionNoReadMetrics[];
+ extern const char kOptionHideBotPreviews[];
+ extern const char kOptionGhost[];
+@@ -314,6 +315,7 @@ extern const char kOptionRemoveMyMessages[];
+ [[nodiscard]] bool WatchStoriesInvisibly();
+ [[nodiscard]] bool ReduceConnectionDetails();
+ [[nodiscard]] bool HideSystemVersion();
++[[nodiscard]] bool RelayPrivateCalls();
+ [[nodiscard]] bool NoReadMetrics();
+ [[nodiscard]] bool HideBotPreviews();
+ [[nodiscard]] bool GhostStories();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 5138de4af4791cbe85fe919e1d469dd8a9599a8b..002084c77a48f7f98cb78eed0d2a9355be65d1f0 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -118,6 +118,7 @@ struct Spec {
+ 		Toggle(kOptionInvisibleStories),
+ 		Toggle(kOptionReduceConnectionDetails),
+ 		Toggle(kOptionHideSystemVersion),
++		Toggle(kOptionRelayPrivateCalls),
+ 		Toggle(kOptionNoReadMetrics),
+ 		Toggle(kOptionHideBotPreviews),
+ 		Toggle(kOptionGhost),

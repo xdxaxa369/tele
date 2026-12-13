@@ -1,0 +1,626 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 30 Sep 2026 07:37:14 +0300
+Subject: [PATCH] feat: streamer mode
+
+---
+ Telegram/CMakeLists.txt                       |  2 +
+ .../boxes/peers/edit_contact_box.cpp          |  3 +-
+ .../boxes/peers/prepare_short_info_box.cpp    |  5 +-
+ .../info/profile/info_profile_values.cpp      |  3 +-
+ .../settings/business/settings_chat_links.cpp | 12 +++-
+ .../settings/sections/settings_main.cpp       |  9 +--
+ .../settings/settings_privacy_controllers.cpp |  3 +-
+ .../SourceFiles/settings/settings_tele.cpp    | 13 +++++
+ Telegram/SourceFiles/tele/tele_options.cpp    | 36 ++++++++++++
+ Telegram/SourceFiles/tele/tele_options.h      |  6 ++
+ .../SourceFiles/tele/tele_screen_capture.cpp  | 48 ++++++++++++++--
+ .../SourceFiles/tele/tele_settings_io.cpp     |  2 +
+ .../SourceFiles/tele/tele_streamer_mode.cpp   | 57 +++++++++++++++++++
+ .../SourceFiles/tele/tele_streamer_mode.h     | 16 ++++++
+ Telegram/SourceFiles/tele/tele_title.cpp      | 44 ++++++++------
+ Telegram/SourceFiles/tele/tele_title.h        |  1 +
+ Telegram/SourceFiles/window/main_window.cpp   |  2 +-
+ .../window/notifications_manager.cpp          |  4 +-
+ .../SourceFiles/window/window_main_menu.cpp   |  2 +
+ 19 files changed, 234 insertions(+), 34 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_streamer_mode.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_streamer_mode.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index bd90f5114cc3bcb97ff6869a400ba5ce8ba2e39b..a578f7b790326c4344872c0b37d4469d4f346fb2 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3166,6 +3166,8 @@ PRIVATE
+     tele/tele_silent.h
+     tele/tele_spoilers.cpp
+     tele/tele_spoilers.h
++    tele/tele_streamer_mode.cpp
++    tele/tele_streamer_mode.h
+     tele/tele_streaming_audio.cpp
+     tele/tele_streaming_audio.h
+     tele/tele_time.cpp
+diff --git a/Telegram/SourceFiles/boxes/peers/edit_contact_box.cpp b/Telegram/SourceFiles/boxes/peers/edit_contact_box.cpp
+index e1753562112937729b18c36e2944f48d42eda09c..206eb3562dda616640dc4151a1ac4cc0e7d3920f 100644
+--- a/Telegram/SourceFiles/boxes/peers/edit_contact_box.cpp
++++ b/Telegram/SourceFiles/boxes/peers/edit_contact_box.cpp
+@@ -40,6 +40,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/controls/emoji_button.h"
+ #include "ui/controls/emoji_button_factory.h"
+ #include "ui/controls/userpic_button.h"
++#include "tele/tele_streamer_mode.h"
+ #include "ui/text/format_values.h" // Ui::FormatPhone
+ #include "ui/text/text_entity.h"
+ #include "ui/widgets/fields/input_field.h"
+@@ -305,7 +306,7 @@ void Controller::setupCover() {
+ 			_box,
+ 			_window,
+ 			_user,
+-			(_phone.isEmpty()
++			Tele::StreamerPhoneValue(_phone.isEmpty()
+ 				? tr::lng_contact_mobile_hidden()
+ 				: rpl::single(Ui::FormatPhone(_phone)))),
+ 		style::margins());
+diff --git a/Telegram/SourceFiles/boxes/peers/prepare_short_info_box.cpp b/Telegram/SourceFiles/boxes/peers/prepare_short_info_box.cpp
+index 24b590ad9c64e20aa17bb7873756bd1cb4584356..1ae5d62b186848135e38b567a7db93dd47ab5c64 100644
+--- a/Telegram/SourceFiles/boxes/peers/prepare_short_info_box.cpp
++++ b/Telegram/SourceFiles/boxes/peers/prepare_short_info_box.cpp
+@@ -26,6 +26,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "lang/lang_keys.h"
+ #include "main/main_session.h"
+ #include "tele/tele_options.h"
++#include "tele/tele_streamer_mode.h"
+ #include "ui/text/format_values.h"
+ #include "ui/widgets/menu/menu_add_action_callback.h"
+ #include "ui/delayed_activation.h" // PreventDelayedActivation
+@@ -231,7 +232,9 @@ void ProcessFullPhoto(
+ 			.channelLink = (hasChannel
+ 				? channel->session().createInternalLinkFull(channelUsername)
+ 				: QString()),
+-			.phone = user ? Ui::FormatPhone(user->phone()) : QString(),
++			.phone = (user
++				? Ui::FormatPhone(Tele::StreamerPhone(user->phone()))
++				: QString()),
+ 			.link = ((user || username.isEmpty())
+ 				? QString()
+ 				: peer->session().createInternalLinkFull(username)),
+diff --git a/Telegram/SourceFiles/info/profile/info_profile_values.cpp b/Telegram/SourceFiles/info/profile/info_profile_values.cpp
+index d5419931f3a80a4db8e1a87cdd8eeddb7d9842c3..61d3411b94411e6e76f7a281680cdeff4920cbea 100644
+--- a/Telegram/SourceFiles/info/profile/info_profile_values.cpp
++++ b/Telegram/SourceFiles/info/profile/info_profile_values.cpp
+@@ -34,6 +34,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "main/main_session_settings.h"
+ #include "ui/text/format_values.h" // Ui::FormatPhone
+ #include "ui/text/text_utilities.h"
++#include "tele/tele_streamer_mode.h"
+ #include "tele/tele_username_aliases.h"
+ 
+ namespace Info {
+@@ -169,7 +170,7 @@ rpl::producer<TextWithEntities> PhoneWithSpoilerValue(
+ 		return phone;
+ 	}
+ 	return rpl::combine(
+-		std::move(phone),
++		Tele::StreamerPhoneValue(std::move(phone)),
+ 		user->session().settings().phoneNumberHiddenValue()
+ 	) | rpl::map([](const TextWithEntities &phone, bool hidden) {
+ 		return hidden
+diff --git a/Telegram/SourceFiles/settings/business/settings_chat_links.cpp b/Telegram/SourceFiles/settings/business/settings_chat_links.cpp
+index 06c5f51eb9756980768361df799ed70658c331c4..2a940e79ba4b1662a9226a90bc5912d480d36c97 100644
+--- a/Telegram/SourceFiles/settings/business/settings_chat_links.cpp
++++ b/Telegram/SourceFiles/settings/business/settings_chat_links.cpp
+@@ -28,6 +28,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "main/main_app_config.h"
+ #include "main/main_session.h"
+ #include "settings/business/settings_recipients_helper.h"
++#include "tele/tele_streamer_mode.h"
+ #include "ui/boxes/confirm_box.h"
+ #include "ui/controls/emoji_button.h"
+ #include "ui/toast/toast.h"
+@@ -793,9 +794,14 @@ void ChatLinks::setupContent(
+ 				tr::marked)
+ 			: tr::link(links[0], "https://" + links[0]);
+ 	};
+-	auto links = !username.isEmpty()
+-		? make({ username, '+' + self->phone() })
+-		: make({ '+' + self->phone() });
++	const auto phone = Tele::StreamerPhone(self->phone());
++	auto links = (username.isEmpty() && phone.isEmpty())
++		? tr::marked(tr::lng_info_mobile_hidden(tr::now))
++		: phone.isEmpty()
++		? make({ username })
++		: !username.isEmpty()
++		? make({ username, '+' + phone })
++		: make({ '+' + phone });
+ 	auto label = object_ptr<Ui::FlatLabel>(
+ 		content,
+ 		tr::lng_chat_links_footer(
+diff --git a/Telegram/SourceFiles/settings/sections/settings_main.cpp b/Telegram/SourceFiles/settings/sections/settings_main.cpp
+index e2a7a6916b0f5641a67e9bbf22ef8c2d585ca746..b1bf5c515e7821794257394eb2170102a873d906 100644
+--- a/Telegram/SourceFiles/settings/sections/settings_main.cpp
++++ b/Telegram/SourceFiles/settings/sections/settings_main.cpp
+@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ 
+ #include "tele/tele_account_badges.h"
+ #include "tele/tele_options.h"
++#include "tele/tele_streamer_mode.h"
+ #include "api/api_cloud_password.h"
+ #include "api/api_credits.h"
+ #include "api/api_global_privacy.h"
+@@ -266,9 +267,9 @@ void Cover::initViewers() {
+ 		refreshNameGeometry(width());
+ 	}, lifetime());
+ 
+-	Info::Profile::PhoneValue(
++	Tele::StreamerPhoneValue(Info::Profile::PhoneValue(
+ 		_user
+-	) | rpl::on_next([=](const TextWithEntities &value) {
++	)) | rpl::on_next([=](const TextWithEntities &value) {
+ 		_phoneText = value.text;
+ 		updatePhoneText();
+ 	}, lifetime());
+@@ -893,8 +894,8 @@ void SetupValidatePhoneNumberSuggestion(
+ 		content,
+ 		tr::lng_settings_suggestion_phone_number_title(
+ 			lt_phone,
+-			rpl::single(
+-				Ui::FormatPhone(controller->session().user()->phone()))),
++			Tele::StreamerPhoneValue(rpl::single(
++				Ui::FormatPhone(controller->session().user()->phone())))),
+ 		QMargins(
+ 			st::boxRowPadding.left()
+ 				- st::defaultSubsectionTitlePadding.left(),
+diff --git a/Telegram/SourceFiles/settings/settings_privacy_controllers.cpp b/Telegram/SourceFiles/settings/settings_privacy_controllers.cpp
+index c0ac5c7a7d198a3924df5b6809e97bf783f2c014..784e04ff8a6637e2237b30f9d8f4b3c9c16c959d 100644
+--- a/Telegram/SourceFiles/settings/settings_privacy_controllers.cpp
++++ b/Telegram/SourceFiles/settings/settings_privacy_controllers.cpp
+@@ -35,6 +35,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "main/main_session.h"
+ #include "settings/sections/settings_premium.h"
+ #include "settings/sections/settings_privacy_security.h"
++#include "tele/tele_streamer_mode.h"
+ #include "ui/boxes/confirm_box.h"
+ #include "ui/chat/chat_style.h"
+ #include "ui/chat/chat_theme.h"
+@@ -459,7 +460,7 @@ std::unique_ptr<PeerListRow> BlockedBoxController::createRow(
+ 		const auto user = peer->asUser();
+ 		if (!user) {
+ 			return tr::lng_group_status(tr::now);
+-		} else if (!user->phone().isEmpty()) {
++		} else if (!Tele::StreamerPhone(user->phone()).isEmpty()) {
+ 			return Ui::FormatPhone(user->phone());
+ 		} else if (!user->username().isEmpty()) {
+ 			return '@' + user->username();
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index acc46ada8f21648efb58adc94d32c4c0d75c619c..57dad816eec6fc7dd69314359abe741d24ad2582 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -16,6 +16,7 @@
+ #include "info/profile/info_profile_actions.h"
+ #include "lang/lang_keys.h"
+ #include "main/main_session.h"
++#include "platform/platform_specific.h"
+ #include "settings/sections/settings_main.h"
+ #include "settings/settings_builder.h"
+ #include "settings/settings_common_session.h"
+@@ -2278,6 +2279,18 @@ void FillPrivacy(SectionBuilder &builder) {
+ 		::Tele::kOptionScreenshotSecretMedia,
+ 		{},
+ 		{ Off(::Tele::kOptionAllowScreenCapture) });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionStreamerMode,
++		{ u"obs"_q, u"stream"_q, u"notifications"_q, u"phone"_q });
++	if (!Platform::ScreenshotProtectionSupported()) {
++		AddAbout(
++			builder,
++			::Tele::kOptionStreamerMode,
++			::Tele::Lower(
++				u"Screen capture can't be blocked on this system."_q));
++	}
++	AddOptionToggle(builder, ::Tele::kOptionStreamerModeInMenu);
+ 	AddSkip(builder);
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 1a503617da19b349cc8b9484e973d404dbfad790..29ba3f7c0e2b102f283e20bc6bc58e24082672f3 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -80,6 +80,8 @@ const char kOptionCopyProtected[] = "tele-copy-protected";
+ const char kOptionKeepSecretMedia[] = "tele-keep-secret-media";
+ const char kOptionScreenshotSecretMedia[] = "tele-screenshot-secret-media";
+ const char kOptionAllowScreenCapture[] = "tele-allow-screen-capture";
++const char kOptionStreamerMode[] = "tele-streamer-mode";
++const char kOptionStreamerModeInMenu[] = "tele-streamer-mode-in-menu";
+ const char kOptionViewAsTl[] = "tele-view-as-tl";
+ const char kOptionParallelUploads[] = "tele-parallel-uploads";
+ const char kOptionCalcmula[] = "tele-calcmula";
+@@ -596,6 +598,18 @@ base::options::toggle AllowScreenCaptureOption({
+ 	.defaultValue = true,
+ });
+ 
++base::options::toggle StreamerModeOption({
++	.id = kOptionStreamerMode,
++	.name = "Streamer mode",
++	.description = "Hides the app from screen capture, plus phone numbers, "
++		"notification details and the account and chat in the window title.",
++});
++
++base::options::toggle StreamerModeInMenuOption({
++	.id = kOptionStreamerModeInMenu,
++	.name = "Streamer mode in the main menu",
++});
++
+ base::options::toggle ViewAsTlOption({
+ 	.id = kOptionViewAsTl,
+ 	.name = "View as TL",
+@@ -1524,6 +1538,28 @@ rpl::producer<> AllowScreenCaptureChanges() {
+ 	return AllowScreenCaptureOption.changes();
+ }
+ 
++bool StreamerMode() {
++	return StreamerModeOption.value();
++}
++
++rpl::producer<bool> StreamerModeValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(
++		StreamerModeOption.changes()
++	) | rpl::map([] {
++		return StreamerModeOption.value();
++	});
++}
++
++void SetStreamerMode(bool enabled) {
++	StreamerModeOption.set(enabled);
++}
++
++bool StreamerModeInMenu() {
++	return StreamerModeInMenuOption.value();
++}
++
+ bool ViewAsTl() {
+ 	return ViewAsTlOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 48bf4703e2138098ea1846f42e3b4a56bfcd7e1c..998a786ff8037e36ed95340fa7f120592e6dc47d 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -75,6 +75,8 @@ extern const char kOptionCopyProtected[];
+ extern const char kOptionKeepSecretMedia[];
+ extern const char kOptionScreenshotSecretMedia[];
+ extern const char kOptionAllowScreenCapture[];
++extern const char kOptionStreamerMode[];
++extern const char kOptionStreamerModeInMenu[];
+ extern const char kOptionViewAsTl[];
+ extern const char kOptionParallelUploads[];
+ extern const char kOptionCalcmula[];
+@@ -246,6 +248,10 @@ void SetDeletedReply(const QString &value);
+ [[nodiscard]] bool ScreenshotSecretMedia();
+ [[nodiscard]] bool AllowScreenCapture();
+ [[nodiscard]] rpl::producer<> AllowScreenCaptureChanges();
++[[nodiscard]] bool StreamerMode();
++[[nodiscard]] rpl::producer<bool> StreamerModeValue();
++void SetStreamerMode(bool enabled);
++[[nodiscard]] bool StreamerModeInMenu();
+ [[nodiscard]] bool ViewAsTl();
+ [[nodiscard]] bool ParallelUploads();
+ [[nodiscard]] bool Calcmula();
+diff --git a/Telegram/SourceFiles/tele/tele_screen_capture.cpp b/Telegram/SourceFiles/tele/tele_screen_capture.cpp
+index e2a0e358e0b606bf9c97b576a0fdb67771913602..b9c0e6a36976137279263342f201c813544ac97a 100644
+--- a/Telegram/SourceFiles/tele/tele_screen_capture.cpp
++++ b/Telegram/SourceFiles/tele/tele_screen_capture.cpp
+@@ -10,19 +10,57 @@ namespace {
+ 
+ constexpr auto kRequested = "teleScreenCaptureExcluded";
+ 
++void Apply(not_null<QWidget*> widget) {
++	Platform::SetWindowScreenshotProtection(
++		widget,
++		widget->property(kRequested).toBool());
++}
++
++class WindowFilter final : public QObject {
++protected:
++	bool eventFilter(QObject *watched, QEvent *event) override;
++
++};
++
++bool WindowFilter::eventFilter(QObject *watched, QEvent *event) {
++	const auto type = event->type();
++	if (type == QEvent::WinIdChange || type == QEvent::Show) {
++		if (const auto widget = qobject_cast<QWidget*>(watched)) {
++			if (widget->isWindow()) {
++				Apply(widget);
++			}
++		}
++	}
++	return QObject::eventFilter(watched, event);
++}
++
+ } // namespace
+ 
+ bool ScreenCaptureExcluded(not_null<QWidget*> window, bool requested) {
+ 	window->setProperty(kRequested, requested);
+-	return requested && !AllowScreenCapture();
++	return StreamerMode() || (requested && !AllowScreenCapture());
+ }
+ 
+ void WatchScreenCapture(rpl::lifetime &lifetime) {
+-	AllowScreenCaptureChanges() | rpl::on_next([] {
++	rpl::merge(
++		AllowScreenCaptureChanges(),
++		StreamerModeValue() | rpl::skip(1) | rpl::to_empty
++	) | rpl::on_next([] {
+ 		for (const auto widget : QApplication::topLevelWidgets()) {
+-			Platform::SetWindowScreenshotProtection(
+-				widget,
+-				widget->property(kRequested).toBool());
++			Apply(widget);
++		}
++	}, lifetime);
++	if (!Platform::ScreenshotProtectionSupported()) {
++		return;
++	}
++	const auto filter = lifetime.make_state<std::unique_ptr<QObject>>();
++	StreamerModeValue(
++	) | rpl::on_next([=](bool enabled) {
++		if (!enabled) {
++			*filter = nullptr;
++		} else if (!*filter) {
++			*filter = std::make_unique<WindowFilter>();
++			qApp->installEventFilter(filter->get());
+ 		}
+ 	}, lifetime);
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 4f3b5a11d28da1f6ba5d2d504e4ec7914d91ec94..2ec702cc5d07fd6c58bd0ff0e5103fce698416fd 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -160,6 +160,8 @@ struct Spec {
+ 		Toggle(kOptionKeepSecretMedia),
+ 		Toggle(kOptionScreenshotSecretMedia),
+ 		Toggle(kOptionAllowScreenCapture),
++		Toggle(kOptionStreamerMode),
++		Toggle(kOptionStreamerModeInMenu),
+ 		Toggle(kOptionViewAsTl),
+ 		Toggle(kOptionParallelUploads),
+ 		Toggle(kOptionCalcmula),
+diff --git a/Telegram/SourceFiles/tele/tele_streamer_mode.cpp b/Telegram/SourceFiles/tele/tele_streamer_mode.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..55b3f516a2b0fbccbdfb2cf5b2fa5381f80cc734
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_streamer_mode.cpp
+@@ -0,0 +1,57 @@
++#include "tele/tele_streamer_mode.h"
++
++#include "lang/lang_keys.h"
++#include "settings/settings_common.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_options.h"
++#include "ui/widgets/buttons.h"
++#include "ui/wrap/vertical_layout.h"
++#include "styles/style_menu_icons.h"
++#include "styles/style_window.h"
++
++namespace Tele {
++
++rpl::producer<TextWithEntities> StreamerPhoneValue(
++		rpl::producer<TextWithEntities> phone) {
++	return rpl::combine(
++		std::move(phone),
++		StreamerModeValue()
++	) | rpl::map([](const TextWithEntities &phone, bool hidden) {
++		return hidden
++			? tr::marked(tr::lng_info_mobile_hidden(tr::now))
++			: phone;
++	});
++}
++
++rpl::producer<QString> StreamerPhoneValue(rpl::producer<QString> phone) {
++	return rpl::combine(
++		std::move(phone),
++		StreamerModeValue()
++	) | rpl::map([](const QString &phone, bool hidden) {
++		return hidden ? tr::lng_info_mobile_hidden(tr::now) : phone;
++	});
++}
++
++QString StreamerPhone(const QString &phone) {
++	return StreamerMode() ? QString() : phone;
++}
++
++void AddStreamerMenuToggle(not_null<Ui::VerticalLayout*> container) {
++	if (!StreamerModeInMenu()) {
++		return;
++	}
++	const auto button = Settings::AddButtonWithIcon(
++		container,
++		rpl::single(Lower(u"Streamer mode"_q)),
++		st::mainMenuButton,
++		{ &st::menuIconStartStream });
++	button->toggleOn(StreamerModeValue());
++	button->toggledChanges(
++	) | rpl::filter([](bool enabled) {
++		return (enabled != StreamerMode());
++	}) | rpl::on_next([](bool enabled) {
++		SetStreamerMode(enabled);
++	}, button->lifetime());
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_streamer_mode.h b/Telegram/SourceFiles/tele/tele_streamer_mode.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..12b5c79c25f3ffea1608569ac52aff204261d974
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_streamer_mode.h
+@@ -0,0 +1,16 @@
++#pragma once
++
++namespace Ui {
++class VerticalLayout;
++} // namespace Ui
++
++namespace Tele {
++
++[[nodiscard]] rpl::producer<TextWithEntities> StreamerPhoneValue(
++	rpl::producer<TextWithEntities> phone);
++[[nodiscard]] rpl::producer<QString> StreamerPhoneValue(
++	rpl::producer<QString> phone);
++[[nodiscard]] QString StreamerPhone(const QString &phone);
++void AddStreamerMenuToggle(not_null<Ui::VerticalLayout*> container);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_title.cpp b/Telegram/SourceFiles/tele/tele_title.cpp
+index 0970fc3791dda1365f9fdbe97d96bac014e839e7..bb161e2d433facabe025d8b20e493f5038d17316 100644
+--- a/Telegram/SourceFiles/tele/tele_title.cpp
++++ b/Telegram/SourceFiles/tele/tele_title.cpp
+@@ -38,9 +38,14 @@ struct Context {
+ 	QDateTime now;
+ };
+ 
+-[[nodiscard]] Context MakeContext(not_null<Window::Controller*> window) {
++[[nodiscard]] Context MakeContext(
++		not_null<Window::Controller*> window,
++		Target target) {
++	const auto locked = (target == Target::Window)
++		? WindowTitleLocked()
++		: Core::App().passcodeLocked();
+ 	return {
+-		.controller = Core::App().passcodeLocked()
++		.controller = locked
+ 			? nullptr
+ 			: window->sessionController(),
+ 		.now = QDateTime::currentDateTime(),
+@@ -180,7 +185,7 @@ std::optional<QString> RenderIn(
+ 		};
+ 		const auto state = lifetime.make_state<State>();
+ 		const auto push = [=] {
+-			auto context = MakeContext(window);
++			auto context = MakeContext(window, target);
+ 			if (target == Target::Window) {
+ 				context.label = &state->label.tokens;
+ 			}
+@@ -244,8 +249,9 @@ QString TitleText(not_null<Window::Controller*> window) {
+ QString PreviewTitleText(
+ 		not_null<Window::Controller*> window,
+ 		const QString &source) {
+-	return RenderIn(Parse(source).tokens, MakeContext(window)).value_or(
+-		QString());
++	return RenderIn(
++		Parse(source).tokens,
++		MakeContext(window, Target::Label)).value_or(QString());
+ }
+ 
+ rpl::producer<QString> TitleTextValue(not_null<Window::Controller*> window) {
+@@ -256,7 +262,7 @@ QString PreviewWindowTitleText(
+ 		not_null<Window::Controller*> window,
+ 		const QString &source) {
+ 	const auto label = Parse(TitleTemplate());
+-	auto context = MakeContext(window);
++	auto context = MakeContext(window, Target::Window);
+ 	context.label = &label.tokens;
+ 	return RenderIn(Parse(source, true).tokens, context).value_or(QString());
+ }
+@@ -270,17 +276,23 @@ std::optional<QString> WindowTitleText(not_null<Window::Controller*> window) {
+ 	return text.isEmpty() ? u" "_q : text;
+ }
+ 
++bool WindowTitleLocked() {
++	return Core::App().passcodeLocked() || StreamerMode();
++}
++
+ rpl::producer<> WindowTitleChanges(not_null<Window::Controller*> window) {
+-	return WindowTitleTemplateValue(
+-	) | rpl::map([](const QString &source) {
+-		return source.isEmpty();
+-	}) | rpl::distinct_until_changed(
+-	) | rpl::map([=](bool empty) -> rpl::producer<> {
+-		if (empty) {
+-			return rpl::single(rpl::empty);
+-		}
+-		return LiveText(window, Target::Window) | rpl::to_empty;
+-	}) | rpl::flatten_latest();
++	return rpl::merge(
++		WindowTitleTemplateValue(
++		) | rpl::map([](const QString &source) {
++			return source.isEmpty();
++		}) | rpl::distinct_until_changed(
++		) | rpl::map([=](bool empty) -> rpl::producer<> {
++			if (empty) {
++				return rpl::single(rpl::empty);
++			}
++			return LiveText(window, Target::Window) | rpl::to_empty;
++		}) | rpl::flatten_latest(),
++		StreamerModeValue() | rpl::skip(1) | rpl::to_empty);
+ }
+ 
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_title.h b/Telegram/SourceFiles/tele/tele_title.h
+index b7b5e337474c4aa513ca9ea8ec0554dcab0c1225..2d053272c125810c4f97f335c00bbd8b666d40a7 100644
+--- a/Telegram/SourceFiles/tele/tele_title.h
++++ b/Telegram/SourceFiles/tele/tele_title.h
+@@ -17,6 +17,7 @@ namespace Tele {
+ 	const QString &source);
+ [[nodiscard]] std::optional<QString> WindowTitleText(
+ 	not_null<Window::Controller*> window);
++[[nodiscard]] bool WindowTitleLocked();
+ [[nodiscard]] rpl::producer<> WindowTitleChanges(
+ 	not_null<Window::Controller*> window);
+ 
+diff --git a/Telegram/SourceFiles/window/main_window.cpp b/Telegram/SourceFiles/window/main_window.cpp
+index 65eb88e326d37b2ba4297ab6d6da849793331f01..544dd6a7c6395a97f6dda2ccad0ceff716ffc708 100644
+--- a/Telegram/SourceFiles/window/main_window.cpp
++++ b/Telegram/SourceFiles/window/main_window.cpp
+@@ -996,7 +996,7 @@ void MainWindow::updateTitle() {
+ 
+ 	const auto suffix = nativeTitleSuffix();
+ 	const auto settings = Core::App().settings().windowTitleContent();
+-	const auto locked = Core::App().passcodeLocked();
++	const auto locked = Tele::WindowTitleLocked();
+ 	const auto counter = settings.hideTotalUnread
+ 		? 0
+ 		: Core::App().unreadBadge();
+diff --git a/Telegram/SourceFiles/window/notifications_manager.cpp b/Telegram/SourceFiles/window/notifications_manager.cpp
+index 779d2bbce3d1026331f0e1a42b411c50f130eb3b..5441ca1d768c0d061f43911de3a3cf4110795464 100644
+--- a/Telegram/SourceFiles/window/notifications_manager.cpp
++++ b/Telegram/SourceFiles/window/notifications_manager.cpp
+@@ -42,6 +42,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "mtproto/mtproto_config.h"
+ #include "platform/platform_notifications_manager.h"
+ #include "tele/tele_mute.h"
++#include "tele/tele_options.h"
+ #include "window/notifications_manager_default.h"
+ #include "window/window_controller.h"
+ #include "window/window_session_controller.h"
+@@ -1281,7 +1282,8 @@ Manager::DisplayOptions Manager::getNotificationOptions(
+ 		HistoryItem *item,
+ 		Data::ItemNotificationType type) const {
+ 	const auto hideEverything = Core::App().passcodeLocked()
+-		|| forceHideDetails();
++		|| forceHideDetails()
++		|| Tele::StreamerMode();
+ 	const auto view = Core::App().settings().notifyView();
+ 	const auto peer = item ? item->history()->peer.get() : nullptr;
+ 	const auto topic = item ? item->topic() : nullptr;
+diff --git a/Telegram/SourceFiles/window/window_main_menu.cpp b/Telegram/SourceFiles/window/window_main_menu.cpp
+index 7f87a2c65b97dee576bcbd442cb4fe436ccb0573..47f3621870ea861a20d2dd1a1d2ef07d57428376 100644
+--- a/Telegram/SourceFiles/window/window_main_menu.cpp
++++ b/Telegram/SourceFiles/window/window_main_menu.cpp
+@@ -71,6 +71,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_build.h"
+ #include "tele/tele_counters.h"
+ #include "tele/tele_ghost.h"
++#include "tele/tele_streamer_mode.h"
+ 
+ #include "styles/style_chat.h" // popupMenuExpandedSeparator
+ #include "styles/style_menu_icons.h"
+@@ -865,6 +866,7 @@ void MainMenu::setupMenu() {
+ 	}, _nightThemeToggle->lifetime());
+ 
+ 	Tele::AddGhostMenuToggle(_menu);
++	Tele::AddStreamerMenuToggle(_menu);
+ }
+ 
+ void MainMenu::resizeEvent(QResizeEvent *e) {

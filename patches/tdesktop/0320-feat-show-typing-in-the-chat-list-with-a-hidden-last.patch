@@ -1,0 +1,137 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 25 Oct 2026 02:55:57 +0300
+Subject: [PATCH] feat: show typing in the chat list with a hidden last seen
+
+---
+ Telegram/SourceFiles/dialogs/ui/dialogs_layout.cpp | 10 +++++++---
+ Telegram/SourceFiles/settings/settings_tele.cpp    |  4 ++++
+ Telegram/SourceFiles/tele/tele_options.cpp         | 10 ++++++++++
+ Telegram/SourceFiles/tele/tele_options.h           |  2 ++
+ Telegram/SourceFiles/tele/tele_settings_io.cpp     |  1 +
+ 5 files changed, 24 insertions(+), 3 deletions(-)
+
+diff --git a/Telegram/SourceFiles/dialogs/ui/dialogs_layout.cpp b/Telegram/SourceFiles/dialogs/ui/dialogs_layout.cpp
+index 3a70a71d929d07694882195286153f2e81340846..c1cbc95a2c817d850ac703d39b33fedcc320faf7 100644
+--- a/Telegram/SourceFiles/dialogs/ui/dialogs_layout.cpp
++++ b/Telegram/SourceFiles/dialogs/ui/dialogs_layout.cpp
+@@ -44,6 +44,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_kept_chats.h"
+ #include "tele/tele_list_previews.h"
+ #include "tele/tele_local_pins.h"
++#include "tele/tele_options.h"
+ #include "ui/text/text_options.h"
+ #include "ui/text/text_utilities.h"
+ #include "ui/empty_userpic.h"
+@@ -86,7 +87,8 @@ const auto kPsaBadgePrefix = "cloud_lng_badge_psa_";
+ 	if (!history || thread->asSublist()) {
+ 		return false;
+ 	} else if (const auto user = history->peer->asUser()) {
+-		return !user->lastseen().isHidden();
++		return !user->lastseen().isHidden()
++			|| (::Tele::TypingHiddenLastSeen() && !user->isBot());
+ 	}
+ 	return !history->peer->displayAsForum()
+ 		&& !history->amMonoforumAdmin();
+@@ -1100,7 +1102,8 @@ void PaintRow(
+ 				: context.selected
+ 				? st::dialogsTextFgServiceOver
+ 				: st::dialogsTextFgService);
+-			p.drawTextLeft(
++			Ui::DrawTextLeft(
++				p,
+ 				rectForName.left()
+ 					+ nameW
+ 					+ badgeWidth
+@@ -1374,7 +1377,8 @@ void RowPainter::Paint(
+ 				: context.selected
+ 				? st::dialogsTextFgOver
+ 				: st::dialogsTextFg);
+-			p.drawTextLeft(
++			Ui::DrawTextLeft(
++				p,
+ 				rect.x(),
+ 				rect.y(),
+ 				context.width,
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index e84396b6377ce50d4ecaf8eb7d3aa055cfb51365..26d6ac8458866e9fd1d50423c79bc5e410dc5e2c 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3768,6 +3768,10 @@ void FillProfiles(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionObservedActivity,
+ 		{ u"last seen"_q, u"online"_q, u"status"_q, u"activity"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionTypingHiddenLastSeen,
++		{ u"typing"_q, u"last seen"_q, u"chat list"_q });
+ 	AddOptionToggle(builder, ::Tele::kOptionNftPurchasePrice);
+ 	AddLocalNames(builder);
+ 	AddOptionToggle(
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 7e548916a8faf9967c559f98b572e76d3ef3c059..123fdd7fd9f0c831d69b59e3aa988c0a19021d9f 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -174,6 +174,7 @@ const char kOptionSilentPerChat[] = "tele-silent-per-chat";
+ const char kOptionOnlineNotify[] = "tele-online-notify";
+ const char kOptionPeekLastSeen[] = "tele-peek-last-seen";
+ const char kOptionObservedActivity[] = "tele-observed-activity";
++const char kOptionTypingHiddenLastSeen[] = "tele-typing-hidden-last-seen";
+ const char kOptionNotices[] = "tele-notices";
+ const char kOptionNoticesLimits[] = "tele-notices-limits";
+ const char kOptionNoticesLogLimits[] = "tele-notices-log-limits";
+@@ -1299,6 +1300,11 @@ base::options::toggle ObservedActivityOption({
+ 		"reactions tele sees.",
+ });
+ 
++base::options::toggle TypingHiddenLastSeenOption({
++	.id = kOptionTypingHiddenLastSeen,
++	.name = "Typing in the chat list with a hidden last seen",
++});
++
+ base::options::toggle NoticesOption({
+ 	.id = kOptionNotices,
+ 	.name = "Notification centre",
+@@ -3171,6 +3177,10 @@ rpl::producer<bool> ObservedActivityValue() {
+ 	});
+ }
+ 
++bool TypingHiddenLastSeen() {
++	return TypingHiddenLastSeenOption.value();
++}
++
+ bool NoticesCentre() {
+ 	return NoticesOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 4b889ac2699588ea22ed81ed4e3bddf2ac58d45c..a4085f50ddc4e3b53879332d7d51c565dad41330 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -169,6 +169,7 @@ extern const char kOptionSilentPerChat[];
+ extern const char kOptionOnlineNotify[];
+ extern const char kOptionPeekLastSeen[];
+ extern const char kOptionObservedActivity[];
++extern const char kOptionTypingHiddenLastSeen[];
+ extern const char kOptionNotices[];
+ extern const char kOptionNoticesLimits[];
+ extern const char kOptionNoticesLogLimits[];
+@@ -517,6 +518,7 @@ void ClearMessageMenuLegacy();
+ [[nodiscard]] bool PeekLastSeen();
+ [[nodiscard]] bool ObservedActivity();
+ [[nodiscard]] rpl::producer<bool> ObservedActivityValue();
++[[nodiscard]] bool TypingHiddenLastSeen();
+ [[nodiscard]] bool NoticesCentre();
+ [[nodiscard]] rpl::producer<bool> NoticesCentreValue();
+ [[nodiscard]] bool NoticesLimits();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index bca9244f59905b9ea9794a995828865e11a8d69c..02639baed0241dd3ada93f6c72b175027feefd38 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -252,6 +252,7 @@ struct Spec {
+ 		Toggle(kOptionOnlineNotify),
+ 		Toggle(kOptionPeekLastSeen),
+ 		Toggle(kOptionObservedActivity),
++		Toggle(kOptionTypingHiddenLastSeen),
+ 		Toggle(kOptionNotices),
+ 		Toggle(kOptionNoticesLimits),
+ 		Toggle(kOptionNoticesLogLimits),

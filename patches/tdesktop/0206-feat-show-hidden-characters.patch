@@ -1,0 +1,727 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 4 Oct 2026 06:43:34 +0300
+Subject: [PATCH] feat: show hidden characters
+
+---
+ Telegram/SourceFiles/core/ui_integration.cpp  |   4 +
+ .../data/stickers/data_custom_emoji.cpp       |   4 +
+ .../history/view/history_view_about_view.cpp  |   6 +-
+ .../history/view/history_view_element.cpp     |   3 +-
+ .../info/profile/info_profile_text.cpp        |   6 +-
+ .../SourceFiles/settings/settings_tele.cpp    |   4 +
+ Telegram/SourceFiles/tele/tele_invisible.cpp  | 396 +++++++++++++++++-
+ Telegram/SourceFiles/tele/tele_invisible.h    |  12 +
+ Telegram/SourceFiles/tele/tele_options.cpp    |  22 +
+ Telegram/SourceFiles/tele/tele_options.h      |   3 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |   1 +
+ 11 files changed, 455 insertions(+), 6 deletions(-)
+
+diff --git a/Telegram/SourceFiles/core/ui_integration.cpp b/Telegram/SourceFiles/core/ui_integration.cpp
+index 2ce4350fe6b11b254fd28570427ba384d9ed39d4..235de5ec97da45e33bd5d553c5159647cf2fec54 100644
+--- a/Telegram/SourceFiles/core/ui_integration.cpp
++++ b/Telegram/SourceFiles/core/ui_integration.cpp
+@@ -37,6 +37,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "mainwindow.h"
+ #include "base/unixtime.h"
+ #include "tele/tele_app_links.h"
++#include "tele/tele_invisible.h"
+ #include "tele/tele_links.h"
+ #include "styles/style_chat_helpers.h"
+ 
+@@ -360,6 +361,9 @@ bool UiIntegration::screenIsLocked() {
+ std::shared_ptr<ClickHandler> UiIntegration::createLinkHandler(
+ 		const EntityLinkData &data,
+ 		const Ui::Text::MarkedContext &context) {
++	if (auto tele = Tele::HiddenCharLink(data)) {
++		return tele;
++	}
+ 	const auto my = std::any_cast<Core::TextContextDetails>(&context.other);
+ 	switch (data.type) {
+ 	case EntityType::Url:
+diff --git a/Telegram/SourceFiles/data/stickers/data_custom_emoji.cpp b/Telegram/SourceFiles/data/stickers/data_custom_emoji.cpp
+index 917988591907159a879a82948d5a2c55bda2e805..da6ce5eb3fdd3afde6f867361634899dfdd2f536 100644
+--- a/Telegram/SourceFiles/data/stickers/data_custom_emoji.cpp
++++ b/Telegram/SourceFiles/data/stickers/data_custom_emoji.cpp
+@@ -38,6 +38,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/widgets/fields/input_field.h"
+ #include "ui/dynamic_thumbnails.h"
+ #include "ui/ui_utility.h"
++#include "tele/tele_invisible.h"
+ #include "tele/tele_shot_sharp.h"
+ 
+ #include "styles/style_chat.h"
+@@ -563,6 +564,9 @@ std::unique_ptr<Ui::Text::CustomEmoji> CustomEmojiManager::create(
+ 		Fn<void()> update,
+ 		SizeTag tag,
+ 		int sizeOverride) {
++	if (auto tele = Tele::MakeHiddenCharObject(data)) {
++		return tele;
++	}
+ 	if (data.startsWith(ScaledSimplePrefix())) {
+ 		const auto text = data.mid(ScaledSimplePrefix().size());
+ 		const auto emoji = Ui::Emoji::Find(text);
+diff --git a/Telegram/SourceFiles/history/view/history_view_about_view.cpp b/Telegram/SourceFiles/history/view/history_view_about_view.cpp
+index ca436cd217112f4ec98ef810bed1a9b5ca3e0565..bbeeb6dd4c267924162dd9d2c68c91fbacc7a12a 100644
+--- a/Telegram/SourceFiles/history/view/history_view_about_view.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_about_view.cpp
+@@ -42,6 +42,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "settings/business/settings_chat_intro.h"
+ #include "settings/sections/settings_credits.h" // BuyStarsHandler
+ #include "settings/sections/settings_premium.h"
++#include "tele/tele_invisible.h"
+ #include "ui/chat/chat_style.h"
+ #include "ui/effects/premium_stars.h"
+ #include "ui/image/image_location_factory.h"
+@@ -265,10 +266,11 @@ auto GenerateChatIntro(
+ 				return;
+ 			}
+ 			push(std::make_unique<MediaGenericTextPart>(
+-				std::move(text),
++				Tele::WithHiddenChars(std::move(text)),
+ 				margins,
+ 				st::defaultTextStyle,
+-				links));
++				links,
++				Tele::HiddenCharsContext()));
+ 		};
+ 		const auto title = data.customPhrases()
+ 			? data.title
+diff --git a/Telegram/SourceFiles/history/view/history_view_element.cpp b/Telegram/SourceFiles/history/view/history_view_element.cpp
+index 779e94808f438f7d7fd15774eda4b01082a4e2d7..a23b2c0893129cac433af339f9febe6810af8cf8 100644
+--- a/Telegram/SourceFiles/history/view/history_view_element.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_element.cpp
+@@ -78,6 +78,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_code_lines.h"
+ #include "tele/tele_communities.h"
+ #include "tele/tele_ignored.h"
++#include "tele/tele_invisible.h"
+ #include "tele/tele_options.h"
+ #include "tele/tele_shot.h"
+ #include "tele/tele_shot_sharp.h"
+@@ -2355,7 +2356,7 @@ void Element::setTextWithLinks(
+ 		clearSpecialOnlyEmoji();
+ 		_text.setMarkedText(
+ 			Tele::CodeLinesTextStyle(this, text),
+-			text,
++			Tele::WithHiddenChars(text),
+ 			options,
+ 			context);
+ 		if (!item->_text.empty() && _text.isEmpty()){
+diff --git a/Telegram/SourceFiles/info/profile/info_profile_text.cpp b/Telegram/SourceFiles/info/profile/info_profile_text.cpp
+index 91b6dabeef5a72b86eca17cceac07e0a59234bfe..653a9d6fe4d2bead18408683f992c26cbc100059 100644
+--- a/Telegram/SourceFiles/info/profile/info_profile_text.cpp
++++ b/Telegram/SourceFiles/info/profile/info_profile_text.cpp
+@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include <rpl/before_next.h>
+ #include <rpl/filter.h>
+ #include <rpl/after_next.h>
++#include "tele/tele_invisible.h"
+ #include "ui/widgets/labels.h"
+ #include "ui/wrap/slide_wrap.h"
+ #include "ui/wrap/vertical_layout.h"
+@@ -49,9 +50,10 @@ TextWithLabel CreateTextWithLabel(
+ 	});
+ 	const auto labeled = layout->add(object_ptr<Ui::FlatLabel>(
+ 		layout,
+-		std::move(nonEmptyText),
++		Tele::WithHiddenCharsValue(std::move(nonEmptyText)),
+ 		textSt,
+-		stMenu));
++		stMenu,
++		Tele::HiddenCharsContext()));
+ 	std::move(text) | rpl::on_next([=] {
+ 		labeled->resizeToWidth(layout->widthNoMargins());
+ 	}, labeled->lifetime());
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 8dadc4bc72887eb082f6f533de0a8e8406e39ddf..c128cdef754ba36355e68a33c0be48c090ee1c2f 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3427,6 +3427,10 @@ void FillProfiles(SectionBuilder &builder) {
+ 				::Tele::kOptionInvisibleNames);
+ 			AddInvisibleNamesPhrase(builder);
+ 		});
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionShowHiddenChars,
++		{ u"invisible"_q, u"unicode"_q, u"zero width"_q, u"blank"_q });
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Gifts"_q);
+ 	AddOptionToggle(builder, ::Tele::kOptionShowGiftIds);
+diff --git a/Telegram/SourceFiles/tele/tele_invisible.cpp b/Telegram/SourceFiles/tele/tele_invisible.cpp
+index 0f79c049791ecd6f1f854143fbcb7091a3612028..e68b228710f689cfb519f4cde332c08d789fc8f4 100644
+--- a/Telegram/SourceFiles/tele/tele_invisible.cpp
++++ b/Telegram/SourceFiles/tele/tele_invisible.cpp
+@@ -3,10 +3,17 @@
+ #include "base/options.h"
+ #include "data/data_changes.h"
+ #include "data/data_channel.h"
++#include "base/event_filter.h"
+ #include "data/data_chat.h"
++#include "data/data_groups.h"
+ #include "data/data_peer.h"
++#include "data/data_session.h"
+ #include "data/data_user.h"
++#include "history/history.h"
++#include "history/history_item.h"
++#include "history/view/history_view_element.h"
+ #include "main/main_session.h"
++#include "tele/tele_ignored.h"
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_options.h"
+ #include "tele/tele_peer_id.h"
+@@ -14,12 +21,22 @@
+ #include "ui/text/text.h"
+ #include "ui/text/text_entity.h"
+ #include "ui/text/text_custom_emoji.h"
++#include "ui/painter.h"
++#include "ui/widgets/tooltip.h"
++#include "styles/style_basic.h"
++
++#include <QtGui/QCursor>
++#include <QtWidgets/QApplication>
+ 
+ namespace Tele {
+ namespace {
+ 
+ constexpr auto kMutedOpacity = 0.55;
+ constexpr auto kMaxPhraseLength = 64;
++constexpr auto kKeepPenColorIndex = 62;
++constexpr auto kHiddenBgOpacity = 0.12;
++constexpr auto kHiddenFgOpacity = 0.6;
++constexpr auto kTooltipDelay = 500;
+ 
+ struct NamedChar {
+ 	char32_t code = 0;
+@@ -191,10 +208,71 @@ private:
+ 
+ };
+ 
++class HiddenCharObject final : public Ui::Text::CustomEmoji {
++public:
++	HiddenCharObject(QString data, char32_t code);
++
++	int width() override;
++	QString entityData() override;
++	std::optional<Ui::Text::CustomEmojiVerticalMetrics> vertical(
++		const style::TextStyle &st) override;
++	QString replacementText() override;
++	Ui::Text::CustomEmojiSemantics semantics() override;
++	void paint(QPainter &p, const Context &context) override;
++	void unload() override;
++	bool ready() override;
++	bool readyInDefaultState() override;
++
++private:
++	const QString _data;
++	const QString _text;
++	const QString _hex;
++	const style::font _font;
++	const int _margin = 0;
++	const int _padding = 0;
++	const int _width = 0;
++	int _lineHeight = 0;
++
++};
++
++class HiddenCharClickHandler final : public ClickHandler {
++public:
++	explicit HiddenCharClickHandler(char32_t code);
++
++	void onClick(ClickContext context) const override;
++	QString tooltip() const override;
++
++private:
++	const char32_t _code = 0;
++
++};
++
++class TooltipShower final : public Ui::AbstractTooltipShower {
++public:
++	QString tooltipText() const override;
++	QPoint tooltipPos() const override;
++	bool tooltipWindowActive() const override;
++
++};
++
++struct HiddenState {
++	HiddenState();
++
++	rpl::lifetime lifetime;
++};
++
+ [[nodiscard]] QString NamePrefix() {
+ 	return u"tele-invisible-name:"_q;
+ }
+ 
++[[nodiscard]] QString HiddenCharPrefix() {
++	return u"tele-hidden-char:"_q;
++}
++
++[[nodiscard]] QString HiddenLinkPrefix() {
++	return u"tele-hidden-char-link:"_q;
++}
++
+ template <typename Callback>
+ bool EnumerateCodePoints(const QString &text, Callback &&callback) {
+ 	const auto size = int(text.size());
+@@ -247,6 +325,37 @@ bool EnumerateCodePoints(const QString &text, Callback &&callback) {
+ 	return QString();
+ }
+ 
++[[nodiscard]] QString CodeText(char32_t ch) {
++	return u"U+"_q + HexCode(ch);
++}
++
++[[nodiscard]] std::optional<char32_t> ParseCode(QStringView hex) {
++	auto ok = false;
++	const auto code = hex.toString().toUInt(&ok, 16);
++	if (!ok || !IsInvisibleChar(char32_t(code))) {
++		return std::nullopt;
++	}
++	return char32_t(code);
++}
++
++[[nodiscard]] QString CodeString(char32_t code) {
++	if (QChar::requiresSurrogates(code)) {
++		const QChar pair[] = {
++			QChar(QChar::highSurrogate(code)),
++			QChar(QChar::lowSurrogate(code)),
++		};
++		return QString(pair, 2);
++	}
++	return QString(QChar(char16_t(code)));
++}
++
++[[nodiscard]] style::font HiddenCharFont() {
++	return style::font(
++		std::max((st::normalFont->size() * 7) / 10, 1),
++		style::FontFlag::Monospace,
++		st::normalFont->family());
++}
++
+ [[nodiscard]] Ui::Text::CustomEmojiSemantics ObjectSemantics() {
+ 	return {
+ 		.isEmoji = false,
+@@ -306,6 +415,178 @@ bool NameObject::readyInDefaultState() {
+ 	return true;
+ }
+ 
++HiddenCharObject::HiddenCharObject(QString data, char32_t code)
++: _data(std::move(data))
++, _text(CodeString(code))
++, _hex(HexCode(code))
++, _font(HiddenCharFont())
++, _margin(style::ConvertScale(1))
++, _padding(style::ConvertScale(3))
++, _width(2 * (_margin + _padding) + _font->width(_hex))
++, _lineHeight(st::normalFont->height) {
++}
++
++int HiddenCharObject::width() {
++	return _width;
++}
++
++QString HiddenCharObject::entityData() {
++	return _data;
++}
++
++std::optional<Ui::Text::CustomEmojiVerticalMetrics> HiddenCharObject::vertical(
++		const style::TextStyle &st) {
++	_lineHeight = st.font->height;
++	return Ui::Text::CustomEmojiVerticalMetrics{
++		.ascent = st.font->ascent,
++		.descent = st.font->descent,
++	};
++}
++
++QString HiddenCharObject::replacementText() {
++	return _text;
++}
++
++Ui::Text::CustomEmojiSemantics HiddenCharObject::semantics() {
++	return ObjectSemantics();
++}
++
++void HiddenCharObject::paint(QPainter &p, const Context &context) {
++	const auto height = _font->height + 2 * _margin;
++	const auto rect = QRect(
++		context.position.x() + _margin,
++		context.position.y() + (_lineHeight - height) / 2,
++		_width - 2 * _margin,
++		height);
++	const auto radius = st::roundRadiusSmall;
++	p.save();
++	{
++		auto hq = PainterHighQualityEnabler(p);
++		p.setPen(Qt::NoPen);
++		p.setBrush(anim::with_alpha(context.textColor, kHiddenBgOpacity));
++		p.drawRoundedRect(rect, radius, radius);
++	}
++	p.setPen(anim::with_alpha(context.textColor, kHiddenFgOpacity));
++	p.setFont(_font);
++	p.drawText(rect, Qt::AlignCenter, _hex);
++	p.restore();
++}
++
++void HiddenCharObject::unload() {
++}
++
++bool HiddenCharObject::ready() {
++	return true;
++}
++
++bool HiddenCharObject::readyInDefaultState() {
++	return true;
++}
++
++HiddenCharClickHandler::HiddenCharClickHandler(char32_t code)
++: _code(code) {
++}
++
++void HiddenCharClickHandler::onClick(ClickContext context) const {
++}
++
++QString HiddenCharClickHandler::tooltip() const {
++	const auto name = InvisibleCharName(_code);
++	const auto code = CodeText(_code);
++	return (name == code) ? code : (name + u" ("_q + code + ')');
++}
++
++[[nodiscard]] std::shared_ptr<HiddenCharClickHandler> ActiveHiddenChar() {
++	return std::dynamic_pointer_cast<HiddenCharClickHandler>(
++		ClickHandler::getActive());
++}
++
++QString TooltipShower::tooltipText() const {
++	const auto link = ActiveHiddenChar();
++	return link ? link->tooltip() : QString();
++}
++
++QPoint TooltipShower::tooltipPos() const {
++	return QCursor::pos();
++}
++
++bool TooltipShower::tooltipWindowActive() const {
++	return true;
++}
++
++void InstallTooltips() {
++	static auto installed = false;
++	if (std::exchange(installed, true)) {
++		return;
++	}
++	static const auto shower = TooltipShower();
++	base::install_event_filter(QCoreApplication::instance(), [](
++			not_null<QEvent*> e) {
++		if (e->type() == QEvent::MouseMove && ActiveHiddenChar()) {
++			const auto widget = QApplication::widgetAt(QCursor::pos());
++			if (!dynamic_cast<Ui::AbstractTooltipShower*>(widget)) {
++				Ui::Tooltip::Show(kTooltipDelay, &shower);
++			}
++		}
++		return base::EventFilterResult::Continue;
++	});
++}
++
++[[nodiscard]] bool HasInvisibleText(not_null<HistoryItem*> item) {
++	if (IsInvisibleText(item->originalText().text)) {
++		return true;
++	} else if (const auto group = item->history()->owner().groups().find(
++			item)) {
++		return ranges::any_of(group->items, [](not_null<HistoryItem*> item) {
++			return IsInvisibleText(item->originalText().text);
++		});
++	}
++	return false;
++}
++
++void RefreshMessages() {
++	auto items = base::flat_set<not_null<HistoryItem*>>();
++	EnumerateViews([&](not_null<HistoryView::Element*> view) {
++		const auto item = view->data();
++		if (HasInvisibleText(item)) {
++			items.emplace(item);
++		}
++	});
++	for (const auto item : items) {
++		item->history()->owner().requestItemTextRefresh(item);
++	}
++}
++
++HiddenState::HiddenState() {
++	ShowHiddenCharsValue(
++	) | rpl::skip(1) | rpl::on_next([] {
++		RefreshMessages();
++	}, lifetime);
++}
++
++void EnsureHiddenState() {
++	static HiddenState state;
++}
++
++[[nodiscard]] bool IsLinkEntity(EntityType type) {
++	switch (type) {
++	case EntityType::Url:
++	case EntityType::CustomUrl:
++	case EntityType::Email:
++	case EntityType::Hashtag:
++	case EntityType::Cashtag:
++	case EntityType::Mention:
++	case EntityType::MentionName:
++	case EntityType::BotCommand:
++	case EntityType::MediaTimestamp:
++	case EntityType::Phone:
++	case EntityType::BankCard:
++		return true;
++	default:
++		return false;
++	}
++}
++
+ State &Get();
+ 
+ void Refresh(not_null<PeerData*> peer) {
+@@ -493,7 +774,7 @@ QString InvisibleCharName(char32_t ch) {
+ 			? TagName(ch)
+ 			: QString();
+ 	}();
+-	return name.isEmpty() ? (u"U+"_q + HexCode(ch)) : Lower(name);
++	return name.isEmpty() ? CodeText(ch) : Lower(name);
+ }
+ 
+ QString ApplyInvisibleName(
+@@ -608,7 +889,120 @@ void SetProfileNameText(
+ 		const style::TextStyle &st,
+ 		const QString &name,
+ 		const TextParseOptions &options) {
++	if (!IsShownReplacement(name)) {
++		auto hidden = WithHiddenChars({ name });
++		if (!hidden.entities.empty()) {
++			text.setMarkedText(st, hidden, options, HiddenCharsContext());
++			return;
++		}
++	}
+ 	SetNameText(text, st, name, options);
+ }
+ 
++TextWithEntities WithHiddenChars(TextWithEntities text) {
++	EnsureHiddenState();
++	if (!ShowHiddenChars() || !IsInvisibleText(text.text)) {
++		return text;
++	}
++	const auto &original = text.entities;
++	const auto custom = ranges::any_of(original, [](const EntityInText &e) {
++		return (e.type() == EntityType::CustomEmoji);
++	});
++	if (custom) {
++		return text;
++	}
++	const auto linked = [&](int offset, int length) {
++		return ranges::any_of(original, [&](const EntityInText &e) {
++			return IsLinkEntity(e.type())
++				&& (e.offset() < offset + length)
++				&& (offset < e.offset() + e.length());
++		});
++	};
++	auto entities = EntitiesInText();
++	auto placeholder = QString();
++	placeholder.reserve(text.text.size());
++	EnumerateCodePoints(text.text, [&](int offset, int length, char32_t code) {
++		const auto hex = HexCode(code);
++		entities.push_back({
++			EntityType::Colorized,
++			offset,
++			length,
++			QString(QChar(char16_t(kKeepPenColorIndex))),
++		});
++		if (!linked(offset, length)) {
++			entities.push_back({
++				EntityType::CustomUrl,
++				offset,
++				length,
++				HiddenLinkPrefix() + hex,
++			});
++		}
++		entities.push_back({
++			EntityType::CustomEmoji,
++			offset,
++			length,
++			HiddenCharPrefix() + hex,
++		});
++		placeholder.append(
++			QString(length, QChar(QChar::ObjectReplacementCharacter)));
++		return true;
++	});
++	auto merged = original;
++	merged.append(entities);
++	std::stable_sort(
++		merged.begin(),
++		merged.end(),
++		[](const EntityInText &a, const EntityInText &b) {
++			return (a.offset() < b.offset())
++				|| (a.offset() == b.offset() && a.length() > b.length());
++		});
++	return { std::move(placeholder), std::move(merged) };
++}
++
++rpl::producer<TextWithEntities> WithHiddenCharsValue(
++		rpl::producer<TextWithEntities> text) {
++	return rpl::combine(
++		std::move(text),
++		ShowHiddenCharsValue()
++	) | rpl::map([](TextWithEntities text, bool) {
++		return WithHiddenChars(std::move(text));
++	});
++}
++
++Ui::Text::MarkedContext HiddenCharsContext() {
++	return {
++		.customEmojiFactory = [](
++				QStringView data,
++				const Ui::Text::MarkedContext &context) {
++			return MakeHiddenCharObject(data);
++		},
++	};
++}
++
++std::unique_ptr<Ui::Text::CustomEmoji> MakeHiddenCharObject(
++		QStringView data) {
++	const auto prefix = HiddenCharPrefix();
++	if (!data.startsWith(prefix)) {
++		return nullptr;
++	}
++	const auto code = ParseCode(data.mid(prefix.size()));
++	return code
++		? std::make_unique<HiddenCharObject>(data.toString(), *code)
++		: nullptr;
++}
++
++std::shared_ptr<ClickHandler> HiddenCharLink(const EntityLinkData &data) {
++	const auto prefix = HiddenLinkPrefix();
++	if (data.type != EntityType::CustomUrl
++		|| !data.data.startsWith(prefix)) {
++		return nullptr;
++	}
++	const auto code = ParseCode(QStringView(data.data).mid(prefix.size()));
++	if (!code) {
++		return nullptr;
++	}
++	InstallTooltips();
++	return std::make_shared<HiddenCharClickHandler>(*code);
++}
++
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_invisible.h b/Telegram/SourceFiles/tele/tele_invisible.h
+index 317bcbd479c2fd94ba256bc63632b606f7cbe348..b9496e606f637a3da23089e6f57ab106bc7f4c84 100644
+--- a/Telegram/SourceFiles/tele/tele_invisible.h
++++ b/Telegram/SourceFiles/tele/tele_invisible.h
+@@ -1,7 +1,9 @@
+ #pragma once
+ 
++class ClickHandler;
+ class PeerData;
+ class UserData;
++struct EntityLinkData;
+ struct TextParseOptions;
+ 
+ namespace style {
+@@ -11,6 +13,7 @@ struct TextStyle;
+ namespace Ui::Text {
+ class String;
+ class CustomEmoji;
++struct MarkedContext;
+ } // namespace Ui::Text
+ 
+ namespace Tele {
+@@ -42,4 +45,13 @@ void SetProfileNameText(
+ 	const QString &name,
+ 	const TextParseOptions &options);
+ 
++[[nodiscard]] TextWithEntities WithHiddenChars(TextWithEntities text);
++[[nodiscard]] rpl::producer<TextWithEntities> WithHiddenCharsValue(
++	rpl::producer<TextWithEntities> text);
++[[nodiscard]] Ui::Text::MarkedContext HiddenCharsContext();
++[[nodiscard]] std::unique_ptr<Ui::Text::CustomEmoji> MakeHiddenCharObject(
++	QStringView data);
++[[nodiscard]] std::shared_ptr<ClickHandler> HiddenCharLink(
++	const EntityLinkData &data);
++
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 976cdaa72f6cc429f04548fa5e3c58cef01939a5..a3008eaae1e84a66606d61d9b3388e79c0e78c61 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -201,6 +201,7 @@ const char kOptionLocalPasswordSubscriptions[] = "tele-local-password-subscripti
+ const char kOptionInvisibleNames[] = "tele-invisible-names";
+ const char kOptionInvisibleNamesFallback[] = "tele-invisible-names-fallback";
+ const char kOptionInvisibleNamesPhrase[] = "tele-invisible-names-phrase";
++const char kOptionShowHiddenChars[] = "tele-show-hidden-chars";
+ 
+ namespace {
+ 
+@@ -1390,6 +1391,13 @@ base::options::option<QString> InvisibleNamesPhraseOption({
+ 	.name = "Phrase",
+ });
+ 
++base::options::toggle ShowHiddenCharsOption({
++	.id = kOptionShowHiddenChars,
++	.name = "Show hidden characters",
++	.description = "Only when a whole bio, address, intro, profile name or "
++		"message is made of them.",
++});
++
+ void MigrateHideCalls() {
+ 	if (!HideCallsOption.value()) {
+ 		return;
+@@ -2877,4 +2885,18 @@ rpl::producer<QString> InvisibleNamesPhraseValue() {
+ 	});
+ }
+ 
++bool ShowHiddenChars() {
++	return ShowHiddenCharsOption.value();
++}
++
++rpl::producer<bool> ShowHiddenCharsValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(
++		ShowHiddenCharsOption.changes()
++	) | rpl::map([] {
++		return ShowHiddenCharsOption.value();
++	});
++}
++
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 7d79ef16f0cb2cb6bb6cb2606f317b71f887b708..3fefe2ea6c683de4fb008630636347b80e269a41 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -196,6 +196,7 @@ extern const char kOptionLocalPasswordSubscriptions[];
+ extern const char kOptionInvisibleNames[];
+ extern const char kOptionInvisibleNamesFallback[];
+ extern const char kOptionInvisibleNamesPhrase[];
++extern const char kOptionShowHiddenChars[];
+ 
+ [[nodiscard]] bool HideStories();
+ [[nodiscard]] bool InvisibleStories();
+@@ -487,5 +488,7 @@ void SetInvisibleNamesFallback(const QString &value);
+ [[nodiscard]] QString InvisibleNamesPhrase();
+ void SetInvisibleNamesPhrase(const QString &value);
+ [[nodiscard]] rpl::producer<QString> InvisibleNamesPhraseValue();
++[[nodiscard]] bool ShowHiddenChars();
++[[nodiscard]] rpl::producer<bool> ShowHiddenCharsValue();
+ 
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 76922e95d6c4fd4afc317c04d4c35f23bd9c828d..364fe8d4db73a24d0780f12ba7d952bfed88f6cd 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -243,6 +243,7 @@ struct Spec {
+ 			.kind = Kind::Plain,
+ 			.normalize = NormalizeInvisibleNamesPhrase,
+ 		},
++		Toggle(kOptionShowHiddenChars),
+ 		Toggle(kOptionLinkPreviewMenu),
+ 		Toggle(kOptionLocalDrafts),
+ 		Toggle(kOptionDraftsMenu),

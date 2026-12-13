@@ -1,0 +1,185 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sat, 3 Oct 2026 09:37:02 +0300
+Subject: [PATCH] feat: show the media's data center in the media viewer
+
+---
+ .../media/stories/media_stories_controller.cpp |  2 ++
+ .../media/stories/media_stories_header.cpp     |  5 +++++
+ .../media/stories/media_stories_header.h       |  1 +
+ .../media/view/media_view_overlay_widget.cpp   |  5 +++++
+ Telegram/SourceFiles/tele/tele_options.cpp     |  6 +++++-
+ Telegram/SourceFiles/tele/tele_options.h       |  1 +
+ Telegram/SourceFiles/tele/tele_peer_id.cpp     | 18 ++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_peer_id.h       |  4 ++++
+ 8 files changed, 41 insertions(+), 1 deletion(-)
+
+diff --git a/Telegram/SourceFiles/media/stories/media_stories_controller.cpp b/Telegram/SourceFiles/media/stories/media_stories_controller.cpp
+index b93d718e448bc95f9bd9ecf40345bd5f545e3603..780d969a77444e8726edc481abcd2525767be3b7 100644
+--- a/Telegram/SourceFiles/media/stories/media_stories_controller.cpp
++++ b/Telegram/SourceFiles/media/stories/media_stories_controller.cpp
+@@ -49,6 +49,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "media/stories/media_stories_view.h"
+ #include "payments/payments_reaction_process.h"
+ #include "settings/settings_credits_graphics.h"
++#include "tele/tele_peer_id.h"
+ #include "ui/boxes/confirm_box.h"
+ #include "ui/boxes/report_box_graphics.h"
+ #include "ui/controls/send_button.h"
+@@ -931,6 +932,7 @@ void Controller::show(
+ 		.video = (document != nullptr),
+ 		.videoStream = videoStream(),
+ 		.silent = (document && document->isSilentVideo()),
++		.dc = Tele::MediaDc(story->photo(), document),
+ 	}, _videoStream ? _videoStream->fullCountValue() : nullptr);
+ 	uiShow()->hideLayer(anim::type::instant);
+ 	if (!changeShown(story)) {
+diff --git a/Telegram/SourceFiles/media/stories/media_stories_header.cpp b/Telegram/SourceFiles/media/stories/media_stories_header.cpp
+index 9b593e132acbd226dee3e809d8ad4f45fe5f7d12..15c9118e24a20b98a708d296ada5cd191d011476 100644
+--- a/Telegram/SourceFiles/media/stories/media_stories_header.cpp
++++ b/Telegram/SourceFiles/media/stories/media_stories_header.cpp
+@@ -15,6 +15,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "data/data_session.h"
+ #include "lang/lang_keys.h"
+ #include "media/stories/media_stories_controller.h"
++#include "tele/tele_peer_id.h"
+ #include "ui/controls/userpic_button.h"
+ #include "ui/layers/box_content.h"
+ #include "ui/text/custom_emoji_helper.h"
+@@ -268,6 +269,10 @@ struct MadePrivacyBadge {
+ 			+ ' '
+ 			+ tr::lng_edited(tr::now));
+ 	}
++	result.text = Tele::AppendDc(
++		result.text,
++		data.dc,
++		' ' + Ui::kQBullet + ' ');
+ 	if (data.fromPeer || !data.repostFrom.isEmpty()) {
+ 		result.text = Ui::kQBullet + ' ' + result.text;
+ 	}
+diff --git a/Telegram/SourceFiles/media/stories/media_stories_header.h b/Telegram/SourceFiles/media/stories/media_stories_header.h
+index 8e1ce8d55325368a9b376c433af5484c25b08e90..284c08a765a722b8d81ea9e0fb86f76059414204 100644
+--- a/Telegram/SourceFiles/media/stories/media_stories_header.h
++++ b/Telegram/SourceFiles/media/stories/media_stories_header.h
+@@ -44,6 +44,7 @@ struct HeaderData {
+ 	bool videoStream = false;
+ 	bool silent = false;
+ 	bool preview = false;
++	int dc = 0;
+ 
+ 	friend inline auto operator<=>(HeaderData, HeaderData) = default;
+ 	friend inline bool operator==(HeaderData, HeaderData) = default;
+diff --git a/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp b/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
+index ee38c222c7453b8fd480425a6c9ae70cdb937adb..5df49e7becdc05dab22731d970823c1c4a495fa3 100644
+--- a/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
++++ b/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
+@@ -124,6 +124,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_download_folders.h"
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_options.h"
++#include "tele/tele_peer_id.h"
+ #include "tele/tele_protected.h"
+ #include "tele/tele_secret_media.h"
+ #include "tele/tele_spoilers.h"
+@@ -1871,6 +1872,10 @@ void OverlayWidget::updateControls() {
+ 		return dNow;
+ 	}();
+ 	_dateText = d.isValid() ? Ui::FormatDateTime(d) : QString();
++	_dateText = Tele::AppendDc(
++		_dateText,
++		Tele::MediaDc(_photo, _document),
++		u" · "_q);
+ 	const auto destroyAt = _message ? _message->mediaDestroyAt() : TimeId();
+ 	if (destroyAt > 0) {
+ 		const auto left = std::max(
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index b8c9648e04f270cda173fb5466a7b39f13478db7..02a199420d1864bbb7a15518e22bdac7f0fe0a62 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -596,7 +596,7 @@ base::options::toggle BotApiPeerIdsOption({
+ base::options::toggle ShowDcOption({
+ 	.id = kOptionShowDc,
+ 	.name = "Show data center",
+-	.description = "Known from the profile photo.",
++	.description = "From the profile photo in profiles, from the file in the media viewer.",
+ });
+ 
+ base::options::toggle MergeIdDcOption({
+@@ -1785,6 +1785,10 @@ rpl::producer<> PeerIdFormatChanges() {
+ 		BotApiPeerIdsOption.changes());
+ }
+ 
++bool ShowDc() {
++	return ShowDcOption.value();
++}
++
+ rpl::producer<bool> ShowDcValue() {
+ 	return rpl::single(
+ 		rpl::empty
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 57b04d417f1a42fd0407647b0848ad06b0d13196..534cb5232205313f576da0b98bfc0d0b83c66902 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -280,6 +280,7 @@ void SetReduceMotionSaved(const QString &value);
+ [[nodiscard]] bool PeerIdsWithoutSpaces();
+ [[nodiscard]] bool BotApiPeerIds();
+ [[nodiscard]] rpl::producer<> PeerIdFormatChanges();
++[[nodiscard]] bool ShowDc();
+ [[nodiscard]] rpl::producer<bool> ShowDcValue();
+ [[nodiscard]] rpl::producer<bool> MergeIdDcValue();
+ [[nodiscard]] bool MessageIdMenu();
+diff --git a/Telegram/SourceFiles/tele/tele_peer_id.cpp b/Telegram/SourceFiles/tele/tele_peer_id.cpp
+index 0272da92a51fb9d1c48f6d2e6d56effc1869aee5..4e2db84769f722114d58cae3458eeb272db35001 100644
+--- a/Telegram/SourceFiles/tele/tele_peer_id.cpp
++++ b/Telegram/SourceFiles/tele/tele_peer_id.cpp
+@@ -3,6 +3,7 @@
+ #include "base/options.h"
+ #include "data/data_changes.h"
+ #include "data/data_chat.h"
++#include "data/data_document.h"
+ #include "data/data_media_types.h"
+ #include "data/data_peer.h"
+ #include "data/data_photo.h"
+@@ -385,4 +386,21 @@ void SetupPeerDcLabel(
+ 	});
+ }
+ 
++int MediaDc(PhotoData *photo, DocumentData *document) {
++	if (!ShowDc()) {
++		return 0;
++	} else if (document) {
++		return document->videoPreloadLocation().dcId();
++	}
++	return photo ? PhotoDc(photo) : 0;
++}
++
++QString AppendDc(QString text, int dc, const QString &separator) {
++	if (!dc) {
++		return text;
++	}
++	const auto label = Lower(u"DC %1"_q.arg(dc));
++	return text.isEmpty() ? label : (text + separator + label);
++}
++
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_peer_id.h b/Telegram/SourceFiles/tele/tele_peer_id.h
+index 9cd684d5016c2fc39e085737f778ebba66546e21..8655d4b60eba3451bd990ba4264b68cbd88b9334 100644
+--- a/Telegram/SourceFiles/tele/tele_peer_id.h
++++ b/Telegram/SourceFiles/tele/tele_peer_id.h
+@@ -1,6 +1,8 @@
+ #pragma once
+ 
+ class PeerData;
++class PhotoData;
++class DocumentData;
+ 
+ namespace Ui {
+ class FlatLabel;
+@@ -25,5 +27,7 @@ void SetupPeerDcLabel(
+ 	not_null<Ui::FlatLabel*> label,
+ 	not_null<PeerData*> peer,
+ 	not_null<Window::SessionController*> controller);
++[[nodiscard]] int MediaDc(PhotoData *photo, DocumentData *document);
++[[nodiscard]] QString AppendDc(QString text, int dc, const QString &separator);
+ 
+ } // namespace Tele

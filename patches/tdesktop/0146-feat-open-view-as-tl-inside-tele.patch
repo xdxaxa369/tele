@@ -1,0 +1,377 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 30 Sep 2026 04:09:44 +0300
+Subject: [PATCH] feat: open view as tl inside tele
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ .../SourceFiles/tele/tele_mtp_inspector.cpp   |   6 +-
+ Telegram/SourceFiles/tele/tele_view_tl.cpp    |  40 +++-
+ Telegram/SourceFiles/tele/tele_view_tl.h      |   3 +-
+ .../SourceFiles/tele/tele_view_tl_window.cpp  | 194 ++++++++++++++++++
+ .../SourceFiles/tele/tele_view_tl_window.h    |  14 ++
+ 6 files changed, 253 insertions(+), 6 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_view_tl_window.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_view_tl_window.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 6a7ec0da16295b4504f68b999bc61ee7afa24d5b..9981a5a07e2106adfdeedbccacd576bb8c2d4772 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3175,6 +3175,8 @@ PRIVATE
+     tele/tele_viewer_loop.h
+     tele/tele_view_tl.cpp
+     tele/tele_view_tl.h
++    tele/tele_view_tl_window.cpp
++    tele/tele_view_tl_window.h
+     tele/tele_who_read.cpp
+     tele/tele_who_read.h
+ )
+diff --git a/Telegram/SourceFiles/tele/tele_mtp_inspector.cpp b/Telegram/SourceFiles/tele/tele_mtp_inspector.cpp
+index 19127202249ab56da3ff4e6c574ccf1ea6759b06..d73d10d2869e8325362461fd3a2999b0465c36ee 100644
+--- a/Telegram/SourceFiles/tele/tele_mtp_inspector.cpp
++++ b/Telegram/SourceFiles/tele/tele_mtp_inspector.cpp
+@@ -114,6 +114,7 @@ private:
+ 	[[nodiscard]] Webview::DataResult serve(Webview::DataRequest request);
+ 	void updateStyles();
+ 
++	const not_null<Main::Session*> _session;
+ 	MtpLog _log;
+ 	QString _query;
+ 	std::unique_ptr<Ui::RpWindow> _window;
+@@ -134,7 +135,8 @@ void RequestClose(not_null<Inspector*> inspector) {
+ }
+ 
+ Inspector::Inspector(not_null<Main::Session*> session, const QString &query)
+-: _query(query) {
++: _session(session)
++, _query(query) {
+ 	const auto active = QApplication::activeWindow();
+ 	createWindow(active
+ 		? active->geometry()
+@@ -344,7 +346,7 @@ void Inspector::openSchema(const QJsonObject &message) {
+ 			+ '.') } });
+ 		return;
+ 	}
+-	OpenTl(QByteArray::fromStdString(result.bytes));
++	OpenTl(_session, QByteArray::fromStdString(result.bytes));
+ 	if (result.padded) {
+ 		notify(u"flash"_q, { { u"text"_q, Lower(result.padded == 1
+ 			? u"The log cut one bytes value short, "
+diff --git a/Telegram/SourceFiles/tele/tele_view_tl.cpp b/Telegram/SourceFiles/tele/tele_view_tl.cpp
+index 12764f2220afaf080c552a267e2712b8890a3a2f..e82fb44d6ef6764bc7a10750f864f2e1eff70ab5 100644
+--- a/Telegram/SourceFiles/tele/tele_view_tl.cpp
++++ b/Telegram/SourceFiles/tele/tele_view_tl.cpp
+@@ -19,8 +19,12 @@
+ #include "history/history_item.h"
+ #include "main/main_session.h"
+ #include "main/session/session_show.h"
++#include "mtproto/details/mtproto_dump_to_text.h"
++#include "scheme-dump_to_text.h"
++#include "tele/tele_launch_flags.h"
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_options.h"
++#include "tele/tele_view_tl_window.h"
+ #include "ui/basic_click_handlers.h"
+ #include "window/themes/window_theme.h"
+ #include "styles/style_menu_icons.h"
+@@ -154,9 +158,37 @@ void ViewStoryTl(
+ 	return path;
+ }
+ 
++[[nodiscard]] QString TlTitle(const QByteArray &bytes) {
++	if (bytes.size() < int(sizeof(mtpPrime))) {
++		return ViewTlText();
++	}
++	auto from = reinterpret_cast<const mtpPrime*>(bytes.constData());
++	const auto end = from + 1;
++	MTP::details::DumpToTextBuffer to;
++	[[maybe_unused]] const auto dumped = MTP::details::DumpToTextType(
++		to,
++		from,
++		end);
++	const auto text = QLatin1String(to.p, to.size);
++	const auto prefix = QLatin1String("{ ");
++	if (!text.startsWith(prefix)) {
++		return ViewTlText();
++	}
++	auto length = 0;
++	for (auto i = prefix.size(); i != text.size(); ++i, ++length) {
++		const auto ch = QChar(text[i]);
++		if (!ch.isLetterOrNumber() && ch != '_') {
++			break;
++		}
++	}
++	return length
++		? QString(text.mid(prefix.size(), length)).replace('_', '.')
++		: ViewTlText();
++}
++
+ } // namespace
+ 
+-void OpenTl(const QByteArray &bytes) {
++void OpenTl(not_null<Main::Session*> session, const QByteArray &bytes) {
+ 	const auto packed = (bytes.size() > kPackFrom)
+ 		? RawDeflate(bytes)
+ 		: QByteArray();
+@@ -168,7 +200,9 @@ void OpenTl(const QByteArray &bytes) {
+ 		.arg(Window::Theme::IsNightMode() ? u"dark"_q : u"light"_q)
+ 		.arg(compressed ? u"&z=1"_q : QString())
+ 		.arg(QString::fromLatin1(data));
+-	if (url.size() <= kDirectUrlLength) {
++	if (!OfflineForLaunch() && ShowTlWindow(session, url, TlTitle(bytes))) {
++		return;
++	} else if (url.size() <= kDirectUrlLength) {
+ 		UrlClickHandler::Open(url);
+ 	} else if (const auto page = WriteRedirectPage(url); !page.isEmpty()) {
+ 		QDesktopServices::openUrl(QUrl::fromLocalFile(page));
+@@ -185,7 +219,7 @@ void OpenTlResult(
+ 	if (bytes.isEmpty()) {
+ 		show->showToast(Lower(u"The server didn't return this object."_q));
+ 	} else {
+-		OpenTl(bytes);
++		OpenTl(&show->session(), bytes);
+ 	}
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_view_tl.h b/Telegram/SourceFiles/tele/tele_view_tl.h
+index ab44954f6eac2c32f390c44bc8a9cea7aaa0d670..6d7a47614c15f4876553af3644c87c08d3f36efa 100644
+--- a/Telegram/SourceFiles/tele/tele_view_tl.h
++++ b/Telegram/SourceFiles/tele/tele_view_tl.h
+@@ -19,6 +19,7 @@ struct EntryState;
+ } // namespace Dialogs
+ 
+ namespace Main {
++class Session;
+ class SessionShow;
+ } // namespace Main
+ 
+@@ -37,7 +38,7 @@ template <typename Value>
+ 		buffer.size() * sizeof(buffer.front()));
+ }
+ 
+-void OpenTl(const QByteArray &bytes);
++void OpenTl(not_null<Main::Session*> session, const QByteArray &bytes);
+ 
+ [[nodiscard]] MTP::Sender &TlSender(
+ 	const std::shared_ptr<Main::SessionShow> &show);
+diff --git a/Telegram/SourceFiles/tele/tele_view_tl_window.cpp b/Telegram/SourceFiles/tele/tele_view_tl_window.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..add634f10b2b347a0aa33074c8b8f1476eeddc1b
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_view_tl_window.cpp
+@@ -0,0 +1,194 @@
++#include "tele/tele_view_tl_window.h"
++
++#include "base/invoke_queued.h"
++#include "main/main_session.h"
++#include "storage/storage_account.h"
++#include "ui/basic_click_handlers.h"
++#include "ui/widgets/separate_panel.h"
++#include "webview/webview_embed.h"
++#include "webview/webview_interface.h"
++#include "styles/palette.h"
++
++#include <QtCore/QUrl>
++#include <QtGui/QPainter>
++
++namespace Tele {
++namespace {
++
++constexpr auto kSchemaPrefix = "https://schema.jppgr.am/";
++
++[[nodiscard]] bool IsSchemaUrl(const QString &url) {
++	return url.startsWith(QString::fromLatin1(kSchemaPrefix));
++}
++
++class Viewer final {
++public:
++	explicit Viewer(not_null<Main::Session*> session);
++	~Viewer();
++
++	[[nodiscard]] not_null<Main::Session*> session() const;
++	[[nodiscard]] bool valid() const;
++	void open(const QString &url, const QString &title);
++
++private:
++	[[nodiscard]] bool createWebview();
++
++	const not_null<Main::Session*> _session;
++	std::unique_ptr<Ui::SeparatePanel> _panel;
++	Ui::RpWidget *_container = nullptr;
++	std::unique_ptr<Webview::Window> _webview;
++
++};
++
++std::unique_ptr<Viewer> Instance;
++
++void RequestClose(not_null<Viewer*> viewer) {
++	crl::on_main([=] {
++		if (Instance.get() == viewer) {
++			Instance = nullptr;
++		}
++	});
++}
++
++Viewer::Viewer(not_null<Main::Session*> session)
++: _session(session)
++, _panel(std::make_unique<Ui::SeparatePanel>()) {
++	_panel->setWindowFlag(Qt::WindowStaysOnTopHint, false);
++	_panel->setInnerSize(
++		QSize(style::ConvertScale(720), style::ConvertScale(800)),
++		true);
++	_panel->closeRequests(
++	) | rpl::on_next([=] {
++		RequestClose(this);
++	}, _panel->lifetime());
++
++	auto inner = base::make_unique_q<Ui::RpWidget>(_panel.get());
++	_container = inner.get();
++	_panel->showInner(std::move(inner));
++	_container->paintRequest() | rpl::on_next([=](QRect clip) {
++		QPainter(_container).fillRect(clip, st::windowBg);
++	}, _container->lifetime());
++	_container->show();
++
++	if (!createWebview()) {
++		_webview = nullptr;
++	}
++}
++
++Viewer::~Viewer() {
++	if (_panel) {
++		_panel->hide();
++	}
++	base::take(_webview);
++	_container = nullptr;
++	base::take(_panel);
++}
++
++not_null<Main::Session*> Viewer::session() const {
++	return _session;
++}
++
++bool Viewer::valid() const {
++	return _webview && _webview->widget();
++}
++
++void Viewer::open(const QString &url, const QString &title) {
++	_panel->setTitle(rpl::single(title));
++	_webview->navigate(url);
++	_panel->showAndActivate();
++	if (const auto widget = _webview->widget()) {
++		InvokeQueued(widget, [=] {
++			if (widget->isVisible() && _webview) {
++				_webview->focus();
++			}
++		});
++	}
++}
++
++bool Viewer::createWebview() {
++	_webview = std::make_unique<Webview::Window>(
++		_container,
++		Webview::WindowConfig{
++			.opaqueBg = st::windowBg->c,
++			.storageId = _session->local().resolveStorageIdOther(),
++			.safe = true,
++		});
++	const auto raw = _webview.get();
++	const auto widget = raw->widget();
++	if (!widget) {
++		return false;
++	}
++	widget->show();
++	_container->sizeValue(
++	) | rpl::on_next([=](QSize size) {
++		if (const auto widget = raw->widget()) {
++			widget->setGeometry(QRect(QPoint(), size));
++		}
++	}, raw->lifetime());
++	QObject::connect(widget, &QObject::destroyed, [=] {
++		if (_webview.get() == raw) {
++			RequestClose(this);
++		}
++	});
++
++	raw->setNavigationPolicyHandler([=](const QString &uri, bool newWindow) {
++		if (IsSchemaUrl(uri)) {
++			if (!newWindow) {
++				return true;
++			}
++			crl::on_main(_panel.get(), [=] {
++				if (_webview.get() == raw) {
++					raw->navigate(uri);
++				}
++			});
++			return false;
++		} else if (uri == u"about:blank"_q) {
++			return true;
++		}
++		const auto scheme = QUrl(uri).scheme().toLower();
++		if (scheme == u"https"_q || scheme == u"http"_q) {
++			crl::on_main([=] {
++				UrlClickHandler::Open(uri);
++			});
++		}
++		return false;
++	});
++	raw->setNavigationDoneHandler([](bool) {
++	});
++
++	raw->init(R"()");
++	return true;
++}
++
++} // namespace
++
++bool ShowTlWindow(
++		not_null<Main::Session*> session,
++		const QString &url,
++		const QString &title) {
++	if (Instance
++		&& (Instance->session() != session || !Instance->valid())) {
++		Instance = nullptr;
++	}
++	if (!Instance) {
++		const auto available = Webview::Availability();
++		if (available.error != Webview::Available::Error::None) {
++			return false;
++		}
++		auto viewer = std::make_unique<Viewer>(session);
++		if (!viewer->valid()) {
++			return false;
++		}
++		Instance = std::move(viewer);
++		const auto raw = Instance.get();
++		session->lifetime().add([=] {
++			if (Instance.get() == raw) {
++				Instance = nullptr;
++			}
++		});
++	}
++	Instance->open(url, title);
++	return true;
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_view_tl_window.h b/Telegram/SourceFiles/tele/tele_view_tl_window.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..cd3298b659b53db67731d251880a139df3679c15
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_view_tl_window.h
+@@ -0,0 +1,14 @@
++#pragma once
++
++namespace Main {
++class Session;
++} // namespace Main
++
++namespace Tele {
++
++[[nodiscard]] bool ShowTlWindow(
++	not_null<Main::Session*> session,
++	const QString &url,
++	const QString &title);
++
++} // namespace Tele

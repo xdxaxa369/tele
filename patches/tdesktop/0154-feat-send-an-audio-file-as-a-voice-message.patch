@@ -1,0 +1,982 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 30 Sep 2026 06:05:32 +0300
+Subject: [PATCH] feat: send an audio file as a voice message
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ Telegram/SourceFiles/boxes/send_files_box.cpp |   2 +
+ Telegram/SourceFiles/boxes/send_files_box.h   |   2 +
+ .../SourceFiles/history/history_widget.cpp    |   5 +-
+ .../history_view_compose_controls.cpp         |   5 +-
+ .../SourceFiles/tele/tele_audio_voice.cpp     | 792 ++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_audio_voice.h  |  38 +
+ .../SourceFiles/tele/tele_docked_media.cpp    |   5 +
+ 8 files changed, 849 insertions(+), 2 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_audio_voice.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_audio_voice.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 1aeea3ffe0c9ab115d4ed66045086214a19688e8..85fb95cb468eface00838994317995e4277e74b5 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -2982,6 +2982,8 @@ PRIVATE
+     tele/tele_app_links_box.h
+     tele/tele_app_name.cpp
+     tele/tele_app_name.h
++    tele/tele_audio_voice.cpp
++    tele/tele_audio_voice.h
+     tele/tele_badges.cpp
+     tele/tele_badges.h
+     tele/tele_bookmarks.cpp
+diff --git a/Telegram/SourceFiles/boxes/send_files_box.cpp b/Telegram/SourceFiles/boxes/send_files_box.cpp
+index 2b7931d5bd45791810b41ea165ec4b1ea717440c..c701b345aa54dc296d824732708b6c5cd92b3c4a 100644
+--- a/Telegram/SourceFiles/boxes/send_files_box.cpp
++++ b/Telegram/SourceFiles/boxes/send_files_box.cpp
+@@ -52,6 +52,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "storage/storage_folder_archive.h"
+ #include "storage/storage_media_prepare.h"
+ #include "tele/tele_gif_video.h"
++#include "tele/tele_audio_voice.h"
+ #include "tele/tele_drafts_compose.h"
+ #include "tele/tele_link_rewrites.h"
+ #include "tele/tele_send_files.h"
+@@ -2001,6 +2002,7 @@ void SendFilesBox::pushBlock(int from, int till) {
+ 					Tele::ToggleSendAsGif(_list.files[fileIndex], _show);
+ 				});
+ 			});
++		Tele::AddSendAsVoiceAction(this, state->menu.get(), fileIndex);
+ 		const auto ttlUser = _toPeer->asUser();
+ 		const auto canSetTtl = !hasPrice()
+ 			&& (_sendType == Api::SendType::Normal)
+diff --git a/Telegram/SourceFiles/boxes/send_files_box.h b/Telegram/SourceFiles/boxes/send_files_box.h
+index bd787427507b46e695379552d1a04893dba4c4ed..3f5bda0ea235f65f39d67df999653ac97f86b77b 100644
+--- a/Telegram/SourceFiles/boxes/send_files_box.h
++++ b/Telegram/SourceFiles/boxes/send_files_box.h
+@@ -69,6 +69,7 @@ class ReplyPillHeader;
+ 
+ namespace Tele {
+ struct SendFilesBoxAccess;
++struct SendFilesVoiceAccess;
+ } // namespace Tele
+ 
+ enum class SendFilesAllow {
+@@ -176,6 +177,7 @@ protected:
+ 
+ private:
+ 	friend struct Tele::SendFilesBoxAccess;
++	friend struct Tele::SendFilesVoiceAccess;
+ 
+ 	using MenuAction = SendMenu::Action;
+ 	using MenuDetails = SendMenu::Details;
+diff --git a/Telegram/SourceFiles/history/history_widget.cpp b/Telegram/SourceFiles/history/history_widget.cpp
+index 68bb812272a3f9ed97c746172380495e6795c77c..23a8d66b55e39b0305f9617e32c42467a0f71be6 100644
+--- a/Telegram/SourceFiles/history/history_widget.cpp
++++ b/Telegram/SourceFiles/history/history_widget.cpp
+@@ -182,6 +182,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_confirm_send.h"
+ #include "tele/tele_drafts_compose.h"
+ #include "tele/tele_docked_media.h"
++#include "tele/tele_audio_voice.h"
+ #include "tele/tele_ghost.h"
+ #include "tele/tele_shortcuts.h"
+ #include "tele/tele_deleted_reply.h"
+@@ -1524,7 +1525,9 @@ void HistoryWidget::initVoiceRecordBar() {
+ 			data.progress);
+ 	}, lifetime());
+ 
+-	_voiceRecordBar->sendVoiceRequests(
++	rpl::merge(
++		_voiceRecordBar->sendVoiceRequests(),
++		Tele::DockedVoiceRequests(this)
+ 	) | rpl::on_next([=](const VoiceToSend &data) {
+ 		sendVoice(data);
+ 	}, lifetime());
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
+index f43e2f4beff9897a0d98c67d71f7eb660d5e543f..eac2fd9692efd02975a59cfd6ab6c45678b46b5f 100644
+--- a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
++++ b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
+@@ -117,6 +117,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_confirm_send.h"
+ #include "tele/tele_drafts_compose.h"
+ #include "tele/tele_docked_media.h"
++#include "tele/tele_audio_voice.h"
+ #include "tele/tele_emoji_panel.h"
+ #include "tele/tele_inline_text.h"
+ #include "tele/tele_send_order.h"
+@@ -2361,7 +2362,9 @@ rpl::producer<> ComposeControls::replyToForwardRequests() const {
+ }
+ 
+ rpl::producer<VoiceToSend> ComposeControls::sendVoiceRequests() const {
+-	return _voiceRecordBar->sendVoiceRequests();
++	return rpl::merge(
++		_voiceRecordBar->sendVoiceRequests(),
++		Tele::DockedVoiceRequests(_wrap.get()));
+ }
+ 
+ rpl::producer<QString> ComposeControls::sendCommandRequests() const {
+diff --git a/Telegram/SourceFiles/tele/tele_audio_voice.cpp b/Telegram/SourceFiles/tele/tele_audio_voice.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..eb67f8996522b59f7b262883aa049710ff4863ff
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_audio_voice.cpp
+@@ -0,0 +1,792 @@
++#include "tele/tele_audio_voice.h"
++
++#include "api/api_common.h"
++#include "apiwrap.h"
++#include "base/call_delayed.h"
++#include "base/random.h"
++#include "base/weak_ptr.h"
++#include "boxes/send_files_box.h"
++#include "chat_helpers/compose/compose_show.h"
++#include "core/mime_type.h"
++#include "data/data_chat_participant_status.h"
++#include "data/data_peer.h"
++#include "data/data_session.h"
++#include "data/data_thread.h"
++#include "ffmpeg/ffmpeg_bytes_io_wrap.h"
++#include "ffmpeg/ffmpeg_utility.h"
++#include "history/history.h"
++#include "history/history_item_helpers.h"
++#include "history/view/controls/compose_controls_common.h"
++#include "main/main_session.h"
++#include "main/session/send_as_peers.h"
++#include "media/audio/media_audio.h"
++#include "menu/menu_send.h"
++#include "tele/tele_lowercase.h"
++#include "ui/chat/attach/attach_prepare.h"
++#include "ui/toast/toast.h"
++#include "ui/widgets/fields/input_field.h"
++#include "ui/widgets/popup_menu.h"
++#include "styles/style_menu_icons.h"
++
++#include <QtCore/QFileInfo>
++
++extern "C" {
++#include <libavutil/audio_fifo.h>
++#include <libavutil/samplefmt.h>
++} // extern "C"
++
++namespace Tele {
++
++struct SendFilesVoiceAccess {
++	static void AddAction(
++		not_null<SendFilesBox*> box,
++		not_null<Ui::PopupMenu*> menu,
++		int index);
++	static void Remove(not_null<SendFilesBox*> box, int64 id);
++};
++
++namespace {
++
++using namespace FFmpeg;
++using VoiceToSend = HistoryView::Controls::VoiceToSend;
++
++constexpr auto kFrequency = Media::Player::kDefaultFrequency;
++constexpr auto kBitrate = 32000;
++constexpr auto kFallbackFrameSize = 960;
++constexpr auto kLevelSamples = kFrequency / 100;
++constexpr auto kToastDelay = crl::time(700);
++
++struct Converted {
++	QByteArray content;
++	VoiceWaveform waveform;
++	crl::time duration = 0;
++};
++
++struct DockedVoice {
++	QWidget *parent = nullptr;
++	VoiceToSend data;
++};
++
++struct FifoDeleter {
++	void operator()(AVAudioFifo *value) {
++		av_audio_fifo_free(value);
++	}
++};
++using FifoPointer = std::unique_ptr<AVAudioFifo, FifoDeleter>;
++
++[[nodiscard]] rpl::event_stream<DockedVoice> &DockedVoices() {
++	static auto result = rpl::event_stream<DockedVoice>();
++	return result;
++}
++
++[[nodiscard]] bool IsAudio(const Ui::PreparedFile &file) {
++	using Type = Ui::PreparedFile::Type;
++	if (file.type == Type::Music) {
++		return true;
++	} else if (file.type != Type::File
++		|| (file.path.isEmpty() && file.content.isEmpty())) {
++		return false;
++	}
++	static const auto extensions = {
++		u".mp3"_q,
++		u".m4a"_q,
++		u".ogg"_q,
++		u".oga"_q,
++		u".opus"_q,
++		u".wav"_q,
++		u".flac"_q,
++		u".aac"_q,
++	};
++	const auto name = file.path.isEmpty() ? file.displayName : file.path;
++	for (const auto &extension : extensions) {
++		if (name.endsWith(extension, Qt::CaseInsensitive)) {
++			return true;
++		}
++	}
++	const auto mime = (file.information
++		&& !file.information->filemime.isEmpty())
++		? file.information->filemime
++		: !file.path.isEmpty()
++		? Core::MimeTypeForFile(QFileInfo(file.path)).name()
++		: Core::MimeTypeForData(file.content).name();
++	return mime.startsWith(u"audio/"_q);
++}
++
++[[nodiscard]] const AVCodec *FindEncoder() {
++	const auto result = avcodec_find_encoder_by_name("libopus");
++	return result ? result : avcodec_find_encoder(AV_CODEC_ID_OPUS);
++}
++
++[[nodiscard]] bool EncodeAndWrite(
++		AVCodecContext *encoder,
++		AVStream *stream,
++		AVFormatContext *format,
++		AVFrame *frame) {
++	const auto sent = AvErrorWrap(avcodec_send_frame(encoder, frame));
++	if (sent) {
++		LogError(u"avcodec_send_frame"_q, sent);
++		return false;
++	}
++	auto packet = av_packet_alloc();
++	const auto guard = gsl::finally([&] { av_packet_free(&packet); });
++	while (true) {
++		const auto received = AvErrorWrap(avcodec_receive_packet(
++			encoder,
++			packet));
++		if (received.code() == AVERROR(EAGAIN)
++			|| received.code() == AVERROR_EOF) {
++			return true;
++		} else if (received) {
++			LogError(u"avcodec_receive_packet"_q, received);
++			return false;
++		}
++		packet->stream_index = stream->index;
++		av_packet_rescale_ts(packet, encoder->time_base, stream->time_base);
++		const auto written = AvErrorWrap(av_interleaved_write_frame(
++			format,
++			packet));
++		if (written) {
++			LogError(u"av_interleaved_write_frame"_q, written);
++			return false;
++		}
++	}
++}
++
++class Transcoder final {
++public:
++	[[nodiscard]] bool init(
++		not_null<AVFormatContext*> output,
++		not_null<AVStream*> input);
++	[[nodiscard]] bool process(
++		not_null<AVFormatContext*> output,
++		AVPacket *packet);
++	[[nodiscard]] bool finish(not_null<AVFormatContext*> output);
++	[[nodiscard]] int64 samples() const;
++	[[nodiscard]] VoiceWaveform waveform() const;
++
++private:
++	[[nodiscard]] bool drain(not_null<AVFormatContext*> output);
++	[[nodiscard]] bool resample(AVFrame *frame);
++	[[nodiscard]] bool encode(
++		not_null<AVFormatContext*> output,
++		bool flushing);
++
++	CodecPointer _decoder;
++	CodecPointer _encoder;
++	SwresamplePointer _swr;
++	FifoPointer _fifo;
++	FramePointer _decoded;
++	FramePointer _frame;
++	AVStream *_stream = nullptr;
++	int _frameSize = 0;
++	int64 _pts = 0;
++	int64 _samples = 0;
++	std::vector<uint16> _levels;
++	uint16 _level = 0;
++	int _levelSamples = 0;
++
++};
++
++bool Transcoder::init(
++		not_null<AVFormatContext*> output,
++		not_null<AVStream*> input) {
++	_decoder = MakeCodecPointer({
++		.parameters = input->codecpar,
++		.timeBase = input->time_base,
++	});
++	if (!_decoder) {
++		return false;
++	}
++	const auto codec = FindEncoder();
++	if (!codec) {
++		LogError(u"avcodec_find_encoder"_q, u"opus"_q);
++		return false;
++	}
++	_stream = avformat_new_stream(output, codec);
++	if (!_stream) {
++		LogError(u"avformat_new_stream"_q, u"opus"_q);
++		return false;
++	}
++	_encoder = CodecPointer(avcodec_alloc_context3(codec));
++	if (!_encoder) {
++		LogError(u"avcodec_alloc_context3"_q, u"opus"_q);
++		return false;
++	}
++	av_channel_layout_default(&_encoder->ch_layout, 1);
++	_encoder->codec_type = AVMEDIA_TYPE_AUDIO;
++	_encoder->sample_fmt = AV_SAMPLE_FMT_FLTP;
++	_encoder->sample_rate = kFrequency;
++	_encoder->time_base = AVRational{ 1, kFrequency };
++	_encoder->bit_rate = kBitrate;
++	if (output->oformat->flags & AVFMT_GLOBALHEADER) {
++		_encoder->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
++	}
++	auto error = AvErrorWrap(avcodec_open2(_encoder.get(), codec, nullptr));
++	if (error) {
++		LogError(u"avcodec_open2"_q, error, u"opus"_q);
++		return false;
++	}
++	error = AvErrorWrap(avcodec_parameters_from_context(
++		_stream->codecpar,
++		_encoder.get()));
++	if (error) {
++		LogError(u"avcodec_parameters_from_context"_q, error, u"opus"_q);
++		return false;
++	}
++	_stream->time_base = _encoder->time_base;
++	_frameSize = (_encoder->frame_size > 0)
++		? _encoder->frame_size
++		: kFallbackFrameSize;
++	_fifo = FifoPointer(av_audio_fifo_alloc(
++		_encoder->sample_fmt,
++		_encoder->ch_layout.nb_channels,
++		_frameSize * 4));
++	_decoded = MakeFramePointer();
++	_frame = MakeFramePointer();
++	return _fifo && _decoded && _frame;
++}
++
++bool Transcoder::process(
++		not_null<AVFormatContext*> output,
++		AVPacket *packet) {
++	const auto sent = AvErrorWrap(avcodec_send_packet(
++		_decoder.get(),
++		packet));
++	if (sent) {
++		LogError(u"avcodec_send_packet"_q, sent);
++		return (sent.code() == AVERROR_INVALIDDATA);
++	}
++	return drain(output);
++}
++
++bool Transcoder::drain(not_null<AVFormatContext*> output) {
++	while (true) {
++		const auto got = AvErrorWrap(avcodec_receive_frame(
++			_decoder.get(),
++			_decoded.get()));
++		if (got.code() == AVERROR(EAGAIN) || got.code() == AVERROR_EOF) {
++			return true;
++		} else if (got) {
++			LogError(u"avcodec_receive_frame"_q, got);
++			return (got.code() == AVERROR_INVALIDDATA);
++		}
++		auto layout = AVChannelLayout();
++		const auto guard = gsl::finally([&] {
++			av_channel_layout_uninit(&layout);
++		});
++		if (_decoded->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC) {
++			av_channel_layout_default(
++				&layout,
++				_decoded->ch_layout.nb_channels);
++		} else if (av_channel_layout_copy(&layout, &_decoded->ch_layout)) {
++			return false;
++		}
++		_swr = MakeSwresamplePointer(
++			&layout,
++			AVSampleFormat(_decoded->format),
++			_decoded->sample_rate,
++			&_encoder->ch_layout,
++			_encoder->sample_fmt,
++			_encoder->sample_rate,
++			&_swr);
++		if (!_swr || !resample(_decoded.get()) || !encode(output, false)) {
++			return false;
++		}
++	}
++}
++
++bool Transcoder::resample(AVFrame *frame) {
++	const auto in = frame ? frame->nb_samples : 0;
++	const auto upper = int(swr_get_out_samples(_swr.get(), in));
++	if (upper <= 0) {
++		return true;
++	}
++	auto converted = MakeFramePointer();
++	if (!converted) {
++		return false;
++	}
++	converted->nb_samples = upper;
++	converted->format = _encoder->sample_fmt;
++	converted->sample_rate = _encoder->sample_rate;
++	av_channel_layout_copy(&converted->ch_layout, &_encoder->ch_layout);
++	const auto error = AvErrorWrap(av_frame_get_buffer(converted.get(), 0));
++	if (error) {
++		LogError(u"av_frame_get_buffer"_q, error);
++		return false;
++	}
++	const auto samples = swr_convert(
++		_swr.get(),
++		converted->extended_data,
++		upper,
++		frame ? const_cast<const uint8_t**>(frame->extended_data) : nullptr,
++		in);
++	if (samples < 0) {
++		LogError(u"swr_convert"_q, AvErrorWrap(samples));
++		return false;
++	} else if (!samples) {
++		return true;
++	}
++	const auto data = reinterpret_cast<const float*>(
++		converted->extended_data[0]);
++	for (auto i = 0; i != samples; ++i) {
++		const auto value = std::min(std::abs(data[i]), 1.f);
++		_level = std::max(_level, uint16(value * 32767));
++		if (++_levelSamples == kLevelSamples) {
++			_levels.push_back(base::take(_level));
++			_levelSamples = 0;
++		}
++	}
++	const auto written = av_audio_fifo_write(
++		_fifo.get(),
++		reinterpret_cast<void**>(converted->extended_data),
++		samples);
++	if (written < samples) {
++		LogError(u"av_audio_fifo_write"_q);
++		return false;
++	}
++	return true;
++}
++
++bool Transcoder::encode(not_null<AVFormatContext*> output, bool flushing) {
++	while (true) {
++		const auto available = av_audio_fifo_size(_fifo.get());
++		if (available <= 0 || (!flushing && available < _frameSize)) {
++			return true;
++		}
++		const auto take = std::min(available, _frameSize);
++		av_frame_unref(_frame.get());
++		_frame->nb_samples = _frameSize;
++		_frame->format = _encoder->sample_fmt;
++		_frame->sample_rate = _encoder->sample_rate;
++		av_channel_layout_copy(&_frame->ch_layout, &_encoder->ch_layout);
++		const auto error = AvErrorWrap(av_frame_get_buffer(_frame.get(), 0));
++		if (error) {
++			LogError(u"av_frame_get_buffer"_q, error);
++			return false;
++		}
++		const auto read = av_audio_fifo_read(
++			_fifo.get(),
++			reinterpret_cast<void**>(_frame->extended_data),
++			take);
++		if (read < take) {
++			LogError(u"av_audio_fifo_read"_q);
++			return false;
++		}
++		if (take < _frameSize) {
++			av_samples_set_silence(
++				_frame->extended_data,
++				take,
++				_frameSize - take,
++				_encoder->ch_layout.nb_channels,
++				_encoder->sample_fmt);
++		}
++		_frame->pts = _pts;
++		_pts += _frameSize;
++		_samples += take;
++		if (!EncodeAndWrite(
++				_encoder.get(),
++				_stream,
++				output,
++				_frame.get())) {
++			return false;
++		}
++	}
++}
++
++bool Transcoder::finish(not_null<AVFormatContext*> output) {
++	const auto sent = AvErrorWrap(avcodec_send_packet(
++		_decoder.get(),
++		nullptr));
++	if (!sent && !drain(output)) {
++		return false;
++	} else if (_swr && !resample(nullptr)) {
++		return false;
++	} else if (!encode(output, true)) {
++		return false;
++	}
++	if (_levelSamples) {
++		_levels.push_back(base::take(_level));
++		_levelSamples = 0;
++	}
++	return EncodeAndWrite(_encoder.get(), _stream, output, nullptr);
++}
++
++int64 Transcoder::samples() const {
++	return _samples;
++}
++
++VoiceWaveform Transcoder::waveform() const {
++	constexpr auto kCount = Media::Player::kWaveformSamplesCount;
++	const auto count = int64(_levels.size());
++	if (count < kCount) {
++		return {};
++	}
++	auto peaks = std::vector<uint16>();
++	peaks.reserve(kCount);
++	auto peak = uint16(0);
++	auto sum = int64(0);
++	for (const auto level : _levels) {
++		peak = std::max(peak, level);
++		sum += kCount;
++		if (sum >= count) {
++			sum -= count;
++			peaks.push_back(base::take(peak));
++		}
++	}
++	const auto total = std::accumulate(begin(peaks), end(peaks), int64());
++	const auto norm = std::max(int64(total * 1.8 / peaks.size()), int64(2500));
++	auto result = VoiceWaveform();
++	result.reserve(peaks.size());
++	for (const auto value : peaks) {
++		result.push_back(char(std::min(int64(value), norm) * 31 / norm));
++	}
++	return result;
++}
++
++[[nodiscard]] Converted Convert(
++		const QString &path,
++		const QByteArray &content) {
++	auto fileWrap = ReadFileWrap();
++	auto bytesWrap = ReadBytesWrap{
++		.size = content.size(),
++		.data = reinterpret_cast<const uchar*>(content.constData()),
++	};
++	auto input = FormatPointer();
++	if (!content.isEmpty()) {
++		input = MakeFormatPointer(
++			&bytesWrap,
++			&ReadBytesWrap::Read,
++			nullptr,
++			&ReadBytesWrap::Seek);
++	} else {
++		fileWrap.file.setFileName(path);
++		if (!fileWrap.file.open(QIODevice::ReadOnly)) {
++			return {};
++		}
++		input = MakeFormatPointer(
++			&fileWrap,
++			&ReadFileWrap::Read,
++			nullptr,
++			&ReadFileWrap::Seek);
++	}
++	if (!input) {
++		return {};
++	}
++	auto error = AvErrorWrap(avformat_find_stream_info(input.get(), nullptr));
++	if (error) {
++		LogError(u"avformat_find_stream_info"_q, error);
++		return {};
++	}
++	const auto streamId = av_find_best_stream(
++		input.get(),
++		AVMEDIA_TYPE_AUDIO,
++		-1,
++		-1,
++		nullptr,
++		0);
++	if (streamId < 0) {
++		LogError(u"av_find_best_stream"_q, AvErrorWrap(streamId));
++		return {};
++	}
++	auto outputWrap = WriteBytesWrap();
++	auto output = MakeWriteFormatPointer(
++		static_cast<void*>(&outputWrap),
++		nullptr,
++		&WriteBytesWrap::Write,
++		&WriteBytesWrap::Seek,
++		"opus"_q);
++	if (!output) {
++		return {};
++	}
++	auto transcoder = Transcoder();
++	if (!transcoder.init(output.get(), input->streams[streamId])) {
++		return {};
++	}
++	error = AvErrorWrap(avformat_write_header(output.get(), nullptr));
++	if (error) {
++		LogError(u"avformat_write_header"_q, error);
++		return {};
++	}
++	auto packet = av_packet_alloc();
++	const auto guard = gsl::finally([&] { av_packet_free(&packet); });
++	while (true) {
++		error = AvErrorWrap(av_read_frame(input.get(), packet));
++		if (error.code() == AVERROR_EOF) {
++			break;
++		} else if (error) {
++			LogError(u"av_read_frame"_q, error);
++			return {};
++		}
++		const auto unref = gsl::finally([&] { av_packet_unref(packet); });
++		if (packet->stream_index == streamId
++			&& !transcoder.process(output.get(), packet)) {
++			return {};
++		}
++	}
++	if (!transcoder.finish(output.get()) || !transcoder.samples()) {
++		return {};
++	}
++	error = AvErrorWrap(av_write_trailer(output.get()));
++	if (error) {
++		LogError(u"av_write_trailer"_q, error);
++		return {};
++	}
++	auto result = Converted();
++	result.content = std::move(outputWrap.content);
++	result.waveform = transcoder.waveform();
++	result.duration = (transcoder.samples() * 1000 + kFrequency - 1)
++		/ kFrequency;
++	return result;
++}
++
++void ConvertAsync(
++		std::shared_ptr<ChatHelpers::Show> show,
++		QString path,
++		QByteArray content,
++		Fn<void(Converted&&)> done) {
++	struct State {
++		bool finished = false;
++		base::weak_ptr<Ui::Toast::Instance> toast;
++	};
++	const auto session = &show->session();
++	const auto weak = base::make_weak(session);
++	const auto state = std::make_shared<State>();
++	base::call_delayed(kToastDelay, session, [=] {
++		if (!state->finished && show->valid()) {
++			state->toast = show->showToast({
++				.text = { Lower(u"Converting…"_q) },
++				.infinite = true,
++			});
++		}
++	});
++	auto finish = Fn<void(Converted&&)>([=](Converted &&result) {
++		state->finished = true;
++		if (const auto toast = state->toast.get()) {
++			toast->hideAnimated();
++		}
++		if (!weak.get()) {
++			return;
++		} else if (result.content.isEmpty()) {
++			if (show->valid()) {
++				show->showToast(
++					Lower(u"Couldn't convert this file to a voice message."_q));
++			}
++			return;
++		}
++		done(std::move(result));
++	});
++	crl::async([
++			path = std::move(path),
++			content = std::move(content),
++			finish = std::move(finish)]() mutable {
++		auto result = Convert(path, content);
++		crl::on_main([
++				finish = std::move(finish),
++				result = std::move(result)]() mutable {
++			finish(std::move(result));
++		});
++	});
++}
++
++[[nodiscard]] Data::Thread *ResolveThread(
++		not_null<PeerData*> peer,
++		const FullReplyTo &replyTo) {
++	const auto history = peer->owner().history(peer);
++	const auto thread = history->threadFor(
++		replyTo.topicRootId,
++		replyTo.monoforumPeerId);
++	return thread ? thread : history.get();
++}
++
++void SendConverted(
++		not_null<Data::Thread*> thread,
++		const FullReplyTo &replyTo,
++		Api::SendOptions options,
++		Converted &&converted) {
++	const auto peer = thread->peer();
++	auto &session = thread->session();
++	if (session.sendAsPeers().chosen(peer)) {
++		options.sendAs = session.sendAsPeers().resolveChosen(peer);
++	}
++	auto action = Api::SendAction(thread, options);
++	action.clearDraft = false;
++	auto reply = replyTo;
++	reply.topicRootId = thread->topicRootId();
++	reply.monoforumPeerId = thread->monoforumPeerId();
++	if (!reply.replying()) {
++		reply.messageId = action.replyTo.messageId;
++	}
++	action.replyTo = reply;
++	session.api().sendVoiceMessage(
++		std::move(converted.content),
++		std::move(converted.waveform),
++		converted.duration,
++		false,
++		nullptr,
++		action);
++}
++
++void ConvertAndSend(
++		std::shared_ptr<ChatHelpers::Show> show,
++		base::weak_ptr<Data::Thread> weak,
++		FullReplyTo replyTo,
++		QString path,
++		QByteArray content,
++		Api::SendOptions options,
++		Fn<void()> sent) {
++	const auto thread = weak.get();
++	if (!thread) {
++		return;
++	}
++	const auto payment = std::make_shared<SendPaymentHelper>();
++	const auto resend = [=](int approved) {
++		payment->clear();
++		auto copy = options;
++		copy.starsApproved = approved;
++		ConvertAndSend(show, weak, replyTo, path, content, copy, sent);
++	};
++	if (!payment->check(show, thread->peer(), options, 1, resend)) {
++		return;
++	}
++	ConvertAsync(show, path, content, [=](Converted &&converted) {
++		if (const auto strong = weak.get()) {
++			SendConverted(strong, replyTo, options, std::move(converted));
++			sent();
++		}
++	});
++}
++
++} // namespace
++
++void SendFilesVoiceAccess::AddAction(
++		not_null<SendFilesBox*> box,
++		not_null<Ui::PopupMenu*> menu,
++		int index) {
++	auto &file = box->_list.files[index];
++	if (!IsAudio(file)
++		|| !box->_confirmedCallback
++		|| box->property("teleDraftsSave").toBool()) {
++		return;
++	}
++	const auto replyTo = box->_replyTo;
++	const auto thread = ResolveThread(box->_toPeer, replyTo);
++	if (!Data::CanSend(thread, ChatRestriction::SendVoiceMessages)) {
++		return;
++	}
++	while (!file.id) {
++		file.id = base::RandomValue<int64>();
++	}
++	const auto id = file.id;
++	const auto path = file.path;
++	const auto content = file.content;
++	const auto show = box->_show;
++	const auto weak = base::make_weak(thread);
++	const auto guard = QPointer<SendFilesBox>(box.get());
++	const auto details = box->_sendMenuDetails;
++	const auto scheduled = (box->_sendType == Api::SendType::Scheduled)
++		|| (box->_sendType == Api::SendType::ScheduledToUser);
++	const auto send = [=](Api::SendOptions options) {
++		ConvertAndSend(show, weak, replyTo, path, content, options, [=] {
++			if (const auto strong = guard.data()) {
++				Remove(strong, id);
++			}
++		});
++	};
++	menu->addAction(Lower(u"Send as voice message"_q), [=] {
++		if (scheduled) {
++			SendMenu::DefaultCallback(show, send)(
++				{ .type = SendMenu::ActionType::Schedule },
++				details ? details() : SendMenu::Details());
++		} else {
++			send({});
++		}
++	}, &st::menuIconVideoChat);
++}
++
++void SendFilesVoiceAccess::Remove(not_null<SendFilesBox*> box, int64 id) {
++	if (box->_removingIndex) {
++		crl::on_main(box.get(), [=] { Remove(box, id); });
++		return;
++	}
++	box->applyBlockChanges();
++	auto &files = box->_list.files;
++	const auto i = ranges::find(files, id, &Ui::PreparedFile::id);
++	if (i == end(files)) {
++		return;
++	} else if (files.size() == 1) {
++		box->requestToTakeTextWithTags();
++		box->closeBox();
++		return;
++	}
++	const auto index = int(i - begin(files));
++	box->refreshAllAfterChanges(index, [&] {
++		files.erase(files.begin() + index);
++		if (index == files.size()) {
++			auto &last = files.back();
++			const auto was = base::take(last.caption);
++			if (box->fieldText().empty() && !last.isSticker()) {
++				box->_caption->setTextWithTags(was);
++			}
++		}
++	});
++}
++
++void AddSendAsVoiceAction(
++		not_null<SendFilesBox*> box,
++		not_null<Ui::PopupMenu*> menu,
++		int index) {
++	SendFilesVoiceAccess::AddAction(box, menu, index);
++}
++
++void AddDockedVoiceAction(
++		not_null<Ui::PopupMenu*> menu,
++		std::shared_ptr<ChatHelpers::Show> show,
++		not_null<QWidget*> tray,
++		Fn<Data::Thread*()> thread,
++		const Ui::PreparedFile &file,
++		Fn<void()> sent) {
++	const auto current = thread();
++	if (!current
++		|| !IsAudio(file)
++		|| !Data::CanSend(current, ChatRestriction::SendVoiceMessages)) {
++		return;
++	}
++	const auto path = file.path;
++	const auto content = file.content;
++	const auto weak = base::make_weak(current);
++	const auto guard = QPointer<QWidget>(tray.get());
++	menu->addAction(Lower(u"Send as voice message"_q), [=] {
++		ConvertAsync(show, path, content, [=](Converted &&converted) {
++			const auto strong = guard.data();
++			const auto target = weak.get();
++			if (!strong || !target || thread() != target) {
++				if (show->valid()) {
++					show->showToast(Lower(
++						u"The chat changed, the voice message wasn't sent."_q));
++				}
++				return;
++			}
++			DockedVoices().fire({
++				.parent = strong->parentWidget(),
++				.data = {
++					.bytes = std::move(converted.content),
++					.waveform = std::move(converted.waveform),
++					.duration = converted.duration,
++				},
++			});
++			sent();
++		});
++	}, &st::menuIconVideoChat);
++}
++
++auto DockedVoiceRequests(not_null<QWidget*> parent)
++-> rpl::producer<VoiceToSend> {
++	return DockedVoices().events(
++	) | rpl::filter([=](const DockedVoice &voice) {
++		return (voice.parent == parent.get());
++	}) | rpl::map([](const DockedVoice &voice) {
++		return voice.data;
++	});
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_audio_voice.h b/Telegram/SourceFiles/tele/tele_audio_voice.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..8c858a1c23ec49a9a13145f57b308d9a8594d531
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_audio_voice.h
+@@ -0,0 +1,38 @@
++#pragma once
++
++class SendFilesBox;
++
++namespace ChatHelpers {
++class Show;
++} // namespace ChatHelpers
++
++namespace Data {
++class Thread;
++} // namespace Data
++
++namespace HistoryView::Controls {
++struct VoiceToSend;
++} // namespace HistoryView::Controls
++
++namespace Ui {
++struct PreparedFile;
++class PopupMenu;
++} // namespace Ui
++
++namespace Tele {
++
++void AddSendAsVoiceAction(
++	not_null<SendFilesBox*> box,
++	not_null<Ui::PopupMenu*> menu,
++	int index);
++void AddDockedVoiceAction(
++	not_null<Ui::PopupMenu*> menu,
++	std::shared_ptr<ChatHelpers::Show> show,
++	not_null<QWidget*> tray,
++	Fn<Data::Thread*()> thread,
++	const Ui::PreparedFile &file,
++	Fn<void()> sent);
++[[nodiscard]] auto DockedVoiceRequests(not_null<QWidget*> parent)
++-> rpl::producer<HistoryView::Controls::VoiceToSend>;
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_docked_media.cpp b/Telegram/SourceFiles/tele/tele_docked_media.cpp
+index bea3f20670942e13e920cda991455d3e15feb2b5..b254f129f8d433836f17ac6011aa33e113452f35 100644
+--- a/Telegram/SourceFiles/tele/tele_docked_media.cpp
++++ b/Telegram/SourceFiles/tele/tele_docked_media.cpp
+@@ -37,6 +37,7 @@
+ #include "menu/menu_send.h"
+ #include "storage/localimageloader.h"
+ #include "storage/storage_media_prepare.h"
++#include "tele/tele_audio_voice.h"
+ #include "tele/tele_drafts_compose.h"
+ #include "tele/tele_gif_video.h"
+ #include "tele/tele_lowercase.h"
+@@ -3704,6 +3705,10 @@ void ComposeDocked::showMenu(uint64 id, QPoint position) {
+ 		AddSendAsGifAction(menu, *file, compress, store.album(key), [=] {
+ 			Docked(_session).toggleGif(key, id, _show);
+ 		});
++		const auto session = _session;
++		AddDockedVoiceAction(menu, _show, _tray.get(), _thread, *file, [=] {
++			Docked(session).remove(key, id);
++		});
+ 		if (store.canEditCover(key, id)) {
+ 			menu->addAction(
+ 				tr::lng_context_edit_cover(tr::now),

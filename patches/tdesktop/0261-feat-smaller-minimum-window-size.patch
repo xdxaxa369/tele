@@ -1,0 +1,220 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 7 Oct 2026 18:58:56 +0300
+Subject: [PATCH] feat: smaller minimum window size
+
+---
+ Telegram/CMakeLists.txt                       |  2 ++
+ .../SourceFiles/settings/settings_tele.cpp    |  4 +++
+ Telegram/SourceFiles/tele/tele_options.cpp    | 15 +++++++++++
+ Telegram/SourceFiles/tele/tele_options.h      |  3 +++
+ .../SourceFiles/tele/tele_settings_io.cpp     |  1 +
+ .../SourceFiles/tele/tele_window_size.cpp     | 25 +++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_window_size.h  |  8 ++++++
+ Telegram/SourceFiles/window/main_window.cpp   | 16 +++++++++---
+ 8 files changed, 70 insertions(+), 4 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_window_size.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_window_size.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 8b2fecad3ebb8e41dfe270f9eca33ac451b3fa92..b0136f8b0be6510983e58eeb4d16da918c5869dc 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3348,6 +3348,8 @@ PRIVATE
+     tele/tele_who_reacted.h
+     tele/tele_who_read.cpp
+     tele/tele_who_read.h
++    tele/tele_window_size.cpp
++    tele/tele_window_size.h
+ )
+ set_source_files_properties(${src_loc}/tele/tele_build.cpp
+ PROPERTIES
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 7538ac20e1da4202828d973699251548474ba9b7..776837a73b29c626d4bb29ad7578381dc9ec0a4b 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -2769,6 +2769,10 @@ void FillInterface(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionScaleOnePercent,
+ 		{ u"zoom"_q, u"size"_q, u"interface"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionSmallWindow,
++		{ u"window"_q, u"resize"_q, u"minimum"_q });
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Animations"_q);
+ 	AddOptionToggle(
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 402fb4d486d793306bc7867edc11aa68a94a5362..e8f654341726672e401956b00d74955a0278e3a9 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -33,6 +33,7 @@ const char kOptionCallButton[] = "tele-call-button";
+ const char kOptionGroupCallButton[] = "tele-group-call-button";
+ const char kOptionLowercase[] = "tele-lowercase";
+ const char kOptionScaleOnePercent[] = "tele-scale-1";
++const char kOptionSmallWindow[] = "tele-small-window";
+ const char kOptionHideSponsored[] = "tele-hide-sponsored";
+ const char kOptionHideProxySponsor[] = "tele-hide-proxy-sponsor";
+ const char kOptionNoLinkWarning[] = "tele-no-link-warning";
+@@ -383,6 +384,12 @@ base::options::toggle ScaleOnePercentOption({
+ 	.name = "Interface scale in 1% steps",
+ });
+ 
++base::options::toggle SmallWindowOption({
++	.id = kOptionSmallWindow,
++	.name = "Smaller minimum window size",
++	.description = "256x256 px instead of 380x480.",
++});
++
+ base::options::toggle HideCallsOption({
+ 	.id = kOptionHideCalls,
+ });
+@@ -1771,6 +1778,14 @@ bool ScaleOnePercent() {
+ 	return ScaleOnePercentOption.value();
+ }
+ 
++bool SmallWindow() {
++	return SmallWindowOption.value();
++}
++
++rpl::producer<> SmallWindowChanges() {
++	return SmallWindowOption.changes() | rpl::to_empty;
++}
++
+ QString CallButton() {
+ 	MigrateHideCalls();
+ 	return CallButtonOption.value();
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 77a1541f02df2f21096a68582eb810d1ba184216..b93d14eddc94fa80d66336efa8b5f8620d597be5 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -28,6 +28,7 @@ extern const char kOptionCallButton[];
+ extern const char kOptionGroupCallButton[];
+ extern const char kOptionLowercase[];
+ extern const char kOptionScaleOnePercent[];
++extern const char kOptionSmallWindow[];
+ extern const char kOptionHideSponsored[];
+ extern const char kOptionHideProxySponsor[];
+ extern const char kOptionNoLinkWarning[];
+@@ -256,6 +257,8 @@ void SetKnownSettings(const QString &value);
+ [[nodiscard]] bool BubbleBadges();
+ [[nodiscard]] bool LowercaseStrings();
+ [[nodiscard]] bool ScaleOnePercent();
++[[nodiscard]] bool SmallWindow();
++[[nodiscard]] rpl::producer<> SmallWindowChanges();
+ [[nodiscard]] QString CallButton();
+ void SetCallButton(const QString &value);
+ [[nodiscard]] rpl::producer<QString> CallButtonValue();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 74a175ed09494b505938697daa088ccd97506f5d..216c8122bc0d06b3210e82d05196436d8aef3897 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -121,6 +121,7 @@ struct Spec {
+ 		Toggle(kOptionBubbleBadges),
+ 		Toggle(kOptionLowercase),
+ 		Toggle(kOptionScaleOnePercent),
++		Toggle(kOptionSmallWindow),
+ 		Toggle(kOptionHideSponsored),
+ 		Toggle(kOptionHideProxySponsor),
+ 		Toggle(kOptionNoLinkWarning),
+diff --git a/Telegram/SourceFiles/tele/tele_window_size.cpp b/Telegram/SourceFiles/tele/tele_window_size.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..03f2ac649975b9325ba8587022adef0e748ac4ad
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_window_size.cpp
+@@ -0,0 +1,25 @@
++#include "tele/tele_window_size.h"
++
++#include "tele/tele_options.h"
++#include "ui/style/style_core_scale.h"
++
++namespace Tele {
++namespace {
++
++constexpr auto kSmallSide = 256;
++
++} // namespace
++
++int WindowMinWidth(int width) {
++	return SmallWindow()
++		? std::min(width, style::ConvertScale(kSmallSide))
++		: width;
++}
++
++int WindowMinHeight(int height) {
++	return SmallWindow()
++		? std::min(height, style::ConvertScale(kSmallSide))
++		: height;
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_window_size.h b/Telegram/SourceFiles/tele/tele_window_size.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..43bb40079cd077f011ca6ecf75df577d36663a76
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_window_size.h
+@@ -0,0 +1,8 @@
++#pragma once
++
++namespace Tele {
++
++[[nodiscard]] int WindowMinWidth(int width);
++[[nodiscard]] int WindowMinHeight(int height);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/window/main_window.cpp b/Telegram/SourceFiles/window/main_window.cpp
+index 544dd6a7c6395a97f6dda2ccad0ceff716ffc708..058b95bf0ecc9daf32f255924df8efd47d581a75 100644
+--- a/Telegram/SourceFiles/window/main_window.cpp
++++ b/Telegram/SourceFiles/window/main_window.cpp
+@@ -48,7 +48,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "window/window_separate_id.h"
+ #include "window/window_session_controller.h"
+ #include "tele/tele_app_icons.h"
++#include "tele/tele_options.h"
+ #include "tele/tele_title.h"
++#include "tele/tele_window_size.h"
+ 
+ #include "styles/style_dialogs.h" // ChildSkip().x() for new child windows.
+ #include "styles/style_window.h"
+@@ -605,6 +607,10 @@ void MainWindow::init() {
+ 	) | rpl::skip(1) | rpl::on_next([=] {
+ 		updateTitle();
+ 	}, lifetime());
++	Tele::SmallWindowChanges(
++	) | rpl::on_next([=] {
++		updateMinimumSize();
++	}, lifetime());
+ 
+ 	updateTitle();
+ 	updateWindowIcon();
+@@ -708,7 +714,7 @@ void MainWindow::updatePalette() {
+ }
+ 
+ int MainWindow::computeMinWidth() const {
+-	auto result = st::windowMinWidth;
++	auto result = Tele::WindowMinWidth(st::windowMinWidth);
+ 	if (_rightColumn) {
+ 		result += _rightColumn->width();
+ 	}
+@@ -730,7 +736,9 @@ int MainWindow::computeMinHeight() const {
+ 		_screenReaderBar->resizeToWidth(st::windowMinWidth);
+ 		return _screenReaderBar->height();
+ 	}();
+-	return outdated + screenReader + st::windowMinHeight;
++	return outdated
++		+ screenReader
++		+ Tele::WindowMinHeight(st::windowMinHeight);
+ }
+ 
+ void MainWindow::refreshTitleWidget() {
+@@ -1096,8 +1104,8 @@ void MainWindow::savePositionToSettings() {
+ 		recoverOwnGeometry();
+ 	}
+ 	if (!Core::App().isWindowInSettings(&controller())
+-		|| _ownPosition.w < st::windowMinWidth
+-		|| _ownPosition.h < st::windowMinHeight
++		|| _ownPosition.w < Tele::WindowMinWidth(st::windowMinWidth)
++		|| _ownPosition.h < Tele::WindowMinHeight(st::windowMinHeight)
+ 		|| _ownPosition == Core::App().settings().windowPosition()) {
+ 		return;
+ 	}

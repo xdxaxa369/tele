@@ -1,0 +1,941 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Fri, 2 Oct 2026 11:49:30 +0300
+Subject: [PATCH] feat: search gifts
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ .../peer_gifts/info_peer_gifts_widget.cpp     |  76 ++-
+ .../SourceFiles/settings/settings_tele.cpp    |   4 +
+ .../SourceFiles/tele/tele_gift_search.cpp     | 604 ++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_gift_search.h  |  44 ++
+ Telegram/SourceFiles/tele/tele_options.cpp    |  11 +
+ Telegram/SourceFiles/tele/tele_options.h      |   2 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |   1 +
+ 8 files changed, 737 insertions(+), 7 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_gift_search.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_gift_search.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 6b0fe8ad7cb2d05f33f34c9bfa60a216ca35ab85..60f149b2c571b05d227dbcdda4e0582faaf38fff 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3076,6 +3076,8 @@ PRIVATE
+     tele/tele_gift_quantity.h
+     tele/tele_gift_list.cpp
+     tele/tele_gift_list.h
++    tele/tele_gift_search.cpp
++    tele/tele_gift_search.h
+     tele/tele_gifts.cpp
+     tele/tele_gifts.h
+     tele/tele_ghost.cpp
+diff --git a/Telegram/SourceFiles/info/peer_gifts/info_peer_gifts_widget.cpp b/Telegram/SourceFiles/info/peer_gifts/info_peer_gifts_widget.cpp
+index 94a0d86f225e0c9d69719c9df13b1d0abad1746d..65c97e3444b7ad45ebb53a7b2d10db405efa5cc9 100644
+--- a/Telegram/SourceFiles/info/peer_gifts/info_peer_gifts_widget.cpp
++++ b/Telegram/SourceFiles/info/peer_gifts/info_peer_gifts_widget.cpp
+@@ -28,6 +28,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "main/main_session.h"
+ #include "mtproto/sender.h"
+ #include "settings/settings_credits_graphics.h"
++#include "tele/tele_gift_search.h"
+ #include "ui/boxes/confirm_box.h"
+ #include "ui/controls/sub_tabs.h"
+ #include "ui/effects/animations.h"
+@@ -226,6 +227,7 @@ private:
+ 	void showMenuForCollection(int id);
+ 	void refreshAbout();
+ 	void refreshCollectionsTabs();
++	void teleShowFound();
+ 
+ 	void updateSelected();
+ 	int giftFromGlobalPos(const QPoint &p) const;
+@@ -275,6 +277,9 @@ private:
+ 	not_null<std::vector<Entry>*> _list;
+ 	rpl::variable<Data::GiftsUpdate> _collectionChanges;
+ 	base::flat_set<Data::SavedStarGiftId> _inCollection;
++	std::unique_ptr<Tele::GiftListSearch> _teleSearch;
++	Entries _teleFound;
++	int _teleTop = 0;
+ 
+ 	MTP::Sender _api;
+ 	mtpRequestId _loadMoreRequestId = 0;
+@@ -407,6 +412,12 @@ InnerWidget::InnerWidget(
+ 		process(_all);
+ 	}, lifetime());
+ 
++	if (!_addingToCollectionId) {
++		_teleSearch = Tele::MakeGiftListSearch(this, _peer, [=] {
++			teleShowFound();
++		});
++	}
++
+ 	_descriptor.value(
+ 	) | rpl::on_next([=](Descriptor now) {
+ 		switchTo(now.collectionId);
+@@ -414,6 +425,10 @@ InnerWidget::InnerWidget(
+ }
+ 
+ void InnerWidget::switchTo(int collectionId) {
++	if (_teleSearch && _teleSearch->active()) {
++		teleShowFound();
++		return;
++	}
+ 	const auto entries = collectionId
+ 		? &_perCollection[collectionId]
+ 		: &_all;
+@@ -429,6 +444,41 @@ void InnerWidget::switchTo(int collectionId) {
+ 	loadMore();
+ }
+ 
++void InnerWidget::teleShowFound() {
++	const auto descriptor = _descriptor.current();
++	if (!_teleSearch->active()) {
++		if (_entries == &_teleFound) {
++			_teleFound = Entries();
++			switchTo(descriptor.collectionId);
++		}
++		return;
++	}
++	_collectionsLoadedCallback = nullptr;
++	_api.request(base::take(_loadMoreRequestId)).cancel();
++	const auto filter = descriptor.filter;
++	auto found = _teleSearch->found(
++		descriptor.collectionId,
++		filter.skipSaved,
++		filter.skipUnsaved);
++	_teleFound = Entries{
++		.filter = filter,
++		.total = int(found.size()),
++		.allLoaded = true,
++	};
++	_teleFound.list.reserve(found.size());
++	for (auto &gift : found) {
++		auto giftDescriptor = DescriptorForGift(_peer, gift);
++		_teleFound.list.push_back({
++			.gift = std::move(gift),
++			.descriptor = std::move(giftDescriptor),
++		});
++	}
++	_entries = &_teleFound;
++	_list = &_teleFound.list;
++	refreshButtons();
++	refreshAbout();
++}
++
+ void InnerWidget::loadCollections() {
+ 	if (_addingToCollectionId) {
+ 		return;
+@@ -840,9 +890,10 @@ void InnerWidget::validateButtons() {
+ 		return;
+ 	}
+ 	const auto padding = st::giftBoxPadding;
+-	const auto vskip = (_collectionsTabs && !_collectionsTabs->isHidden())
++	const auto vskip = _teleTop
++		+ ((_collectionsTabs && !_collectionsTabs->isHidden())
+ 		? (padding.top() + _collectionsTabs->height() + padding.top())
+-		: padding.bottom();
++		: padding.bottom());
+ 	const auto row = _single.height() + st::giftBoxGiftSkip.y();
+ 	const auto totalRows = (int(_list->size()) + _perRow - 1) / _perRow;
+ 	const auto fromRow = std::clamp(
+@@ -1320,6 +1371,12 @@ void InnerWidget::showGift(int index) {
+ }
+ 
+ void InnerWidget::refreshAbout() {
++	if (_entries == &_teleFound) {
++		_collectionEmpty = false;
++		_about = _teleSearch->createAbout(this, _list->empty());
++		resizeToWidth(width());
++		return;
++	}
+ 	const auto descriptor = _descriptor.current();
+ 	const auto filter = descriptor.filter;
+ 	const auto collectionId = descriptor.collectionId;
+@@ -1770,7 +1827,9 @@ int InnerWidget::resizeGetHeight(int width) {
+ 	if (!_perRow) {
+ 		return 0;
+ 	}
+-	auto result = 0;
++	auto result = _teleTop = _teleSearch
++		? _teleSearch->resizeGetHeight(width)
++		: 0;
+ 	if (_collectionsTabs && !_collectionsTabs->isHidden()) {
+ 		result += padding.top();
+ 		_collectionsTabs->resizeToWidth(width);
+@@ -2007,6 +2066,7 @@ void InnerWidget::mousePressEvent(QMouseEvent *e) {
+ 	const auto collectionId = _descriptor.current().collectionId;
+ 	const auto canDrag = !_addingToCollectionId
+ 		&& !Tele::GiftSelectionActive(this)
++		&& (_entries != &_teleFound)
+ 		&& _peer->canManageGifts()
+ 		&& _list->size() > 1
+ 		&& (collectionId
+@@ -2300,9 +2360,10 @@ int InnerWidget::giftFromGlobalPos(const QPoint &p) const {
+ 		return -1;
+ 	}
+ 	const auto padding = st::giftBoxPadding;
+-	const auto vskip = (_collectionsTabs && !_collectionsTabs->isHidden())
++	const auto vskip = _teleTop
++		+ ((_collectionsTabs && !_collectionsTabs->isHidden())
+ 		? (padding.top() + _collectionsTabs->height() + padding.top())
+-		: padding.bottom();
++		: padding.bottom());
+ 	const auto row = (l.y() >= vskip)
+ 		? ((l.y() - vskip) / (_single.height() + st::giftBoxGiftSkip.y()))
+ 		: -1;
+@@ -2325,9 +2386,10 @@ QPoint InnerWidget::posFromIndex(int index) const {
+ 		return {};
+ 	}
+ 	const auto padding = st::giftBoxPadding;
+-	const auto vskip = (_collectionsTabs && !_collectionsTabs->isHidden())
++	const auto vskip = _teleTop
++		+ ((_collectionsTabs && !_collectionsTabs->isHidden())
+ 		? (padding.top() + _collectionsTabs->height() + padding.top())
+-		: padding.bottom();
++		: padding.bottom());
+ 	const auto available = width() - padding.left() - padding.right();
+ 	const auto skipw = st::giftBoxGiftSkip.x();
+ 	const auto skiph = st::giftBoxGiftSkip.y();
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index a9752f48429a292cc0beb99ab39e2099de48db22..ada2a75200158df0d8332c5594dd2f3a76bd2ab6 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3123,6 +3123,10 @@ void FillProfiles(SectionBuilder &builder) {
+ 		::Tele::kOptionGiftQuantity,
+ 		{ u"quantity"_q, u"multiple"_q, u"bulk"_q });
+ 	AddOptionToggle(builder, ::Tele::kOptionSeeTgButton);
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionGiftSearch,
++		{ u"filter"_q, u"model"_q, u"backdrop"_q, u"symbol"_q });
+ 	AddOptionToggle(
+ 		builder,
+ 		::Tele::kOptionNoCollectibleTooltip,
+diff --git a/Telegram/SourceFiles/tele/tele_gift_search.cpp b/Telegram/SourceFiles/tele/tele_gift_search.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..d67b7b2bb0c667a17ef8d48cbbfcd70ea3e844b8
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_gift_search.cpp
+@@ -0,0 +1,604 @@
++#include "tele/tele_gift_search.h"
++
++#include "api/api_premium.h"
++#include "boxes/star_gift_box.h"
++#include "core/ui_integration.h"
++#include "data/stickers/data_custom_emoji.h"
++#include "data/data_document.h"
++#include "data/data_peer.h"
++#include "data/data_session.h"
++#include "data/data_star_gift.h"
++#include "lang/lang_keys.h"
++#include "lang/lang_tag.h"
++#include "main/main_session.h"
++#include "menu/gift_resale_filter.h"
++#include "mtproto/sender.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_options.h"
++#include "ui/text/text_utilities.h"
++#include "ui/widgets/labels.h"
++#include "ui/widgets/multi_select.h"
++#include "ui/widgets/popup_menu.h"
++#include "ui/painter.h"
++#include "ui/rp_widget.h"
++#include "styles/style_credits.h"
++#include "styles/style_menu_icons.h"
++#include "styles/style_widgets.h"
++
++namespace Tele {
++namespace {
++
++constexpr auto kPerPage = 100;
++constexpr auto kChipsCount = 3;
++
++struct Item {
++	Data::SavedStarGift gift;
++	std::array<QString, 5> fields;
++};
++
++struct Value {
++	QString name;
++	int count = 0;
++	DocumentData *document = nullptr;
++	QColor color;
++};
++
++struct Chip {
++	QRect geometry;
++	Ui::Text::String text;
++};
++
++[[nodiscard]] Item MakeItem(Data::SavedStarGift gift) {
++	const auto &unique = *gift.info.unique;
++	auto fields = std::array<QString, 5>{
++		unique.title.toLower(),
++		u"#"_q + QString::number(unique.number),
++		unique.model.name.toLower(),
++		unique.backdrop.name.toLower(),
++		unique.pattern.name.toLower(),
++	};
++	return { .gift = std::move(gift), .fields = std::move(fields) };
++}
++
++[[nodiscard]] const QString &AttributeName(
++		const Data::UniqueGift &unique,
++		int index) {
++	return (index == 0)
++		? unique.model.name
++		: (index == 1)
++		? unique.backdrop.name
++		: unique.pattern.name;
++}
++
++[[nodiscard]] QString ChipName(int index, int count) {
++	if (index == 0) {
++		return count
++			? tr::lng_gift_resale_models(tr::now, lt_count, count)
++			: tr::lng_gift_resale_model(tr::now);
++	} else if (index == 1) {
++		return count
++			? tr::lng_gift_resale_backdrops(tr::now, lt_count, count)
++			: tr::lng_gift_resale_backdrop(tr::now);
++	}
++	return count
++		? tr::lng_gift_resale_symbols(tr::now, lt_count, count)
++		: tr::lng_gift_resale_symbol(tr::now);
++}
++
++} // namespace
++
++struct GiftListSearch::State {
++	State(
++		not_null<Ui::RpWidget*> parent,
++		not_null<PeerData*> peer,
++		Fn<void()> changed);
++
++	void load();
++	void done(const MTPpayments_SavedStarGifts &result);
++	void applyUpdate(const Data::GiftUpdate &update);
++	void applyUpdate(const Data::GiftsUpdate &update);
++	void queryChanged(const QString &query);
++	void refreshChips();
++	void paintChips();
++	void selectChip(QPoint position);
++	void showMenu(int index);
++	void toggle(int index, const QString &name);
++	void clear(int index);
++	[[nodiscard]] bool active() const;
++	[[nodiscard]] bool matches(const Item &item) const;
++	[[nodiscard]] std::vector<Value> values(int index) const;
++
++	const not_null<PeerData*> peer;
++	const Fn<void()> changed;
++	MTP::Sender api;
++	std::vector<Item> items;
++	base::flat_set<Data::SavedStarGiftId> ids;
++	QString offset;
++	mtpRequestId requestId = 0;
++	bool started = false;
++	bool loaded = false;
++	QStringList words;
++	std::array<base::flat_set<QString>, kChipsCount> selected;
++	std::array<Chip, kChipsCount> chips;
++	int selectedChip = -1;
++	int pressedChip = -1;
++	int rowHeight = 0;
++	base::unique_qptr<Ui::RpWidget> bar;
++	Ui::MultiSelect *select = nullptr;
++	Ui::RpWidget *row = nullptr;
++	base::unique_qptr<Ui::PopupMenu> menu;
++	rpl::lifetime lifetime;
++};
++
++GiftListSearch::State::State(
++	not_null<Ui::RpWidget*> parent,
++	not_null<PeerData*> peer,
++	Fn<void()> changed)
++: peer(peer)
++, changed(std::move(changed))
++, api(&peer->session().mtp())
++, bar(base::make_unique_q<Ui::RpWidget>(parent)) {
++	select = Ui::CreateChild<Ui::MultiSelect>(
++		bar.get(),
++		st::defaultMultiSelect,
++		tr::lng_dlg_filter() | rpl::map(Lower));
++	row = Ui::CreateChild<Ui::RpWidget>(bar.get());
++
++	select->setQueryChangedCallback([=](const QString &query) {
++		queryChanged(query);
++	});
++	select->setCancelledCallback([=] {
++		select->clearQuery();
++	});
++
++	const auto padding = st::giftBoxTabPadding;
++	rowHeight = st::giftBoxResaleTabsMargin.top()
++		+ st::giftBoxTabStyle.font->height
++		+ padding.top()
++		+ padding.bottom();
++	refreshChips();
++
++	row->setMouseTracking(true);
++	row->events() | rpl::on_next([=](not_null<QEvent*> e) {
++		switch (e->type()) {
++		case QEvent::Leave: {
++			selectedChip = -1;
++			row->setCursor(style::cur_default);
++		} break;
++		case QEvent::MouseMove: {
++			selectChip(static_cast<QMouseEvent*>(e.get())->pos());
++		} break;
++		case QEvent::MouseButtonPress: {
++			const auto me = static_cast<QMouseEvent*>(e.get());
++			if (me->button() == Qt::LeftButton) {
++				selectChip(me->pos());
++				pressedChip = selectedChip;
++			}
++		} break;
++		case QEvent::MouseButtonRelease: {
++			const auto me = static_cast<QMouseEvent*>(e.get());
++			if (me->button() != Qt::LeftButton) {
++				break;
++			}
++			const auto pressed = std::exchange(pressedChip, -1);
++			if (pressed >= 0 && pressed == selectedChip) {
++				showMenu(pressed);
++			}
++		} break;
++		default: break;
++		}
++	}, row->lifetime());
++
++	row->paintRequest() | rpl::on_next([=] {
++		paintChips();
++	}, row->lifetime());
++
++	peer->owner().giftUpdates(
++	) | rpl::on_next([=](const Data::GiftUpdate &update) {
++		applyUpdate(update);
++	}, lifetime);
++
++	peer->owner().giftsUpdates(
++	) | rpl::on_next([=](const Data::GiftsUpdate &update) {
++		applyUpdate(update);
++	}, lifetime);
++
++	row->show();
++	select->show();
++	bar->show();
++}
++
++void GiftListSearch::State::load() {
++	if (requestId || loaded) {
++		return;
++	}
++	if (!started) {
++		started = true;
++		Ui::PreloadUniqueGiftResellPrices(&peer->session());
++	}
++	using Flag = MTPpayments_GetSavedStarGifts::Flag;
++	requestId = api.request(MTPpayments_GetSavedStarGifts(
++		MTP_flags(Flag::f_exclude_unlimited
++			| Flag::f_exclude_unupgradable
++			| Flag::f_exclude_upgradable),
++		peer->input(),
++		MTP_int(0),
++		MTP_string(offset),
++		MTP_int(kPerPage)
++	)).done([=](const MTPpayments_SavedStarGifts &result) {
++		requestId = 0;
++		done(result);
++	}).fail([=] {
++		requestId = 0;
++		row->update();
++	}).send();
++	row->update();
++}
++
++void GiftListSearch::State::done(const MTPpayments_SavedStarGifts &result) {
++	const auto &data = result.data();
++	const auto owner = &peer->owner();
++	owner->processUsers(data.vusers());
++	owner->processChats(data.vchats());
++
++	const auto &list = data.vgifts().v;
++	for (const auto &gift : list) {
++		auto parsed = Api::FromTL(peer, gift);
++		if (!parsed || !parsed->info.unique) {
++			continue;
++		} else if (parsed->manageId && !ids.emplace(parsed->manageId).second) {
++			continue;
++		}
++		items.push_back(MakeItem(std::move(*parsed)));
++	}
++	const auto next = data.vnext_offset()
++		? qs(*data.vnext_offset())
++		: QString();
++	if (next.isEmpty() || list.isEmpty()) {
++		loaded = true;
++	} else {
++		offset = next;
++	}
++	row->update();
++	if (active()) {
++		changed();
++	}
++	load();
++}
++
++void GiftListSearch::State::applyUpdate(const Data::GiftUpdate &update) {
++	const auto byId = [](const Item &item) {
++		return item.gift.manageId;
++	};
++	const auto bySlug = [](const Item &item) {
++		return item.gift.info.unique->slug;
++	};
++	const auto i = update.id
++		? ranges::find(items, update.id, byId)
++		: ranges::find(items, update.slug, bySlug);
++	if (i == end(items)) {
++		return;
++	}
++	using Action = Data::GiftUpdate::Action;
++	switch (update.action) {
++	case Action::Convert:
++	case Action::Transfer:
++	case Action::Delete:
++		ids.remove(i->gift.manageId);
++		items.erase(i);
++		break;
++	case Action::Save: i->gift.hidden = false; break;
++	case Action::Unsave: i->gift.hidden = true; break;
++	case Action::Pin: i->gift.pinned = true; break;
++	case Action::Unpin: i->gift.pinned = false; break;
++	default: break;
++	}
++}
++
++void GiftListSearch::State::applyUpdate(const Data::GiftsUpdate &update) {
++	if (update.peer != peer) {
++		return;
++	}
++	const auto id = update.collectionId;
++	for (auto &item : items) {
++		auto &list = item.gift.collectionIds;
++		if (ranges::contains(update.added, item.gift.manageId)) {
++			if (!ranges::contains(list, id)) {
++				list.push_back(id);
++			}
++		} else if (ranges::contains(update.removed, item.gift.manageId)) {
++			list.erase(ranges::remove(list, id), end(list));
++		}
++	}
++}
++
++void GiftListSearch::State::queryChanged(const QString &query) {
++	auto now = query.simplified().toLower().split(
++		QChar(' '),
++		Qt::SkipEmptyParts);
++	if (now == words) {
++		return;
++	}
++	words = std::move(now);
++	if (!words.isEmpty()) {
++		load();
++	}
++	changed();
++}
++
++void GiftListSearch::State::refreshChips() {
++	const auto margin = st::giftBoxResaleTabsMargin;
++	const auto padding = st::giftBoxTabPadding;
++	auto x = margin.left();
++	for (auto i = 0; i != kChipsCount; ++i) {
++		auto &chip = chips[i];
++		const auto &list = selected[i];
++		const auto name = (list.size() == 1)
++			? list.front()
++			: Lower(ChipName(i, int(list.size())));
++		chip.text.setMarkedText(
++			st::semiboldTextStyle,
++			TextWithEntities{ name }.append(st::giftBoxResaleTabsDropdown),
++			kMarkupTextOptions);
++		const auto size = QRect(
++			0,
++			0,
++			chip.text.maxWidth(),
++			st::giftBoxTabStyle.font->height).marginsAdded(padding).size();
++		chip.geometry = QRect(QPoint(x, margin.top()), size);
++		x += size.width() + st::giftBoxResaleTabSkip;
++	}
++	row->update();
++}
++
++void GiftListSearch::State::paintChips() {
++	auto p = QPainter(row);
++	auto hq = PainterHighQualityEnabler(p);
++	const auto padding = st::giftBoxTabPadding;
++	for (const auto &chip : chips) {
++		p.setBrush(st::giftBoxTabBgActive);
++		p.setPen(Qt::NoPen);
++		const auto radius = chip.geometry.height() / 2.;
++		p.drawRoundedRect(chip.geometry, radius, radius);
++		p.setPen(st::giftBoxTabFgActive);
++		chip.text.draw(p, {
++			.position = chip.geometry.marginsRemoved(padding).topLeft(),
++			.availableWidth = chip.text.maxWidth(),
++		});
++	}
++	if (!requestId) {
++		return;
++	}
++	const auto text = items.empty()
++		? Lower(tr::lng_contacts_loading(tr::now))
++		: Lower(u"Loading %1..."_q.arg(
++			Lang::FormatCountDecimal(int64(items.size()))));
++	const auto &last = chips.back().geometry;
++	const auto left = last.x() + last.width() + st::giftBoxResaleTabSkip;
++	const auto available = row->width()
++		- st::giftBoxResaleTabsMargin.right()
++		- left;
++	if (available <= 0) {
++		return;
++	}
++	const auto &font = st::normalFont;
++	p.setFont(font);
++	p.setPen(st::windowSubTextFg);
++	p.drawText(
++		QRect(left, last.y(), available, last.height()),
++		font->elided(text, available),
++		style::al_right);
++}
++
++void GiftListSearch::State::selectChip(QPoint position) {
++	auto index = -1;
++	for (auto i = 0; i != kChipsCount; ++i) {
++		if (chips[i].geometry.contains(position)) {
++			index = i;
++			break;
++		}
++	}
++	if ((selectedChip >= 0) != (index >= 0)) {
++		row->setCursor((index >= 0) ? style::cur_pointer : style::cur_default);
++	}
++	selectedChip = index;
++}
++
++void GiftListSearch::State::showMenu(int index) {
++	if (menu) {
++		return;
++	}
++	load();
++	menu = base::make_unique_q<Ui::PopupMenu>(row, st::giftBoxResaleFilter);
++	const auto raw = menu.get();
++	auto context = Core::TextContext({ .session = &peer->session() });
++	context.customEmojiFactory = [original = context.customEmojiFactory](
++			QStringView data,
++			const Ui::Text::MarkedContext &context) {
++		return Ui::GiftResaleColorEmoji::Owns(data)
++			? std::make_unique<Ui::GiftResaleColorEmoji>(data)
++			: original(data, context);
++	};
++	const auto add = [&](
++			TextWithEntities text,
++			Fn<void()> callback,
++			QString emoji,
++			const style::icon *icon,
++			bool checked) {
++		auto action = base::make_unique_q<Ui::GiftResaleFilterAction>(
++			raw->menu(),
++			raw->st().menu,
++			std::move(text),
++			emoji.isEmpty() ? Ui::Text::MarkedContext() : context,
++			emoji,
++			icon);
++		action->setChecked(checked);
++		action->setActionTriggered(std::move(callback));
++		raw->addAction(std::move(action));
++	};
++	const auto &now = selected[index];
++	if (!now.empty()) {
++		add(
++			{ Lower(tr::lng_gift_resale_filter_all(tr::now)) },
++			[=] { clear(index); },
++			QString(),
++			&st::menuIconSelect,
++			false);
++	}
++	for (const auto &value : values(index)) {
++		const auto name = value.name;
++		const auto emoji = (index == 1)
++			? Ui::GiftResaleColorEmoji::DataFor(value.color)
++			: value.document
++			? Data::SerializeCustomEmojiId(value.document->id)
++			: QString();
++		add(
++			tr::marked(name).append(' ').append(
++				tr::bold(Lang::FormatCountDecimal(value.count))),
++			[=] { toggle(index, name); },
++			emoji,
++			nullptr,
++			now.empty() || now.contains(name));
++	}
++	if (raw->empty()) {
++		menu = nullptr;
++		return;
++	}
++	raw->popup(QCursor::pos());
++}
++
++void GiftListSearch::State::toggle(int index, const QString &name) {
++	auto &list = selected[index];
++	if (!list.remove(name)) {
++		list.emplace(name);
++	}
++	refreshChips();
++	changed();
++}
++
++void GiftListSearch::State::clear(int index) {
++	selected[index].clear();
++	refreshChips();
++	changed();
++}
++
++bool GiftListSearch::State::active() const {
++	return !words.isEmpty() || ranges::any_of(selected, [](const auto &list) {
++		return !list.empty();
++	});
++}
++
++bool GiftListSearch::State::matches(const Item &item) const {
++	const auto &unique = *item.gift.info.unique;
++	for (auto i = 0; i != kChipsCount; ++i) {
++		const auto &list = selected[i];
++		if (!list.empty() && !list.contains(AttributeName(unique, i))) {
++			return false;
++		}
++	}
++	for (const auto &word : words) {
++		const auto has = ranges::any_of(item.fields, [&](const QString &f) {
++			return f.contains(word);
++		});
++		if (!has) {
++			return false;
++		}
++	}
++	return true;
++}
++
++std::vector<Value> GiftListSearch::State::values(int index) const {
++	auto map = base::flat_map<QString, Value>();
++	for (const auto &item : items) {
++		const auto &unique = *item.gift.info.unique;
++		const auto &name = AttributeName(unique, index);
++		if (name.isEmpty()) {
++			continue;
++		}
++		auto &value = map[name];
++		if (!value.count) {
++			value.name = name;
++			value.document = (index == 0)
++				? unique.model.document.get()
++				: (index == 2)
++				? unique.pattern.document.get()
++				: nullptr;
++			value.color = unique.backdrop.centerColor;
++		}
++		++value.count;
++	}
++	auto result = std::vector<Value>();
++	result.reserve(map.size());
++	for (auto &[name, value] : map) {
++		result.push_back(std::move(value));
++	}
++	ranges::stable_sort(result, ranges::greater(), &Value::count);
++	return result;
++}
++
++GiftListSearch::GiftListSearch(
++	not_null<Ui::RpWidget*> parent,
++	not_null<PeerData*> peer,
++	Fn<void()> changed)
++: _state(std::make_unique<State>(parent, peer, std::move(changed))) {
++}
++
++GiftListSearch::~GiftListSearch() = default;
++
++bool GiftListSearch::active() const {
++	return _state->active();
++}
++
++int GiftListSearch::resizeGetHeight(int width) {
++	const auto state = _state.get();
++	state->select->resizeToWidth(width);
++	state->select->moveToLeft(0, 0);
++	const auto top = state->select->height();
++	state->row->setGeometry(0, top, width, state->rowHeight);
++	state->bar->setGeometry(0, 0, width, top + state->rowHeight);
++	return state->bar->height();
++}
++
++std::vector<Data::SavedStarGift> GiftListSearch::found(
++		int collectionId,
++		bool skipSaved,
++		bool skipUnsaved) const {
++	auto result = std::vector<Data::SavedStarGift>();
++	for (const auto &item : _state->items) {
++		const auto &gift = item.gift;
++		if ((collectionId
++				&& !ranges::contains(gift.collectionIds, collectionId))
++			|| (skipSaved && !gift.hidden)
++			|| (skipUnsaved && gift.hidden)
++			|| !_state->matches(item)) {
++			continue;
++		}
++		result.push_back(gift);
++	}
++	return result;
++}
++
++std::unique_ptr<Ui::RpWidget> GiftListSearch::createAbout(
++		not_null<Ui::RpWidget*> parent,
++		bool empty) const {
++	if (!empty || !_state->loaded) {
++		return nullptr;
++	}
++	auto result = std::make_unique<Ui::FlatLabel>(
++		parent,
++		Lower(tr::lng_peer_gifts_empty_search(tr::now)),
++		st::giftListAbout);
++	result->show();
++	return result;
++}
++
++std::unique_ptr<GiftListSearch> MakeGiftListSearch(
++		not_null<Ui::RpWidget*> parent,
++		not_null<PeerData*> peer,
++		Fn<void()> changed) {
++	return GiftSearch()
++		? std::make_unique<GiftListSearch>(parent, peer, std::move(changed))
++		: nullptr;
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_gift_search.h b/Telegram/SourceFiles/tele/tele_gift_search.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..8329bec627cb628bfd5cdd5ed1f35dfb518b6417
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_gift_search.h
+@@ -0,0 +1,44 @@
++#pragma once
++
++class PeerData;
++
++namespace Data {
++struct SavedStarGift;
++} // namespace Data
++
++namespace Ui {
++class RpWidget;
++} // namespace Ui
++
++namespace Tele {
++
++class GiftListSearch final {
++public:
++	GiftListSearch(
++		not_null<Ui::RpWidget*> parent,
++		not_null<PeerData*> peer,
++		Fn<void()> changed);
++	~GiftListSearch();
++
++	[[nodiscard]] bool active() const;
++	[[nodiscard]] int resizeGetHeight(int width);
++	[[nodiscard]] std::vector<Data::SavedStarGift> found(
++		int collectionId,
++		bool skipSaved,
++		bool skipUnsaved) const;
++	[[nodiscard]] std::unique_ptr<Ui::RpWidget> createAbout(
++		not_null<Ui::RpWidget*> parent,
++		bool empty) const;
++
++private:
++	struct State;
++	const std::unique_ptr<State> _state;
++
++};
++
++[[nodiscard]] std::unique_ptr<GiftListSearch> MakeGiftListSearch(
++	not_null<Ui::RpWidget*> parent,
++	not_null<PeerData*> peer,
++	Fn<void()> changed);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 80d2fc4d9f549899b9d100f65d28b020ddb2673f..3743b121f313ce6972cba658e2025a03f6362478 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -63,6 +63,7 @@ const char kOptionShowGiftIds[] = "tele-show-gift-ids";
+ const char kOptionShowRegularGiftIds[] = "tele-show-regular-gift-ids";
+ const char kOptionGiftQuantity[] = "tele-gift-quantity";
+ const char kOptionSeeTgButton[] = "tele-seetg-button";
++const char kOptionGiftSearch[] = "tele-gift-search";
+ const char kOptionNoCollectibleTooltip[] = "tele-no-collectible-tooltip";
+ const char kOptionGiftHiddenDim[] = "tele-gift-hidden-dim";
+ const char kOptionGiftSelect[] = "tele-gift-select";
+@@ -533,6 +534,12 @@ base::options::toggle SeeTgButtonOption({
+ 	.description = "Opens the gift in the see.tg mini app.",
+ });
+ 
++base::options::toggle GiftSearchOption({
++	.id = kOptionGiftSearch,
++	.name = "Search gifts",
++	.description = "Covers collectible gifts only.",
++});
++
+ base::options::toggle NoCollectibleTooltipOption({
+ 	.id = kOptionNoCollectibleTooltip,
+ 	.name = "No tooltip for collectible statuses",
+@@ -1642,6 +1649,10 @@ bool SeeTgButton() {
+ 	return SeeTgButtonOption.value();
+ }
+ 
++bool GiftSearch() {
++	return GiftSearchOption.value();
++}
++
+ bool NoCollectibleTooltip() {
+ 	return NoCollectibleTooltipOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 3bdf5b29864e0c268569fc5434a56cb3ec2d5e74..0a6455520609b7b6fbaf48ed04b4a394ea6fddc5 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -58,6 +58,7 @@ extern const char kOptionShowGiftIds[];
+ extern const char kOptionShowRegularGiftIds[];
+ extern const char kOptionGiftQuantity[];
+ extern const char kOptionSeeTgButton[];
++extern const char kOptionGiftSearch[];
+ extern const char kOptionNoCollectibleTooltip[];
+ extern const char kOptionGiftHiddenDim[];
+ extern const char kOptionGiftSelect[];
+@@ -257,6 +258,7 @@ void SetReduceMotionSaved(const QString &value);
+ [[nodiscard]] bool ShowRegularGiftIds();
+ [[nodiscard]] bool GiftQuantity();
+ [[nodiscard]] bool SeeTgButton();
++[[nodiscard]] bool GiftSearch();
+ [[nodiscard]] bool NoCollectibleTooltip();
+ [[nodiscard]] bool GiftHiddenDim();
+ [[nodiscard]] bool GiftSelect();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index e2f6a6d84836ecb773b030b0b9167d3b6eb07bfc..18b47c560fd75f2a08227627cc55357277b1a16a 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -144,6 +144,7 @@ struct Spec {
+ 		Toggle(kOptionShowRegularGiftIds),
+ 		Toggle(kOptionGiftQuantity),
+ 		Toggle(kOptionSeeTgButton),
++		Toggle(kOptionGiftSearch),
+ 		Toggle(kOptionNoCollectibleTooltip),
+ 		Toggle(kOptionGiftHiddenDim),
+ 		Toggle(kOptionGiftSelect),

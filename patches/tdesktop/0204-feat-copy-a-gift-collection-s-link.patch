@@ -1,0 +1,180 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sat, 3 Oct 2026 18:12:06 +0300
+Subject: [PATCH] feat: copy a gift collection's link
+
+---
+ Telegram/CMakeLists.txt                       |  2 +
+ .../peer_gifts/info_peer_gifts_widget.cpp     |  3 +
+ .../tele/tele_gift_collection_link.cpp        | 80 +++++++++++++++++++
+ .../tele/tele_gift_collection_link.h          | 33 ++++++++
+ 4 files changed, 118 insertions(+)
+ create mode 100644 Telegram/SourceFiles/tele/tele_gift_collection_link.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_gift_collection_link.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index b0261092bd98ea0e2e9a17caa0e584309948978a..c80cb8365234e745b5b4d2324bc807dc10a508cb 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3075,6 +3075,8 @@ PRIVATE
+     tele/tele_full_preview.h
+     tele/tele_gif_video.cpp
+     tele/tele_gif_video.h
++    tele/tele_gift_collection_link.cpp
++    tele/tele_gift_collection_link.h
+     tele/tele_gift_fake_upgrade.cpp
+     tele/tele_gift_fake_upgrade.h
+     tele/tele_gift_grid.cpp
+diff --git a/Telegram/SourceFiles/info/peer_gifts/info_peer_gifts_widget.cpp b/Telegram/SourceFiles/info/peer_gifts/info_peer_gifts_widget.cpp
+index 4e9f10a886c0bd965e6560ee47f11b64c56e50db..2a8296e5903271bbb0a8341f6f0d865bc8b31e7b 100644
+--- a/Telegram/SourceFiles/info/peer_gifts/info_peer_gifts_widget.cpp
++++ b/Telegram/SourceFiles/info/peer_gifts/info_peer_gifts_widget.cpp
+@@ -28,6 +28,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "main/main_session.h"
+ #include "mtproto/sender.h"
+ #include "settings/settings_credits_graphics.h"
++#include "tele/tele_gift_collection_link.h"
+ #include "tele/tele_gift_search.h"
+ #include "tele/tele_list_dates.h"
+ #include "ui/boxes/confirm_box.h"
+@@ -1133,6 +1134,7 @@ void InnerWidget::showMenuForCollection(int id) {
+ 	addAction(tr::lng_gift_collection_add_button(tr::now), [=] {
+ 		editCollectionGifts(id);
+ 	}, &st::menuIconGiftPremium);
++	Tele::AddCollectionCopyLink(addAction, _window, _peer, id);
+ 	if (const auto username = _peer->username(); !username.isEmpty()) {
+ 		addAction(tr::lng_gift_collection_share(tr::now), [=] {
+ 			shareCollectionLink(username, id);
+@@ -1699,6 +1701,7 @@ void InnerWidget::refreshCollectionsTabs() {
+ 
+ 		_collectionsTabs->contextMenuRequests(
+ 		) | rpl::on_next([=](const QString &id) {
++			Tele::ShowCollectionLinkMenu(_menu, this, _window, _peer, id);
+ 			if (id == u"add"_q
+ 				|| id == u"all"_q
+ 				|| !_peer->canManageGifts()) {
+diff --git a/Telegram/SourceFiles/tele/tele_gift_collection_link.cpp b/Telegram/SourceFiles/tele/tele_gift_collection_link.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..e75341e2279b50b050290004820e292c3483a107
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_gift_collection_link.cpp
+@@ -0,0 +1,80 @@
++#include "tele/tele_gift_collection_link.h"
++
++#include "boxes/share_box.h"
++#include "data/data_peer.h"
++#include "lang/lang_keys.h"
++#include "main/main_session.h"
++#include "tele/tele_notices.h"
++#include "ui/text/text_entity.h"
++#include "ui/widgets/menu/menu_add_action_callback.h"
++#include "ui/widgets/menu/menu_add_action_callback_factory.h"
++#include "ui/widgets/popup_menu.h"
++#include "window/window_session_controller.h"
++#include "styles/style_chat_helpers.h"
++#include "styles/style_menu_icons.h"
++
++namespace Tele {
++namespace {
++
++[[nodiscard]] QString CollectionLink(not_null<PeerData*> peer, int id) {
++	const auto username = peer->username();
++	return username.isEmpty()
++		? QString()
++		: peer->session().createInternalLinkFull(
++			username + u"/c/"_q + QString::number(id));
++}
++
++void CopyCollectionLink(
++		not_null<Window::SessionController*> window,
++		const QString &url) {
++	TextUtilities::SetClipboardText({ url });
++	ShowTeleToast(window, {
++		.text = { tr::lng_channel_public_link_copied(tr::now) },
++		.iconLottie = u"toast/voip_invite"_q,
++		.iconLottieSize = st::toastLottieIconSize,
++	});
++}
++
++} // namespace
++
++void AddCollectionCopyLink(
++		const Ui::Menu::MenuCallback &addAction,
++		not_null<Window::SessionController*> window,
++		not_null<PeerData*> peer,
++		int id) {
++	const auto url = CollectionLink(peer, id);
++	if (url.isEmpty()) {
++		return;
++	}
++	addAction(tr::lng_context_copy_link(tr::now), [=] {
++		CopyCollectionLink(window, url);
++	}, &st::menuIconLink);
++}
++
++void ShowCollectionLinkMenu(
++		base::unique_qptr<Ui::PopupMenu> &menu,
++		not_null<QWidget*> parent,
++		not_null<Window::SessionController*> window,
++		not_null<PeerData*> peer,
++		const QString &id) {
++	auto ok = false;
++	const auto collectionId = id.toInt(&ok);
++	if (menu || !ok || peer->canManageGifts()) {
++		return;
++	}
++	const auto url = CollectionLink(peer, collectionId);
++	if (url.isEmpty()) {
++		return;
++	}
++	menu = base::make_unique_q<Ui::PopupMenu>(
++		parent,
++		st::popupMenuWithIcons);
++	const auto addAction = Ui::Menu::CreateAddActionCallback(menu);
++	AddCollectionCopyLink(addAction, window, peer, collectionId);
++	addAction(tr::lng_gift_collection_share(tr::now), [=] {
++		FastShareLink(window, url);
++	}, &st::menuIconShare);
++	menu->popup(QCursor::pos());
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_gift_collection_link.h b/Telegram/SourceFiles/tele/tele_gift_collection_link.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..0872a90476b4dbbb21c2fe7e0dcba671ad5acd2d
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_gift_collection_link.h
+@@ -0,0 +1,33 @@
++#pragma once
++
++#include "base/unique_qptr.h"
++
++class PeerData;
++
++namespace Ui {
++class PopupMenu;
++} // namespace Ui
++
++namespace Ui::Menu {
++struct MenuCallback;
++} // namespace Ui::Menu
++
++namespace Window {
++class SessionController;
++} // namespace Window
++
++namespace Tele {
++
++void AddCollectionCopyLink(
++	const Ui::Menu::MenuCallback &addAction,
++	not_null<Window::SessionController*> window,
++	not_null<PeerData*> peer,
++	int id);
++void ShowCollectionLinkMenu(
++	base::unique_qptr<Ui::PopupMenu> &menu,
++	not_null<QWidget*> parent,
++	not_null<Window::SessionController*> window,
++	not_null<PeerData*> peer,
++	const QString &id);
++
++} // namespace Tele

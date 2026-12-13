@@ -1,0 +1,1048 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sat, 3 Oct 2026 10:32:02 +0300
+Subject: [PATCH] feat: fake gift upgrades
+
+---
+ Telegram/CMakeLists.txt                       |   4 +
+ Telegram/SourceFiles/boxes/star_gift_box.cpp  |   4 +
+ .../settings/settings_credits_graphics.cpp    |   2 +
+ .../SourceFiles/settings/settings_tele.cpp    |   4 +
+ .../tele/tele_gift_fake_upgrade.cpp           | 466 ++++++++++++++++++
+ .../SourceFiles/tele/tele_gift_fake_upgrade.h |  49 ++
+ .../SourceFiles/tele/tele_gift_studio.cpp     |  91 +++-
+ .../tele/tele_gift_studio_roll.cpp            | 157 ++++++
+ .../SourceFiles/tele/tele_gift_studio_roll.h  |  26 +
+ Telegram/SourceFiles/tele/tele_options.cpp    |  13 +
+ Telegram/SourceFiles/tele/tele_options.h      |   2 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |   1 +
+ 12 files changed, 815 insertions(+), 4 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_gift_fake_upgrade.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_gift_fake_upgrade.h
+ create mode 100644 Telegram/SourceFiles/tele/tele_gift_studio_roll.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_gift_studio_roll.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index ce479b41f8f545be788f106fc1a2d98f2d71350b..99d77885b489c48a52521f6787ab334726b3c155 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3072,6 +3072,8 @@ PRIVATE
+     tele/tele_full_preview.h
+     tele/tele_gif_video.cpp
+     tele/tele_gif_video.h
++    tele/tele_gift_fake_upgrade.cpp
++    tele/tele_gift_fake_upgrade.h
+     tele/tele_gift_quantity.cpp
+     tele/tele_gift_quantity.h
+     tele/tele_gift_studio.cpp
+@@ -3086,6 +3088,8 @@ PRIVATE
+     tele/tele_gift_studio_owned.h
+     tele/tele_gift_studio_render.cpp
+     tele/tele_gift_studio_render.h
++    tele/tele_gift_studio_roll.cpp
++    tele/tele_gift_studio_roll.h
+     tele/tele_gift_studio_sticker.cpp
+     tele/tele_gift_studio_sticker.h
+     tele/tele_gift_studio_store.cpp
+diff --git a/Telegram/SourceFiles/boxes/star_gift_box.cpp b/Telegram/SourceFiles/boxes/star_gift_box.cpp
+index 4bdca017b0d68997aaa512319d6e2eb9801b94ab..881fb709811f1081ae738748a01f023029d201e4 100644
+--- a/Telegram/SourceFiles/boxes/star_gift_box.cpp
++++ b/Telegram/SourceFiles/boxes/star_gift_box.cpp
+@@ -73,6 +73,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "settings/sections/settings_credits.h"
+ #include "settings/sections/settings_premium.h"
+ #include "settings/settings_credits_graphics.h"
++#include "tele/tele_gift_fake_upgrade.h"
+ #include "tele/tele_gift_quantity.h"
+ #include "tele/tele_local_password.h"
+ #include "ui/boxes/about_cocoon_box.h" // Ui::AddUniqueCloseButton
+@@ -1271,6 +1272,9 @@ void UpgradeGift(
+ 		int stars,
+ 		Fn<void(bool, std::shared_ptr<Data::GiftUpgradeResult>)> done) {
+ 	//AssertIsDebug(); return;
++	if (::Tele::InterceptFakeUpgrade(window, savedId, done)) {
++		return;
++	}
+ 	if (::Tele::InterceptLocalPassword(
+ 			window->uiShow(),
+ 			::Tele::LocalPasswordAction::UpgradeGifts,
+diff --git a/Telegram/SourceFiles/settings/settings_credits_graphics.cpp b/Telegram/SourceFiles/settings/settings_credits_graphics.cpp
+index 7b89e9bd35740ce0b8082dbeb79488ea6f8b9267..cfd48af5ef96a44a4754fb868c6590279146c129 100644
+--- a/Telegram/SourceFiles/settings/settings_credits_graphics.cpp
++++ b/Telegram/SourceFiles/settings/settings_credits_graphics.cpp
+@@ -98,6 +98,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/vertical_list.h"
+ #include "wallet/wallet_move_to_gifts.h"
+ #include "window/window_session_controller.h"
++#include "tele/tele_gift_fake_upgrade.h"
+ #include "tele/tele_gift_studio_menu.h"
+ #include "tele/tele_gifts.h"
+ #include "tele/tele_local_password.h"
+@@ -1282,6 +1283,7 @@ void FillUniqueGiftMenu(
+ 		}, st.share ? st.share : &st::menuIconShare);
+ 	}
+ 	Tele::AddGiftStudioAction(menu, show, unique);
++	Tele::AddFakeUpgradeAction(menu, show, e);
+ 
+ 	if (canToggle && type == SavedStarGiftMenuType::List) {
+ 		if (e.savedToProfile) {
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 7fca42567ca64529d39f3c8d5ed1c913642bb514..9cb978e673874efa32358d6cbbbd0e58dde6961f 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3306,6 +3306,10 @@ void FillProfiles(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionGiftStudioMainMenu,
+ 		{ u"sidebar"_q, u"left menu"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionGiftFakeUpgrade,
++		{ u"upgrade"_q, u"roll"_q, u"simulator"_q });
+ 	AddSkip(builder);
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_gift_fake_upgrade.cpp b/Telegram/SourceFiles/tele/tele_gift_fake_upgrade.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..21d22bd6db465c529403ed399a6f86e68de6025c
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_gift_fake_upgrade.cpp
+@@ -0,0 +1,466 @@
++#include "tele/tele_gift_fake_upgrade.h"
++
++#include "api/api_premium.h"
++#include "apiwrap.h"
++#include "base/call_delayed.h"
++#include "base/random.h"
++#include "base/unixtime.h"
++#include "boxes/star_gift_box.h"
++#include "chat_helpers/compose/compose_show.h"
++#include "data/components/gift_auctions.h"
++#include "data/data_credits.h"
++#include "data/data_document.h"
++#include "data/data_session.h"
++#include "data/data_star_gift.h"
++#include "data/data_user.h"
++#include "main/main_session.h"
++#include "tele/tele_launch_flags.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_options.h"
++#include "ui/widgets/popup_menu.h"
++#include "window/window_session_controller.h"
++#include "styles/style_menu_icons.h"
++
++namespace Tele {
++namespace {
++
++constexpr auto kHistoryLimit = 50;
++constexpr auto kUpgradeDelay = crl::time(600);
++constexpr auto kFakeBase = int64(1) << 40;
++
++struct BoxFlags {
++	int cost = 0;
++	bool canAddSender = false;
++	bool canAddComment = false;
++	bool canAddMyComment = false;
++	bool addDetailsDefault = false;
++};
++
++struct Issued {
++	int issued = 0;
++	int total = 0;
++};
++
++struct FakeState {
++	base::flat_map<int64, Data::StarGift> boxes;
++	base::flat_map<uint64, Issued> issued;
++	base::flat_map<uint64, int> rolled;
++	base::flat_map<uint64, std::vector<Fn<void()>>> issuedWaiters;
++	std::vector<Data::StarGift> catalog;
++	std::vector<Fn<void()>> catalogWaiters;
++	std::vector<std::shared_ptr<Data::UniqueGift>> history;
++	rpl::event_stream<> changed;
++	int64 counter = 0;
++	bool catalogLoaded = false;
++};
++
++[[nodiscard]] auto &States() {
++	static auto result = base::flat_map<
++		not_null<Main::Session*>,
++		std::unique_ptr<FakeState>>();
++	return result;
++}
++
++[[nodiscard]] FakeState *Lookup(not_null<Main::Session*> session) {
++	auto &states = States();
++	const auto i = states.find(session);
++	return (i != end(states)) ? i->second.get() : nullptr;
++}
++
++[[nodiscard]] FakeState &StateFor(not_null<Main::Session*> session) {
++	if (const auto state = Lookup(session)) {
++		return *state;
++	}
++	session->lifetime().add([=] {
++		auto &states = States();
++		const auto i = states.find(session);
++		if (i != end(states)) {
++			states.erase(i);
++		}
++	});
++	return *States().emplace(
++		session,
++		std::make_unique<FakeState>()).first->second;
++}
++
++[[nodiscard]] QString SlugPrefix(const QString &title) {
++	auto result = QString();
++	auto upper = false;
++	for (const auto ch : title) {
++		if (ch.isLetterOrNumber() && ch.unicode() < 128) {
++			result.append(upper ? ch.toUpper() : ch);
++			upper = false;
++		} else if (ch.isSpace()
++			|| ch.category() == QChar::Punctuation_Dash) {
++			upper = true;
++		}
++	}
++	return result;
++}
++
++[[nodiscard]] QString NameKey(const QString &name) {
++	const auto text = name.normalized(QString::NormalizationForm_KC);
++	auto result = QString();
++	result.reserve(text.size());
++	for (const auto ch : text) {
++		if (ch.isLetterOrNumber()) {
++			result.append(ch.toLower());
++		}
++	}
++	return result;
++}
++
++[[nodiscard]] bool SameCollection(
++		const Data::StarGift &gift,
++		const QString &key) {
++	return !key.isEmpty()
++		&& ((NameKey(gift.resellTitle) == key)
++			|| (NameKey(SlugPrefix(gift.resellTitle)) == key));
++}
++
++template <typename Attribute>
++[[nodiscard]] const Attribute &PickWeighted(
++		const std::vector<Attribute> &list) {
++	auto total = int64();
++	for (const auto &item : list) {
++		total += item.rarityPermille();
++	}
++	if (total <= 0) {
++		return list[base::RandomIndex(int(list.size()))];
++	}
++	auto left = int64(base::RandomIndex(int(total)));
++	for (const auto &item : list) {
++		left -= item.rarityPermille();
++		if (left < 0) {
++			return item;
++		}
++	}
++	return list.back();
++}
++
++void RequestCatalog(
++		not_null<Main::Session*> session,
++		Fn<void()> done) {
++	auto &state = StateFor(session);
++	if (state.catalogLoaded) {
++		done();
++		return;
++	}
++	state.catalogWaiters.push_back(std::move(done));
++	if (state.catalogWaiters.size() > 1) {
++		return;
++	}
++	const auto finish = [=] {
++		for (const auto &waiter : base::take(
++				StateFor(session).catalogWaiters)) {
++			waiter();
++		}
++	};
++	session->api().request(MTPpayments_GetStarGifts(
++		MTP_int(0)
++	)).done([=](const MTPpayments_StarGifts &result) {
++		result.match([&](const MTPDpayments_starGifts &data) {
++			session->data().processUsers(data.vusers());
++			session->data().processChats(data.vchats());
++			auto &state = StateFor(session);
++			state.catalog.clear();
++			for (const auto &gift : data.vgifts().v) {
++				if (auto parsed = Api::FromTL(session, gift)) {
++					state.catalog.push_back(std::move(*parsed));
++				}
++			}
++			state.catalogLoaded = true;
++		}, [](const MTPDpayments_starGiftsNotModified &) {
++		});
++		finish();
++	}).fail([=] {
++		finish();
++	}).send();
++}
++
++[[nodiscard]] const Data::StarGift *FindInCatalog(
++		not_null<Main::Session*> session,
++		Fn<bool(const Data::StarGift&)> match) {
++	const auto &catalog = StateFor(session).catalog;
++	const Data::StarGift *result = nullptr;
++	for (const auto &gift : catalog) {
++		if (!match(gift)) {
++			continue;
++		} else if (gift.upgradable) {
++			return &gift;
++		} else if (!result) {
++			result = &gift;
++		}
++	}
++	return result;
++}
++
++void RequestIssued(
++		not_null<Main::Session*> session,
++		const Data::StarGift &gift,
++		Fn<void()> done) {
++	auto &state = StateFor(session);
++	const auto id = gift.id;
++	if (state.issued.contains(id)) {
++		done();
++		return;
++	}
++	auto &waiters = state.issuedWaiters[id];
++	waiters.push_back(std::move(done));
++	if (waiters.size() > 1) {
++		return;
++	}
++	const auto finish = [=](Issued issued) {
++		auto &state = StateFor(session);
++		state.issued[id] = issued;
++		for (const auto &waiter : base::take(state.issuedWaiters[id])) {
++			waiter();
++		}
++	};
++	const auto slug = SlugPrefix(gift.resellTitle) + u"-1"_q;
++	session->api().request(MTPpayments_GetUniqueStarGift(
++		MTP_string(slug)
++	)).done([=](const MTPpayments_UniqueStarGift &result) {
++		auto issued = Issued();
++		result.data().vgift().match([&](const MTPDstarGiftUnique &data) {
++			if (uint64(data.vgift_id().v) == id) {
++				issued.issued = data.vavailability_issued().v;
++				issued.total = data.vavailability_total().v;
++			}
++		}, [](const auto &) {
++		});
++		finish(issued);
++	}).fail([=] {
++		finish(Issued());
++	}).send();
++}
++
++[[nodiscard]] std::shared_ptr<Data::UniqueGift> MakeUnique(
++		not_null<Main::Session*> session,
++		const Data::StarGift &gift,
++		const Data::UniqueGiftAttributes &attributes,
++		int number) {
++	return std::make_shared<Data::UniqueGift>(Data::UniqueGift{
++		.id = base::RandomValue<CollectibleId>(),
++		.initialGiftId = gift.id,
++		.slug = SlugPrefix(gift.resellTitle) + '-' + QString::number(number),
++		.title = gift.resellTitle,
++		.ownerId = session->userPeerId(),
++		.releasedBy = gift.releasedBy,
++		.number = number,
++		.model = PickWeighted(attributes.models),
++		.pattern = PickWeighted(attributes.patterns),
++		.backdrop = PickWeighted(attributes.backdrops),
++	});
++}
++
++void ShowFakeBox(
++		not_null<Window::SessionController*> controller,
++		const Data::StarGift &gift,
++		BoxFlags flags,
++		Fn<void(bool)> ready) {
++	const auto session = &controller->session();
++	auto &state = StateFor(session);
++	const auto key = -(kFakeBase + (++state.counter));
++	state.boxes.emplace(key, gift);
++	Ui::ShowStarGiftUpgradeBox({
++		.controller = controller,
++		.stargift = gift,
++		.ready = std::move(ready),
++		.peer = session->user(),
++		.savedId = Data::SavedStarGiftId::User(MsgId(key)),
++		.cost = flags.cost,
++		.canAddSender = flags.canAddSender,
++		.canAddComment = flags.canAddComment,
++		.canAddMyComment = flags.canAddMyComment,
++		.addDetailsDefault = flags.addDetailsDefault,
++	});
++}
++
++[[nodiscard]] int UpgradeCost(const Data::StarGift &gift) {
++	return (gift.starsToUpgrade > 0)
++		? int(gift.starsToUpgrade)
++		: std::numeric_limits<int>::max();
++}
++
++} // namespace
++
++void ShowFakeUpgrade(
++		not_null<Window::SessionController*> controller,
++		const QString &collection,
++		Fn<void(bool)> ready) {
++	const auto finish = [=](bool shown) {
++		if (ready) {
++			ready(shown);
++		}
++	};
++	if (OfflineForLaunch() || collection.isEmpty()) {
++		finish(false);
++		return;
++	}
++	const auto session = &controller->session();
++	const auto key = NameKey(collection);
++	RequestCatalog(session, crl::guard(controller, [=] {
++		const auto gift = FindInCatalog(session, [&](
++				const Data::StarGift &gift) {
++			return SameCollection(gift, key);
++		});
++		if (!gift) {
++			controller->showToast(
++				Lower(u"Couldn't find %1 among the gifts."_q).arg(collection));
++			finish(false);
++			return;
++		}
++		ShowFakeBox(controller, *gift, {
++			.cost = UpgradeCost(*gift),
++			.addDetailsDefault = true,
++		}, finish);
++	}));
++}
++
++void AddFakeUpgradeAction(
++		not_null<Ui::PopupMenu*> menu,
++		std::shared_ptr<ChatHelpers::Show> show,
++		const Data::CreditsHistoryEntry &e) {
++	if (!GiftFakeUpgrade()
++		|| OfflineForLaunch()
++		|| e.uniqueGift
++		|| !e.stargift
++		|| !e.stargiftId
++		|| !e.bareGiftStickerId
++		|| (!e.canUpgradeGift && e.starsToUpgrade <= 0)) {
++		return;
++	}
++	const auto session = &show->session();
++	const auto selfId = session->userPeerId().value;
++	const auto giftToSelf = (e.barePeerId == selfId)
++		&& (e.in || e.bareGiftOwnerId == selfId);
++	const auto prepaid = (e.starsUpgradedBySender > 0);
++	const auto flags = BoxFlags{
++		.cost = prepaid ? 0 : e.starsToUpgrade,
++		.canAddSender = !giftToSelf && !e.anonymous,
++		.canAddComment = !giftToSelf && !e.anonymous && e.hasGiftComment,
++		.canAddMyComment = giftToSelf && e.hasGiftComment,
++		.addDetailsDefault = giftToSelf
++			|| (prepaid && !e.giftUpgradeSeparate && !e.anonymous),
++	};
++	const auto fallback = Data::StarGift{
++		.id = e.stargiftId,
++		.stars = e.credits.ton() ? 0 : e.credits.whole(),
++		.starsToUpgrade = e.starsToUpgrade,
++		.document = session->data().document(e.bareGiftStickerId),
++		.resellTitle = e.giftTitle,
++		.limitedLeft = e.limitedLeft,
++		.limitedCount = e.limitedCount,
++		.upgradable = true,
++	};
++	menu->addAction(Lower(u"Fake upgrade"_q), [=] {
++		const auto window = show->resolveWindow();
++		if (!window) {
++			return;
++		}
++		RequestCatalog(session, crl::guard(window, [=] {
++			const auto found = FindInCatalog(session, [&](
++					const Data::StarGift &gift) {
++				return (gift.id == fallback.id);
++			});
++			auto gift = found ? *found : fallback;
++			auto copy = flags;
++			if (!prepaid && copy.cost <= 0) {
++				copy.cost = UpgradeCost(gift);
++			}
++			ShowFakeBox(window, gift, copy, nullptr);
++		}));
++	}, &st::menuIconUnique);
++}
++
++bool InterceptFakeUpgrade(
++		not_null<Window::SessionController*> window,
++		const Data::SavedStarGiftId &savedId,
++		Fn<void(bool, std::shared_ptr<Data::GiftUpgradeResult>)> done) {
++	const auto session = &window->session();
++	const auto state = Lookup(session);
++	if (!state || !savedId.isUser()) {
++		return false;
++	}
++	const auto i = state->boxes.find(savedId.userMessageId().bare);
++	if (i == end(state->boxes)) {
++		return false;
++	}
++	const auto gift = i->second;
++	const auto auctions = &session->giftAuctions();
++	const auto proceed = [=] {
++		const auto attributes = auctions->attributes(gift.id);
++		if (!attributes
++			|| attributes->models.empty()
++			|| attributes->patterns.empty()
++			|| attributes->backdrops.empty()) {
++			done(false, nullptr);
++			return;
++		}
++		auto &state = StateFor(session);
++		const auto issued = state.issued[gift.id];
++		const auto number = issued.issued + (++state.rolled[gift.id]);
++		const auto total = (issued.total > 0)
++			? issued.total
++			: gift.limitedCount;
++		auto result = std::make_shared<Data::GiftUpgradeResult>(
++			Data::GiftUpgradeResult{
++				.info = gift,
++				.manageId = savedId,
++				.date = base::unixtime::now(),
++				.saved = true,
++			});
++		if (total > 0) {
++			result->info.limitedCount = std::max(total, number);
++			result->info.limitedLeft = result->info.limitedCount - number;
++		}
++		result->info.unique = MakeUnique(
++			session,
++			gift,
++			*attributes,
++			number);
++		state.history.insert(begin(state.history), result->info.unique);
++		if (int(state.history.size()) > kHistoryLimit) {
++			state.history.resize(kHistoryLimit);
++		}
++		state.changed.fire({});
++		base::call_delayed(kUpgradeDelay, window, [=] {
++			done(true, result);
++		});
++	};
++	const auto left = std::make_shared<int>(2);
++	const auto ready = [=] {
++		if (!--*left) {
++			proceed();
++		}
++	};
++	RequestIssued(session, gift, ready);
++	if (auctions->attributes(gift.id)) {
++		ready();
++	} else {
++		auctions->requestAttributes(gift.id, ready);
++	}
++	return true;
++}
++
++std::vector<std::shared_ptr<Data::UniqueGift>> FakeUpgrades(
++		not_null<Main::Session*> session) {
++	const auto state = Lookup(session);
++	return state ? state->history : std::vector<
++		std::shared_ptr<Data::UniqueGift>>();
++}
++
++rpl::producer<> FakeUpgradesChanged(not_null<Main::Session*> session) {
++	return StateFor(session).changed.events();
++}
++
++void ClearFakeUpgrades(not_null<Main::Session*> session) {
++	if (const auto state = Lookup(session)) {
++		state->history.clear();
++		state->rolled.clear();
++		state->changed.fire({});
++	}
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_gift_fake_upgrade.h b/Telegram/SourceFiles/tele/tele_gift_fake_upgrade.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..6aa6ded316f0fe07b72023239f9c1d6f6b1b69cf
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_gift_fake_upgrade.h
+@@ -0,0 +1,49 @@
++#pragma once
++
++namespace ChatHelpers {
++class Show;
++} // namespace ChatHelpers
++
++namespace Data {
++struct CreditsHistoryEntry;
++struct GiftUpgradeResult;
++struct UniqueGift;
++class SavedStarGiftId;
++} // namespace Data
++
++namespace Main {
++class Session;
++} // namespace Main
++
++namespace Ui {
++class PopupMenu;
++} // namespace Ui
++
++namespace Window {
++class SessionController;
++} // namespace Window
++
++namespace Tele {
++
++void ShowFakeUpgrade(
++	not_null<Window::SessionController*> controller,
++	const QString &collection,
++	Fn<void(bool)> ready);
++
++void AddFakeUpgradeAction(
++	not_null<Ui::PopupMenu*> menu,
++	std::shared_ptr<ChatHelpers::Show> show,
++	const Data::CreditsHistoryEntry &e);
++
++[[nodiscard]] bool InterceptFakeUpgrade(
++	not_null<Window::SessionController*> window,
++	const Data::SavedStarGiftId &savedId,
++	Fn<void(bool, std::shared_ptr<Data::GiftUpgradeResult>)> done);
++
++[[nodiscard]] std::vector<std::shared_ptr<Data::UniqueGift>> FakeUpgrades(
++	not_null<Main::Session*> session);
++[[nodiscard]] rpl::producer<> FakeUpgradesChanged(
++	not_null<Main::Session*> session);
++void ClearFakeUpgrades(not_null<Main::Session*> session);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_gift_studio.cpp b/Telegram/SourceFiles/tele/tele_gift_studio.cpp
+index 191d01652dc6973c76c090f4c005aaf227157c2c..ed59f564b3a70d2bc8d71b34001e4b6bfe7415ae 100644
+--- a/Telegram/SourceFiles/tele/tele_gift_studio.cpp
++++ b/Telegram/SourceFiles/tele/tele_gift_studio.cpp
+@@ -2,6 +2,7 @@
+ 
+ #include "api/api_premium.h"
+ #include "apiwrap.h"
++#include "base/event_filter.h"
+ #include "base/random.h"
+ #include "core/application.h"
+ #include "core/click_handler_types.h"
+@@ -16,6 +17,7 @@
+ #include "tele/tele_gift_studio_export.h"
+ #include "tele/tele_gift_studio_owned.h"
+ #include "tele/tele_gift_studio_render.h"
++#include "tele/tele_gift_studio_roll.h"
+ #include "tele/tele_gift_studio_sticker.h"
+ #include "tele/tele_gift_studio_store.h"
+ #include "tele/tele_gift_studio_sweep.h"
+@@ -794,6 +796,8 @@ struct State {
+ 	Fn<void()> remember;
+ 	Fn<void()> refreshSummaries;
+ 	Fn<void()> refreshLock;
++	Fn<void()> roll;
++	bool rollMode = false;
+ };
+ 
+ void ChooseNameBox(
+@@ -1043,9 +1047,26 @@ void GiftStudioBox(
+ 	const auto rightScroll = Ui::CreateChild<Ui::ScrollArea>(
+ 		body,
+ 		st::boxScroll);
+-	const auto panel = rightScroll->setOwnedWidget(
++	const auto root = rightScroll->setOwnedWidget(
+ 		object_ptr<Ui::VerticalLayout>(rightScroll)).data();
++	root->resizeToWidth(previewWidth);
++	const auto modes = root->add(
++		object_ptr<Ui::SettingsSlider>(root, st::defaultTabsSlider),
++		style::margins());
++	modes->setSections({ Lower(u"Studio"_q), Lower(u"Roll"_q) });
++	modes->setActiveSectionFast(0);
++	const auto studioWrap = root->add(
++		object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
++			root,
++			object_ptr<Ui::VerticalLayout>(root)));
++	const auto rollWrap = root->add(
++		object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
++			root,
++			object_ptr<Ui::VerticalLayout>(root)));
++	rollWrap->hide(anim::type::instant);
++	const auto panel = studioWrap->entity();
+ 	panel->resizeToWidth(previewWidth);
++	rollWrap->entity()->resizeToWidth(previewWidth);
+ 
+ 	const auto addRow = [&](not_null<Ui::VerticalLayout*> to, int height) {
+ 		const auto row = to->add(
+@@ -2503,6 +2524,68 @@ void GiftStudioBox(
+ 		selectCollection(state->gifts[index]);
+ 	};
+ 
++	state->roll = SetupRoll(rollWrap->entity(), {
++		.controller = controller,
++		.collection = [=] { return state->gift; },
++		.open = [=](Combo combo) {
++			modes->setActiveSection(0);
++			const auto same = [](const QString &name) {
++				return name;
++			};
++			const auto index = MatchName(
++				state->gifts,
++				combo.collection,
++				same);
++			if (index < 0) {
++				return;
++			}
++			state->pending = Pending{
++				.model = combo.model,
++				.backdrop = combo.backdrop,
++				.symbol = combo.symbol,
++				.title = combo.title,
++				.number = combo.number,
++				.active = true,
++			};
++			selectCollection(state->gifts[index]);
++		},
++		.width = previewWidth,
++	});
++	modes->sectionActivated() | rpl::on_next([=](int section) {
++		state->rollMode = (section == 1);
++		studioWrap->toggle(!state->rollMode, anim::type::instant);
++		rollWrap->toggle(state->rollMode, anim::type::instant);
++		if (state->rollMode) {
++			tabs->setActiveSection(int(Tab::Collection));
++		}
++		rightScroll->scrollToY(0);
++	}, modes->lifetime());
++	base::install_event_filter(box, qApp, [=](not_null<QEvent*> e) {
++		using Result = base::EventFilterResult;
++		if (e->type() != QEvent::KeyPress
++			|| !state->rollMode
++			|| !box->isVisible()
++			|| !box->window()->isActiveWindow()) {
++			return Result::Continue;
++		}
++		const auto key = static_cast<QKeyEvent*>(e.get());
++		const auto code = key->key();
++		if ((code != Qt::Key_Space
++				&& code != Qt::Key_Return
++				&& code != Qt::Key_Enter)
++			|| (key->modifiers()
++				& ~(Qt::KeypadModifier | Qt::ShiftModifier))) {
++			return Result::Continue;
++		}
++		const auto focused = QApplication::focusWidget();
++		if (qobject_cast<QTextEdit*>(focused)
++			|| qobject_cast<QLineEdit*>(focused)) {
++			return Result::Continue;
++		}
++		state->roll();
++		return Result::Cancel;
++	});
++
+ 	const auto findCollection = [=](
+ 			const Data::UniqueGift &gift,
+ 			const QString &slug,
+@@ -3127,7 +3210,7 @@ void GiftStudioBox(
+ 			return;
+ 		}
+ 		const auto right = column + padding;
+-		panel->resizeToWidth(previewWidth);
++		root->resizeToWidth(previewWidth);
+ 
+ 		tabs->resizeToWidth(column);
+ 		tabs->moveToLeft(0, 0);
+@@ -3160,7 +3243,7 @@ void GiftStudioBox(
+ 		const auto creditHeight = credit->height() + skip;
+ 		const auto minimum = listTop + kListedRows * RowHeight() + below;
+ 		const auto natural = std::max(
+-			skip + panel->height(),
++			skip + root->height(),
+ 			style::ConvertScale(kPreferredHeight));
+ 		const auto limit = state->maxHeight
+ 			? std::max(state->maxHeight - creditHeight, minimum)
+@@ -3188,7 +3271,7 @@ void GiftStudioBox(
+ 	body->widthValue() | rpl::on_next([=] {
+ 		state->relayout();
+ 	}, body->lifetime());
+-	panel->heightValue() | rpl::on_next([=] {
++	root->heightValue() | rpl::on_next([=] {
+ 		state->relayout();
+ 	}, panel->lifetime());
+ 	box->getDelegate()->contentHeightMaxValue(
+diff --git a/Telegram/SourceFiles/tele/tele_gift_studio_roll.cpp b/Telegram/SourceFiles/tele/tele_gift_studio_roll.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..ca94763b750441be7eef6977dadb6601af2c8d6a
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_gift_studio_roll.cpp
+@@ -0,0 +1,157 @@
++#include "tele/tele_gift_studio_roll.h"
++
++#include "data/data_star_gift.h"
++#include "lang/lang_tag.h"
++#include "main/main_session.h"
++#include "settings/settings_common.h"
++#include "tele/tele_gift_fake_upgrade.h"
++#include "tele/tele_gift_studio_render.h"
++#include "tele/tele_lowercase.h"
++#include "ui/vertical_list.h"
++#include "ui/widgets/buttons.h"
++#include "ui/widgets/labels.h"
++#include "ui/wrap/vertical_layout.h"
++#include "window/window_session_controller.h"
++#include "styles/style_layers.h"
++#include "styles/style_settings.h"
++#include "styles/style_widgets.h"
++
++namespace Tele::GiftStudio {
++namespace {
++
++struct RollState {
++	explicit RollState(RollArgs &&args) : args(std::move(args)) {
++	}
++
++	RollArgs args;
++	Ui::VerticalLayout *history = nullptr;
++	bool opening = false;
++};
++
++void RefreshHistory(not_null<RollState*> state) {
++	const auto history = state->history;
++	history->clear();
++	const auto list = FakeUpgrades(&state->args.controller->session());
++	if (list.empty()) {
++		history->add(
++			object_ptr<Ui::FlatLabel>(
++				history,
++				Lower(u"Upgrades show up here."_q),
++				st::boxDividerLabel),
++			style::margins(0, 0, 0, st::boxRowPadding.left() / 4));
++	}
++	for (const auto &gift : list) {
++		const auto title = gift->title
++			+ u" #"_q
++			+ Lang::FormatCountDecimal(gift->number)
++			+ u" \u00B7 "_q
++			+ gift->model.name;
++		const auto odds = RarityOdds(
++			gift->model.rarityPermille(),
++			gift->backdrop.rarityPermille());
++		const auto button = Settings::AddButtonWithLabel(
++			history,
++			rpl::single(title),
++			rpl::single(odds),
++			st::settingsButtonNoIcon);
++		const auto combo = Combo{
++			.collection = gift->title,
++			.model = gift->model.name,
++			.backdrop = gift->backdrop.name,
++			.symbol = gift->pattern.name,
++			.title = gift->title,
++			.number = QString::number(gift->number),
++		};
++		const auto open = state->args.open;
++		button->setClickedCallback([=] {
++			open(combo);
++		});
++	}
++	if (!list.empty()) {
++		const auto session = &state->args.controller->session();
++		Settings::AddButtonWithIcon(
++			history,
++			rpl::single(Lower(u"Clear history"_q)),
++			st::settingsAttentionButton
++		)->setClickedCallback(crl::guard(history, [=] {
++			crl::on_main(history, [=] {
++				ClearFakeUpgrades(session);
++			});
++		}));
++	}
++	history->resizeToWidth(state->args.width);
++}
++
++void Roll(not_null<RollState*> state) {
++	if (state->opening) {
++		return;
++	}
++	const auto controller = state->args.controller;
++	const auto collection = state->args.collection();
++	if (collection.isEmpty()) {
++		controller->showToast(Lower(u"Pick a collection first."_q));
++		return;
++	}
++	state->opening = true;
++	ShowFakeUpgrade(
++		controller,
++		collection,
++		crl::guard(state->history, [=](bool) {
++			state->opening = false;
++		}));
++}
++
++} // namespace
++
++Fn<void()> SetupRoll(
++		not_null<Ui::VerticalLayout*> container,
++		RollArgs &&args) {
++	const auto state = container->lifetime().make_state<RollState>(
++		std::move(args));
++	const auto width = state->args.width;
++	const auto line = st::boxRowPadding.left() / 4;
++	container->add(
++		object_ptr<Ui::FlatLabel>(
++			container,
++			Lower(u"Pick a collection on the left and press upgrade."_q),
++			st::boxDividerLabel),
++		style::margins(0, line, 0, line));
++	const auto upgrade = container->add(
++		object_ptr<Ui::RoundButton>(
++			container,
++			rpl::single(Lower(u"Upgrade"_q)),
++			st::defaultActiveButton),
++		style::margins(0, line, 0, line));
++	upgrade->setTextTransform(Ui::RoundButtonTextTransform::NoTransform);
++	upgrade->setFullWidth(width);
++	upgrade->setClickedCallback([=] {
++		Roll(state);
++	});
++	container->add(
++		object_ptr<Ui::FlatLabel>(
++			container,
++			Lower(u"Space or Enter opens it again. Nothing is bought: "
++				"rarity decides the result."_q),
++			st::boxDividerLabel),
++		style::margins(0, 0, 0, line));
++	Ui::AddSkip(container);
++	container->add(
++		object_ptr<Ui::FlatLabel>(
++			container,
++			Lower(u"History"_q),
++			st::defaultSubsectionTitle),
++		style::margins(0, 0, 0, line));
++	state->history = container->add(
++		object_ptr<Ui::VerticalLayout>(container));
++	RefreshHistory(state);
++	FakeUpgradesChanged(
++		&state->args.controller->session()
++	) | rpl::on_next([=] {
++		RefreshHistory(state);
++	}, state->history->lifetime());
++	return [=] {
++		Roll(state);
++	};
++}
++
++} // namespace Tele::GiftStudio
+diff --git a/Telegram/SourceFiles/tele/tele_gift_studio_roll.h b/Telegram/SourceFiles/tele/tele_gift_studio_roll.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..55d8341136e6f1eab32fc92a6a07a716d94e7fee
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_gift_studio_roll.h
+@@ -0,0 +1,26 @@
++#pragma once
++
++#include "tele/tele_gift_studio_store.h"
++
++namespace Ui {
++class VerticalLayout;
++} // namespace Ui
++
++namespace Window {
++class SessionController;
++} // namespace Window
++
++namespace Tele::GiftStudio {
++
++struct RollArgs {
++	not_null<Window::SessionController*> controller;
++	Fn<QString()> collection;
++	Fn<void(Combo)> open;
++	int width = 0;
++};
++
++[[nodiscard]] Fn<void()> SetupRoll(
++	not_null<Ui::VerticalLayout*> container,
++	RollArgs &&args);
++
++} // namespace Tele::GiftStudio
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 2648fd0508768c898779b45def9655ff9f0f6c8e..cd08e26664bd8292676d497b7857a75fb14f8072 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -71,6 +71,7 @@ const char kOptionGiftHiddenDim[] = "tele-gift-hidden-dim";
+ const char kOptionGiftSelect[] = "tele-gift-select";
+ const char kOptionGiftStudioMenu[] = "tele-gift-studio-menu";
+ const char kOptionGiftStudioMainMenu[] = "tele-gift-studio-main-menu";
++const char kOptionGiftFakeUpgrade[] = "tele-gift-fake-upgrade";
+ const char kOptionPeerIdsWithoutSpaces[] = "tele-peer-ids-without-spaces";
+ const char kOptionBotApiPeerIds[] = "tele-bot-api-peer-ids";
+ const char kOptionShowDc[] = "tele-show-dc";
+@@ -595,6 +596,14 @@ base::options::toggle GiftStudioMainMenuOption({
+ 	.name = "Gift studio in the main menu",
+ });
+ 
++base::options::toggle GiftFakeUpgradeOption({
++	.id = kOptionGiftFakeUpgrade,
++	.name = "Fake upgrade in gift menus",
++	.description = "Opens the real upgrade box for a regular gift and "
++		"rolls the result locally. Nothing is bought or sent.",
++	.defaultValue = true,
++});
++
+ base::options::toggle PeerIdsWithoutSpacesOption({
+ 	.id = kOptionPeerIdsWithoutSpaces,
+ 	.name = "IDs without spaces",
+@@ -1792,6 +1801,10 @@ bool GiftStudioMainMenu() {
+ 	return GiftStudioMainMenuOption.value();
+ }
+ 
++bool GiftFakeUpgrade() {
++	return GiftFakeUpgradeOption.value();
++}
++
+ bool PeerIdsWithoutSpaces() {
+ 	return PeerIdsWithoutSpacesOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 78daebe225267e66e0ba4cc5863431d16925ec3f..d9ccc6f7b3b4d54c60b1d1af71294326280075dd 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -66,6 +66,7 @@ extern const char kOptionGiftHiddenDim[];
+ extern const char kOptionGiftSelect[];
+ extern const char kOptionGiftStudioMenu[];
+ extern const char kOptionGiftStudioMainMenu[];
++extern const char kOptionGiftFakeUpgrade[];
+ extern const char kOptionPeerIdsWithoutSpaces[];
+ extern const char kOptionBotApiPeerIds[];
+ extern const char kOptionShowDc[];
+@@ -281,6 +282,7 @@ void SetReduceMotionSaved(const QString &value);
+ [[nodiscard]] bool GiftSelect();
+ [[nodiscard]] bool GiftStudioMenu();
+ [[nodiscard]] bool GiftStudioMainMenu();
++[[nodiscard]] bool GiftFakeUpgrade();
+ [[nodiscard]] bool PeerIdsWithoutSpaces();
+ [[nodiscard]] bool BotApiPeerIds();
+ [[nodiscard]] rpl::producer<> PeerIdFormatChanges();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 01746459ae901d1ee983645ec3efa42d210293e2..67b1b927510da88c671c3da86871d255da9308fd 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -153,6 +153,7 @@ struct Spec {
+ 		Toggle(kOptionGiftSelect),
+ 		Toggle(kOptionGiftStudioMenu),
+ 		Toggle(kOptionGiftStudioMainMenu),
++		Toggle(kOptionGiftFakeUpgrade),
+ 		Toggle(Info::Profile::kOptionShowPeerIdBelowAbout),
+ 		Toggle(kOptionPeerIdsWithoutSpaces),
+ 		Toggle(kOptionBotApiPeerIds),

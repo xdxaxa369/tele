@@ -1,0 +1,387 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 7 Oct 2026 18:57:32 +0300
+Subject: [PATCH] feat: show online members in big groups
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ .../view/history_view_top_bar_widget.cpp      |  12 ++
+ .../profile/info_profile_status_label.cpp     |   5 +-
+ .../info/profile/info_profile_top_bar.cpp     |   6 +
+ .../SourceFiles/settings/settings_tele.cpp    |   4 +
+ Telegram/SourceFiles/tele/tele_onlines.cpp    | 155 ++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_onlines.h      |  10 ++
+ Telegram/SourceFiles/tele/tele_options.cpp    |  20 +++
+ Telegram/SourceFiles/tele/tele_options.h      |   3 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |   1 +
+ 10 files changed, 217 insertions(+), 1 deletion(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_onlines.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_onlines.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index b0136f8b0be6510983e58eeb4d16da918c5869dc..044896ea6624e61c8bc5f7e9b765c9edddb9d5b8 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3213,6 +3213,8 @@ PRIVATE
+     tele/tele_notices_section.h
+     tele/tele_online_notify.cpp
+     tele/tele_online_notify.h
++    tele/tele_onlines.cpp
++    tele/tele_onlines.h
+     tele/tele_jump_to_first.cpp
+     tele/tele_jump_to_first.h
+     tele/tele_link_previews.cpp
+diff --git a/Telegram/SourceFiles/history/view/history_view_top_bar_widget.cpp b/Telegram/SourceFiles/history/view/history_view_top_bar_widget.cpp
+index 054b69fcf5628486ce6eb1ae4c2aa885a6268ca8..3cc4cac1e509a397fde771663cb4595ac99a3056 100644
+--- a/Telegram/SourceFiles/history/view/history_view_top_bar_widget.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_top_bar_widget.cpp
+@@ -68,6 +68,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "window/window_session_controller.h"
+ #include "tele/tele_calls.h"
+ #include "tele/tele_invisible.h"
++#include "tele/tele_onlines.h"
+ #include "tele/tele_phones.h"
+ 
+ #include "styles/style_chat.h"
+@@ -975,6 +976,13 @@ void TopBarWidget::setActiveChat(
+ 						Data::kStoriesAlbumIdArchive);
+ 				}
+ 			}
++			if (!_activeChat.key.topic()) {
++				Tele::OnlinesChanges(
++					peer
++				) | rpl::on_next([=] {
++					updateOnlineDisplay();
++				}, _activeChatLifetime);
++			}
+ 		}
+ 
+ 		if (const auto history = _activeChat.key.history()) {
+@@ -2044,6 +2052,10 @@ void TopBarWidget::updateOnlineDisplay() {
+ 			} else {
+ 				text = tr::lng_group_status(tr::now);
+ 			}
++		} else if (const auto online = Tele::OnlinesCount(channel); online > 1) {
++			auto membersCount = tr::lng_chat_status_members(tr::now, lt_count_decimal, channel->membersCount());
++			auto onlineCount = tr::lng_chat_status_online(tr::now, lt_count, online);
++			text = tr::lng_chat_status_members_online(tr::now, lt_members_count, membersCount, lt_online_count, onlineCount);
+ 		} else if (channel->membersCount() > 0) {
+ 			text = channel->isMegagroup()
+ 				? tr::lng_chat_status_members(tr::now, lt_count_decimal, channel->membersCount())
+diff --git a/Telegram/SourceFiles/info/profile/info_profile_status_label.cpp b/Telegram/SourceFiles/info/profile/info_profile_status_label.cpp
+index d197972e75928f5225e210c328967d07948f2f6f..429d31171cebeedf2cc0c985706ee127c1d6fb75 100644
+--- a/Telegram/SourceFiles/info/profile/info_profile_status_label.cpp
++++ b/Telegram/SourceFiles/info/profile/info_profile_status_label.cpp
+@@ -20,6 +20,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/text/text_utilities.h"
+ #include "ui/widgets/labels.h"
+ #include "tele/tele_communities.h"
++#include "tele/tele_onlines.h"
+ 
+ #include "styles/style_info.h"
+ 
+@@ -183,7 +184,9 @@ void StatusLabel::refresh() {
+ 						: TextWithEntities{ .text = result },
+ 					hidden);
+ 			}
+-			const auto onlineCount = _onlineCount;
++			const auto onlineCount = std::max(
++				_onlineCount,
++				Tele::OnlinesCount(channel));
+ 			const auto fullCount = channel->membersCount();
+ 			auto result = ChatStatusText(
+ 				fullCount,
+diff --git a/Telegram/SourceFiles/info/profile/info_profile_top_bar.cpp b/Telegram/SourceFiles/info/profile/info_profile_top_bar.cpp
+index 2bf6ef5d7cdd0a654bd6f834f8395d0dc0931621..898c5a8f7647e417c7066576025fb71d095034fd 100644
+--- a/Telegram/SourceFiles/info/profile/info_profile_top_bar.cpp
++++ b/Telegram/SourceFiles/info/profile/info_profile_top_bar.cpp
+@@ -111,6 +111,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "window/window_session_controller.h"
+ #include "tele/tele_calls.h"
+ #include "tele/tele_options.h"
++#include "tele/tele_onlines.h"
+ #include "tele/tele_verify_details.h"
+ 
+ #include "styles/style_chat.h"
+@@ -4146,6 +4147,11 @@ void TopBar::bindStatus() {
+ 	) | rpl::on_next([=] {
+ 		_statusLabel->refresh();
+ 	}, lifetime());
++	Tele::OnlinesChanges(
++		_peer
++	) | rpl::on_next([=] {
++		_statusLabel->refresh();
++	}, lifetime());
+ }
+ 
+ void TopBar::setupStatusWithRating() {
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 80ee874f21f99740b3b3d18edc1c88520bfd43e2..ba636a2f5d99ce557903498de25f3450033296e2 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -2829,6 +2829,10 @@ void FillChats(SectionBuilder &builder) {
+ 	AddSkip(builder);
+ 	AddGroupTitle(builder, u"Chats and profiles"_q);
+ 	AddOptionToggle(builder, ::Tele::kOptionBubbleBadges);
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionOnlineInBigGroups,
++		{ u"members"_q, u"status"_q });
+ 	AddOptionToggle(builder, ::Tele::kOptionStaticUserpicsChats);
+ 	AddOptionToggle(
+ 		builder,
+diff --git a/Telegram/SourceFiles/tele/tele_onlines.cpp b/Telegram/SourceFiles/tele/tele_onlines.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..e00602ce902537cc0537f3ffc2aa3508ce1856ac
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_onlines.cpp
+@@ -0,0 +1,155 @@
++#include "tele/tele_onlines.h"
++
++#include "apiwrap.h"
++#include "base/timer.h"
++#include "data/data_changes.h"
++#include "data/data_channel.h"
++#include "main/main_session.h"
++#include "mtproto/mtproto_config.h"
++#include "tele/tele_options.h"
++
++namespace Tele {
++namespace {
++
++constexpr auto kRefreshTimeout = crl::time(60 * 1000);
++constexpr auto kRefreshSlack = crl::time(1000);
++
++struct Entry {
++	int count = 0;
++	crl::time requested = 0;
++	mtpRequestId requestId = 0;
++};
++
++struct State {
++	base::flat_map<PeerId, Entry> entries;
++	rpl::event_stream<PeerId> updates;
++};
++
++std::map<not_null<Main::Session*>, std::unique_ptr<State>> States;
++
++[[nodiscard]] State *FindState(not_null<Main::Session*> session) {
++	const auto i = States.find(session);
++	return (i != end(States)) ? i->second.get() : nullptr;
++}
++
++[[nodiscard]] not_null<State*> ResolveState(
++		not_null<Main::Session*> session) {
++	if (const auto state = FindState(session)) {
++		return state;
++	}
++	const auto result = States.emplace(
++		session,
++		std::make_unique<State>()).first->second.get();
++	session->lifetime().add([=] {
++		States.erase(session);
++	});
++	return result;
++}
++
++[[nodiscard]] bool Wanted(not_null<PeerData*> peer) {
++	if (!OnlineInBigGroups() || peer->isMonoforum()) {
++		return false;
++	}
++	const auto channel = peer->asChannel();
++	if (!channel
++		|| !(channel->isMegagroup() || channel->isGigagroup())
++		|| !channel->membersCountKnown()) {
++		return false;
++	}
++	return !channel->canViewMembers()
++		|| (channel->membersCount()
++			> channel->session().serverConfig().chatSizeMax);
++}
++
++void Request(not_null<PeerData*> peer) {
++	const auto session = &peer->session();
++	const auto state = ResolveState(session);
++	const auto peerId = peer->id;
++	auto &entry = state->entries[peerId];
++	const auto now = crl::now();
++	if (entry.requestId
++		|| (entry.requested
++			&& (now - entry.requested < kRefreshTimeout - kRefreshSlack))) {
++		return;
++	}
++	entry.requested = now;
++	const auto finish = [=](int count) {
++		const auto state = FindState(session);
++		if (!state) {
++			return;
++		}
++		const auto i = state->entries.find(peerId);
++		if (i == end(state->entries)) {
++			return;
++		}
++		i->second.requestId = 0;
++		if (i->second.count != count) {
++			i->second.count = count;
++			state->updates.fire_copy(peerId);
++		}
++	};
++	entry.requestId = session->api().request(MTPmessages_GetOnlines(
++		peer->input()
++	)).done([=](const MTPChatOnlines &result) {
++		finish(result.data().vonlines().v);
++	}).fail([=] {
++		finish(0);
++	}).send();
++}
++
++} // namespace
++
++int OnlinesCount(not_null<PeerData*> peer) {
++	if (!Wanted(peer)) {
++		return 0;
++	}
++	const auto state = FindState(&peer->session());
++	if (!state) {
++		return 0;
++	}
++	const auto i = state->entries.find(peer->id);
++	return (i != end(state->entries)) ? i->second.count : 0;
++}
++
++rpl::producer<> OnlinesChanges(not_null<PeerData*> peer) {
++	return [=](auto consumer) {
++		auto result = rpl::lifetime();
++		const auto timer = result.make_state<base::Timer>([=] {
++			if (Wanted(peer)) {
++				Request(peer);
++			}
++		});
++		const auto check = [=] {
++			if (Wanted(peer)) {
++				Request(peer);
++				if (!timer->isActive()) {
++					timer->callEach(kRefreshTimeout);
++				}
++			} else {
++				timer->cancel();
++			}
++		};
++		const auto id = peer->id;
++		ResolveState(&peer->session())->updates.events(
++		) | rpl::filter([=](PeerId value) {
++			return (value == id);
++		}) | rpl::on_next([=] {
++			consumer.put_next({});
++		}, result);
++		OnlineInBigGroupsValue(
++		) | rpl::skip(1) | rpl::on_next([=] {
++			check();
++			consumer.put_next({});
++		}, result);
++		using Flag = Data::PeerUpdate::Flag;
++		peer->session().changes().peerFlagsValue(
++			peer,
++			Flag::Members | Flag::Rights | Flag::FullInfo
++		) | rpl::on_next([=] {
++			check();
++		}, result);
++		return result;
++	};
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_onlines.h b/Telegram/SourceFiles/tele/tele_onlines.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..89ab64e1c7fbcff41cf704ede6e0a081588353aa
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_onlines.h
+@@ -0,0 +1,10 @@
++#pragma once
++
++class PeerData;
++
++namespace Tele {
++
++[[nodiscard]] int OnlinesCount(not_null<PeerData*> peer);
++[[nodiscard]] rpl::producer<> OnlinesChanges(not_null<PeerData*> peer);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 8dfd8dc792d198ed36f005d2034ba53def8a54a5..1093cc3e301f517960255e034351fc0d634c2c2f 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -28,6 +28,7 @@ const char kOptionGroupQuickReplies[] = "tele-group-quick-replies";
+ const char kOptionQuickRepliesByName[] = "tele-quick-replies-by-name";
+ const char kOptionRegexSearch[] = "tele-regex-search";
+ const char kOptionBubbleBadges[] = "tele-bubble-badges";
++const char kOptionOnlineInBigGroups[] = "tele-online-in-big-groups";
+ const char kOptionHideCalls[] = "tele-hide-calls";
+ const char kOptionCallButton[] = "tele-call-button";
+ const char kOptionGroupCallButton[] = "tele-group-call-button";
+@@ -415,6 +416,11 @@ base::options::toggle BubbleBadgesOption({
+ 	.description = "Checkmarks and custom verification.",
+ });
+ 
++base::options::toggle OnlineInBigGroupsOption({
++	.id = kOptionOnlineInBigGroups,
++	.name = "Show online members in big groups",
++});
++
+ base::options::toggle HideSponsoredOption({
+ 	.id = kOptionHideSponsored,
+ 	.name = "Hide sponsored messages",
+@@ -1848,6 +1854,20 @@ bool BubbleBadges() {
+ 	return BubbleBadgesOption.value();
+ }
+ 
++bool OnlineInBigGroups() {
++	return OnlineInBigGroupsOption.value();
++}
++
++rpl::producer<bool> OnlineInBigGroupsValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(
++		OnlineInBigGroupsOption.changes()
++	) | rpl::map([] {
++		return OnlineInBigGroupsOption.value();
++	});
++}
++
+ bool HideSponsored() {
+ 	return HideSponsoredOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 9c42638a5a652153fc156f00e83411c181bd5084..c7bd6857067b5d5617f63a6a1dd42e20926c1691 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -24,6 +24,7 @@ extern const char kOptionGroupQuickReplies[];
+ extern const char kOptionQuickRepliesByName[];
+ extern const char kOptionRegexSearch[];
+ extern const char kOptionBubbleBadges[];
++extern const char kOptionOnlineInBigGroups[];
+ extern const char kOptionCallButton[];
+ extern const char kOptionGroupCallButton[];
+ extern const char kOptionLowercase[];
+@@ -258,6 +259,8 @@ void SetKnownSettings(const QString &value);
+ [[nodiscard]] bool RegexSearchInChats();
+ [[nodiscard]] rpl::producer<bool> RegexSearchInChatsValue();
+ [[nodiscard]] bool BubbleBadges();
++[[nodiscard]] bool OnlineInBigGroups();
++[[nodiscard]] rpl::producer<bool> OnlineInBigGroupsValue();
+ [[nodiscard]] bool LowercaseStrings();
+ [[nodiscard]] bool ScaleOnePercent();
+ [[nodiscard]] bool SmallWindow();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 2d789325e11b90658255cf81a4cb435dd1531431..98a656ee0b286fc8ca6eadfafa63d28760de7229 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -119,6 +119,7 @@ struct Spec {
+ 		Toggle(kOptionQuickRepliesByName),
+ 		Toggle(kOptionRegexSearch),
+ 		Toggle(kOptionBubbleBadges),
++		Toggle(kOptionOnlineInBigGroups),
+ 		Toggle(kOptionLowercase),
+ 		Toggle(kOptionScaleOnePercent),
+ 		Toggle(kOptionSmallWindow),

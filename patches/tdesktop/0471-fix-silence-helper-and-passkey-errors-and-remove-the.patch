@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 16:20:06 +0100
+Subject: [PATCH] fix: silence helper and passkey errors and remove the crash
+ upload address
+
+---
+ Telegram/SourceFiles/_other/widget_helper.cpp     |  7 -------
+ Telegram/SourceFiles/platform/mac/webauthn_mac.mm |  4 ----
+ Telegram/SourceFiles/tele/tele_crash.cpp          | 11 +++--------
+ 3 files changed, 3 insertions(+), 19 deletions(-)
+
+diff --git a/Telegram/SourceFiles/_other/widget_helper.cpp b/Telegram/SourceFiles/_other/widget_helper.cpp
+index 82a969cd868383be275625f542757425f92a081b..70e4d01ae4f20695f77f51d2ec7d506c7fa864b7 100644
+--- a/Telegram/SourceFiles/_other/widget_helper.cpp
++++ b/Telegram/SourceFiles/_other/widget_helper.cpp
+@@ -11,15 +11,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "twidget/remote_stream.h"
+ 
+ #include <algorithm>
+-#include <cstdio>
+ #include <cstdlib>
+ #include <string>
+ #include <vector>
+ 
+ namespace {
+ 
+-constexpr auto kMaxReasonBytes = size_t(4096);
+-
+ [[nodiscard]] std::string BuildString() {
+ 	return std::to_string(TDESKTOP_APP_VERSION);
+ }
+@@ -49,10 +46,6 @@ constexpr auto kMaxReasonBytes = size_t(4096);
+ #endif // _DEBUG
+ 
+ [[noreturn]] void Exit(const std::string &reason) {
+-	if (!reason.empty()) {
+-		const auto size = std::min(reason.size(), kMaxReasonBytes);
+-		std::fprintf(stderr, "Widget helper: %.*s\n", int(size), reason.data());
+-	}
+ 	std::_Exit(reason.empty() ? 0 : 1);
+ }
+ 
+diff --git a/Telegram/SourceFiles/platform/mac/webauthn_mac.mm b/Telegram/SourceFiles/platform/mac/webauthn_mac.mm
+index 1b19575bff64921ce9df8e920a0f5049fdeb5e80..005f0a7c167bb64d213fe7558716f05c97bdef4e 100644
+--- a/Telegram/SourceFiles/platform/mac/webauthn_mac.mm
++++ b/Telegram/SourceFiles/platform/mac/webauthn_mac.mm
+@@ -116,10 +116,6 @@ NSMutableArray *WebAuthnAliveDelegates() {
+ 		API_AVAILABLE(macos(10.15)) {
+ 	const auto isCancelled = (error.code == ASAuthorizationErrorCanceled);
+ 	const auto isUnsigned = (error.code == 1004 || error.code == 1009);
+-	if (!isCancelled) {
+-		NSLog(@"WebAuthn error: %@ (code: %ld)",
+-			error.localizedDescription, (long)error.code);
+-	}
+ 	const auto value = isUnsigned
+ 		? Platform::WebAuthn::Error::UnsignedBuild
+ 		: (isCancelled
+diff --git a/Telegram/SourceFiles/tele/tele_crash.cpp b/Telegram/SourceFiles/tele/tele_crash.cpp
+index 9031b3c8258415a7040e3abaeb76e6e8c9bbaaf6..d8e7736b6fe63f217b1f9f973720df89a6e1a3fb 100644
+--- a/Telegram/SourceFiles/tele/tele_crash.cpp
++++ b/Telegram/SourceFiles/tele/tele_crash.cpp
+@@ -2,9 +2,7 @@
+ 
+ #include "base/zlib_help.h"
+ #include "tele/tele_freeze_watchdog.h"
+-#include "tele/tele_launch_flags.h"
+ #include "tele/tele_lowercase.h"
+-#include "tele/tele_options.h"
+ 
+ namespace Tele {
+ namespace {
+@@ -42,14 +40,11 @@ constexpr auto kMaxDumpZipSize = 20 * kMegabyte;
+ } // namespace
+ 
+ bool CollectCrashReports() {
+-	return !ServerOffForLaunch() && !ServerUrl().isEmpty();
++	return false;
+ }
+ 
+-QString CrashReportUrl(const QString &query) {
+-	const auto base = ServerOffForLaunch() ? QString() : ServerUrl();
+-	return base.isEmpty()
+-		? QString()
+-		: (base + u"/v1/crash.php?"_q + query);
++QString CrashReportUrl(const QString &) {
++	return {};
+ }
+ 
+ qint64 MaxRawDumpSize() {

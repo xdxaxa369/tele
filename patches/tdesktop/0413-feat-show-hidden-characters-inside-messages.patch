@@ -1,0 +1,353 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Fri, 11 Dec 2026 10:27:30 +0300
+Subject: [PATCH] feat: show hidden characters inside messages
+
+---
+ Telegram/Resources/tele/translations/ru.json  |   2 +-
+ Telegram/Resources/tele/translations/uk.json  |   2 +-
+ .../history/view/history_view_element.cpp     |   1 +
+ Telegram/SourceFiles/tele/tele_invisible.cpp  | 148 ++++++++++++++++--
+ Telegram/SourceFiles/tele/tele_invisible.h    |   9 +-
+ Telegram/SourceFiles/tele/tele_options.cpp    |   3 +-
+ 6 files changed, 147 insertions(+), 18 deletions(-)
+
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index 1b50383893bd0618716453117d3db8f3c84d281f..5532ac4d85a45f2f8b3501768e3003872317854e 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -1584,7 +1584,6 @@
+ 		"Only the logs the app is writing right now are left.": "Остались только журналы, в которые приложение пишет сейчас.",
+ 		"Only this key can restore this wallet; Telegram backup doesn't keep it.": "Только этот ключ может восстановить кошелёк; резервная копия Telegram его не хранит.",
+ 		"Only this key restores the wallet. Keep it secret.": "Только этот ключ восстанавливает кошелёк. Держите его в секрете.",
+-		"Only when a whole bio, address, intro, profile name or message is made of them.": "Только если из них состоит всё описание, адрес, приветствие, имя профиля или сообщение.",
+ 		"Only when this device holds your current wallet's key.": "Только если на этом устройстве есть ключ вашего текущего кошелька.",
+ 		"Only you see them, set in a user's menu.": "Видны только вам, задаются в меню пользователя.",
+ 		"Open": "Открыть",
+@@ -1619,6 +1618,7 @@
+ 		"Opens messages, chats and more on schema.jppgr.am.": "Открывает сообщения, чаты и не только на schema.jppgr.am.",
+ 		"Opens the gift in the see.tg mini app.": "Открывает подарок в мини-приложении see.tg.",
+ 		"Opens the real upgrade box for a regular gift and rolls the result locally. Nothing is bought or sent.": "Открывает настоящее окно улучшения обычного подарка и разыгрывает результат локально. Ничего не покупается и не отправляется.",
++		"Ordinary spaces, line breaks and tabs stay as they are.": "Обычные пробелы, переносы строк и табуляции остаются как есть.",
+ 		"Original": "Оригинал",
+ 		"Original date of a forward": "Дата исходного сообщения при пересылке",
+ 		"Original key, not needed to restore": "Исходный ключ, для восстановления не нужен",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index 8588cfa759b718e54d6de6b3a96c77799741a10c..4bb233c2f97b5d0dfceceb30730bd04805a14850 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -1584,7 +1584,6 @@
+ 		"Only the logs the app is writing right now are left.": "Залишилися лише журнали, у які застосунок пише зараз.",
+ 		"Only this key can restore this wallet; Telegram backup doesn't keep it.": "Лише цей ключ може відновити гаманець; резервна копія Telegram його не зберігає.",
+ 		"Only this key restores the wallet. Keep it secret.": "Лише цей ключ відновлює гаманець. Тримайте його в секреті.",
+-		"Only when a whole bio, address, intro, profile name or message is made of them.": "Лише якщо з них складається весь опис, адреса, вітання, ім'я профілю чи повідомлення.",
+ 		"Only when this device holds your current wallet's key.": "Лише якщо на цьому пристрої є ключ вашого поточного гаманця.",
+ 		"Only you see them, set in a user's menu.": "Їх бачите лише ви; задаються в меню користувача.",
+ 		"Open": "Відкрити",
+@@ -1619,6 +1618,7 @@
+ 		"Opens messages, chats and more on schema.jppgr.am.": "Відкриває повідомлення, чати та інше на schema.jppgr.am.",
+ 		"Opens the gift in the see.tg mini app.": "Відкриває подарунок у міні-застосунку see.tg.",
+ 		"Opens the real upgrade box for a regular gift and rolls the result locally. Nothing is bought or sent.": "Відкриває справжнє вікно покращення звичайного подарунка й розігрує результат локально. Нічого не купується й не надсилається.",
++		"Ordinary spaces, line breaks and tabs stay as they are.": "Звичайні пробіли, переноси рядків і табуляції лишаються як є.",
+ 		"Original": "Оригінал",
+ 		"Original date of a forward": "Початкова дата пересланого повідомлення",
+ 		"Original key, not needed to restore": "Початковий ключ, для відновлення не потрібен",
+diff --git a/Telegram/SourceFiles/history/view/history_view_element.cpp b/Telegram/SourceFiles/history/view/history_view_element.cpp
+index daabc04cba8eae9d3b668ed430fbd1be72650093..e3441ef63bf1961f9bcbed20a4f7684756a0399a 100644
+--- a/Telegram/SourceFiles/history/view/history_view_element.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_element.cpp
+@@ -2243,6 +2243,7 @@ void Element::validateText() {
+ 			blocks.erase(blocks.begin());
+ 		}
+ 		Tele::CutRichBlocks(this, runtime, prepared.content.blocks.blocks);
++		Tele::MarkHiddenChars(prepared.content.blocks.blocks);
+ 		ClickHandler::clearActive(this);
+ 		runtime->article.setContent(std::move(prepared.content));
+ 		Tele::TrackRichCodeLines(this);
+diff --git a/Telegram/SourceFiles/tele/tele_invisible.cpp b/Telegram/SourceFiles/tele/tele_invisible.cpp
+index 8ba3ec5c8b0e4e6c6c01372dc1bcc0e5a29695da..beeb85c3ad71cc5353ce09ac87e18077a81dfd23 100644
+--- a/Telegram/SourceFiles/tele/tele_invisible.cpp
++++ b/Telegram/SourceFiles/tele/tele_invisible.cpp
+@@ -20,6 +20,8 @@
+ #include "tele/tele_options.h"
+ #include "tele/tele_peer_id.h"
+ #include "ui/effects/animation_value.h"
++#include "ui/emoji_config.h"
++#include "iv/markdown/iv_markdown_prepare.h"
+ #include "ui/empty_userpic.h"
+ #include "ui/rp_widget.h"
+ #include "ui/text/text.h"
+@@ -104,6 +106,7 @@ constexpr NamedChar kNames[] = {
+ 	{ 0x2062, "Invisible times" },
+ 	{ 0x2063, "Invisible separator" },
+ 	{ 0x2064, "Invisible plus" },
++	{ 0x2065, "Invisible operator" },
+ 	{ 0x2066, "Left-to-right isolate" },
+ 	{ 0x2067, "Right-to-left isolate" },
+ 	{ 0x2068, "First strong isolate" },
+@@ -119,6 +122,30 @@ constexpr NamedChar kNames[] = {
+ 	{ 0x3164, "Hangul filler" },
+ 	{ 0xFEFF, "Zero width no-break space" },
+ 	{ 0xFFA0, "Halfwidth hangul filler" },
++	{ 0xFFF9, "Interlinear annotation anchor" },
++	{ 0xFFFA, "Interlinear annotation separator" },
++	{ 0xFFFB, "Interlinear annotation terminator" },
++	{ 0x13430, "Egyptian hieroglyph vertical joiner" },
++	{ 0x13431, "Egyptian hieroglyph horizontal joiner" },
++	{ 0x13432, "Egyptian hieroglyph insert at top start" },
++	{ 0x13433, "Egyptian hieroglyph insert at bottom start" },
++	{ 0x13434, "Egyptian hieroglyph insert at top end" },
++	{ 0x13435, "Egyptian hieroglyph insert at bottom end" },
++	{ 0x13436, "Egyptian hieroglyph overlay middle" },
++	{ 0x13437, "Egyptian hieroglyph begin segment" },
++	{ 0x13438, "Egyptian hieroglyph end segment" },
++	{ 0x13439, "Egyptian hieroglyph insert at middle" },
++	{ 0x1343A, "Egyptian hieroglyph insert at top" },
++	{ 0x1343B, "Egyptian hieroglyph insert at bottom" },
++	{ 0x1343C, "Egyptian hieroglyph begin enclosure" },
++	{ 0x1343D, "Egyptian hieroglyph end enclosure" },
++	{ 0x1343E, "Egyptian hieroglyph begin walled enclosure" },
++	{ 0x1343F, "Egyptian hieroglyph end walled enclosure" },
++	{ 0x16FE4, "Khitan small script filler" },
++	{ 0x1BCA0, "Shorthand format letter overlap" },
++	{ 0x1BCA1, "Shorthand format continuing overlap" },
++	{ 0x1BCA2, "Shorthand format down step" },
++	{ 0x1BCA3, "Shorthand format up step" },
+ 	{ 0x1D159, "Musical symbol null notehead" },
+ 	{ 0x1D173, "Musical symbol begin beam" },
+ 	{ 0x1D174, "Musical symbol end beam" },
+@@ -759,6 +786,35 @@ void Track(not_null<Main::Session*> session) {
+ 	return result;
+ }
+ 
++[[nodiscard]] bool IsPlainWhitespace(char32_t ch) {
++	return (ch == U' ') || (ch == U'\n') || (ch == U'\t') || (ch == U'\r');
++}
++
++[[nodiscard]] bool HasMarkedInside(const QString &text) {
++	auto found = false;
++	EnumerateCodePoints(text, [&](int, int, char32_t code) {
++		found = IsInvisibleChar(code) && !IsPlainWhitespace(code);
++		return !found;
++	});
++	return found;
++}
++
++[[nodiscard]] std::vector<bool> EmojiMask(const QString &text) {
++	auto result = std::vector<bool>(text.size(), false);
++	const auto begin = text.constData();
++	const auto end = begin + text.size();
++	for (auto i = 0; i < int(text.size());) {
++		auto length = 0;
++		if (Ui::Emoji::Find(begin + i, end, &length) && length > 0) {
++			std::fill(result.begin() + i, result.begin() + i + length, true);
++			i += length;
++		} else {
++			++i;
++		}
++	}
++	return result;
++}
++
+ } // namespace
+ 
+ bool IsInvisibleChar(char32_t ch) {
+@@ -777,14 +833,17 @@ bool IsInvisibleChar(char32_t ch) {
+ 	case 0x3164:
+ 	case 0xFEFF:
+ 	case 0xFFA0:
++	case 0x16FE4:
+ 	case 0x1D159:
+ 		return true;
+ 	}
+ 	return (ch >= 0x180B && ch <= 0x180F)
+ 		|| (ch >= 0x200B && ch <= 0x200F)
+ 		|| (ch >= 0x2028 && ch <= 0x202E)
+-		|| (ch >= 0x2060 && ch <= 0x2064)
+-		|| (ch >= 0x2066 && ch <= 0x206F)
++		|| (ch >= 0x2060 && ch <= 0x206F)
++		|| (ch >= 0xFFF9 && ch <= 0xFFFB)
++		|| (ch >= 0x13430 && ch <= 0x1343F)
++		|| (ch >= 0x1BCA0 && ch <= 0x1BCA3)
+ 		|| (ch >= 0xFE00 && ch <= 0xFE0F)
+ 		|| (ch >= 0x1D173 && ch <= 0x1D17A)
+ 		|| (ch >= 0xE0000 && ch <= 0xE007F)
+@@ -904,7 +963,7 @@ void SetProfileNameText(
+ 		const QString &name,
+ 		const TextParseOptions &options) {
+ 	if (!IsShownReplacement(name)) {
+-		auto hidden = WithHiddenChars({ name });
++		auto hidden = WithHiddenChars({ name }, true);
+ 		if (!hidden.entities.empty()) {
+ 			text.setMarkedText(st, hidden, options, HiddenCharsContext());
+ 			return;
+@@ -913,29 +972,60 @@ void SetProfileNameText(
+ 	SetNameText(text, st, name, options);
+ }
+ 
+-TextWithEntities WithHiddenChars(TextWithEntities text) {
+-	EnsureHiddenState();
+-	if (!ShowHiddenChars() || !IsInvisibleText(text.text)) {
++namespace {
++
++[[nodiscard]] TextWithEntities MarkHidden(
++		TextWithEntities text,
++		bool wholeOnly,
++		bool withLinks) {
++	if (!ShowHiddenChars() || text.text.isEmpty()) {
++		return text;
++	}
++	const auto whole = IsInvisibleText(text.text);
++	if (!whole && (wholeOnly || !HasMarkedInside(text.text))) {
+ 		return text;
+ 	}
+ 	const auto &original = text.entities;
+ 	const auto custom = ranges::any_of(original, [](const EntityInText &e) {
+ 		return (e.type() == EntityType::CustomEmoji);
+ 	});
+-	if (custom) {
++	if (whole && custom) {
+ 		return text;
+ 	}
+-	const auto linked = [&](int offset, int length) {
++	const auto overlaps = [&](int offset, int length, auto &&pred) {
+ 		return ranges::any_of(original, [&](const EntityInText &e) {
+-			return IsLinkEntity(e.type())
++			return pred(e.type())
+ 				&& (e.offset() < offset + length)
+ 				&& (offset < e.offset() + e.length());
+ 		});
+ 	};
++	const auto linked = [&](int offset, int length) {
++		return overlaps(offset, length, IsLinkEntity);
++	};
++	const auto protectedRange = [&](int offset, int length) {
++		return overlaps(offset, length, [](EntityType type) {
++			return IsLinkEntity(type)
++				|| (type == EntityType::CustomEmoji)
++				|| (type == EntityType::Pre)
++				|| (type == EntityType::Code);
++		});
++	};
++	const auto emoji = whole ? std::vector<bool>() : EmojiMask(text.text);
+ 	auto entities = EntitiesInText();
+-	auto placeholder = QString();
++	auto placeholder = whole ? QString() : text.text;
+ 	placeholder.reserve(text.text.size());
+ 	EnumerateCodePoints(text.text, [&](int offset, int length, char32_t code) {
++		if (!whole) {
++			if (!IsInvisibleChar(code)
++				|| IsPlainWhitespace(code)
++				|| emoji[offset]
++				|| protectedRange(offset, length)) {
++				return true;
++			}
++			for (auto i = 0; i != length; ++i) {
++				placeholder[offset + i] = QChar(QChar::ObjectReplacementCharacter);
++			}
++		}
+ 		const auto hex = HexCode(code);
+ 		entities.push_back({
+ 			EntityType::Colorized,
+@@ -943,7 +1033,7 @@ TextWithEntities WithHiddenChars(TextWithEntities text) {
+ 			length,
+ 			QString(QChar(char16_t(kKeepPenColorIndex))),
+ 		});
+-		if (!linked(offset, length)) {
++		if (withLinks && !linked(offset, length)) {
+ 			entities.push_back({
+ 				EntityType::CustomUrl,
+ 				offset,
+@@ -957,10 +1047,15 @@ TextWithEntities WithHiddenChars(TextWithEntities text) {
+ 			length,
+ 			HiddenCharPrefix() + hex,
+ 		});
+-		placeholder.append(
+-			QString(length, QChar(QChar::ObjectReplacementCharacter)));
++		if (whole) {
++			placeholder.append(
++				QString(length, QChar(QChar::ObjectReplacementCharacter)));
++		}
+ 		return true;
+ 	});
++	if (entities.empty()) {
++		return text;
++	}
+ 	auto merged = original;
+ 	merged.append(entities);
+ 	std::stable_sort(
+@@ -973,6 +1068,33 @@ TextWithEntities WithHiddenChars(TextWithEntities text) {
+ 	return { std::move(placeholder), std::move(merged) };
+ }
+ 
++} // namespace
++
++TextWithEntities WithHiddenChars(TextWithEntities text, bool wholeOnly) {
++	EnsureHiddenState();
++	return MarkHidden(std::move(text), wholeOnly, true);
++}
++
++void MarkHiddenChars(std::vector<Iv::Markdown::PreparedBlock> &blocks) {
++	EnsureHiddenState();
++	if (!ShowHiddenChars()) {
++		return;
++	}
++	for (auto &block : blocks) {
++		using Kind = Iv::Markdown::PreparedBlockKind;
++		if (block.kind == Kind::CodeBlock || block.kind == Kind::DisplayMath) {
++			continue;
++		}
++		block.text = MarkHidden(std::move(block.text), false, false);
++		for (auto &row : block.tableRows) {
++			for (auto &cell : row.cells) {
++				cell.text = MarkHidden(std::move(cell.text), false, false);
++			}
++		}
++		MarkHiddenChars(block.children);
++	}
++}
++
+ rpl::producer<TextWithEntities> WithHiddenCharsValue(
+ 		rpl::producer<TextWithEntities> text) {
+ 	return rpl::combine(
+diff --git a/Telegram/SourceFiles/tele/tele_invisible.h b/Telegram/SourceFiles/tele/tele_invisible.h
+index 228948e1fd84285ecc88ad6cb6f99c9a82a9578b..4a17b65154864e6d5a6d5917473310c6778f4629 100644
+--- a/Telegram/SourceFiles/tele/tele_invisible.h
++++ b/Telegram/SourceFiles/tele/tele_invisible.h
+@@ -16,6 +16,10 @@ namespace style {
+ struct TextStyle;
+ } // namespace style
+ 
++namespace Iv::Markdown {
++struct PreparedBlock;
++} // namespace Iv::Markdown
++
+ namespace Ui {
+ class RpWidget;
+ } // namespace Ui
+@@ -55,7 +59,10 @@ void SetProfileNameText(
+ 	const QString &name,
+ 	const TextParseOptions &options);
+ 
+-[[nodiscard]] TextWithEntities WithHiddenChars(TextWithEntities text);
++[[nodiscard]] TextWithEntities WithHiddenChars(
++	TextWithEntities text,
++	bool wholeOnly = false);
++void MarkHiddenChars(std::vector<Iv::Markdown::PreparedBlock> &blocks);
+ [[nodiscard]] rpl::producer<TextWithEntities> WithHiddenCharsValue(
+ 	rpl::producer<TextWithEntities> text);
+ [[nodiscard]] Ui::Text::MarkedContext HiddenCharsContext();
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index dffeca0bd6e958b40eea579c8f831647c4be1249..9cbcdac08b85ae80a1379f845d80877f5bbdfd4c 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -2109,8 +2109,7 @@ base::options::option<QString> InvisibleNamesPhraseOption({
+ base::options::toggle ShowHiddenCharsOption({
+ 	.id = kOptionShowHiddenChars,
+ 	.name = "Show hidden characters",
+-	.description = "Only when a whole bio, address, intro, profile name or "
+-		"message is made of them.",
++	.description = "Ordinary spaces, line breaks and tabs stay as they are.",
+ });
+ 
+ base::options::toggle ForwardOneByOneOption({

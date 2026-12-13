@@ -1,0 +1,731 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 30 Sep 2026 06:06:13 +0300
+Subject: [PATCH] feat: download folders per chat
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ Telegram/SourceFiles/data/data_document.cpp   |   3 +
+ .../SourceFiles/data/data_document_media.cpp  |   7 +-
+ .../data/data_file_click_handler.cpp          |   2 +
+ .../media/view/media_view_overlay_widget.cpp  |   5 +
+ .../menu/menu_item_download_files.cpp         |   9 +-
+ .../SourceFiles/settings/settings_tele.cpp    |   6 +
+ Telegram/SourceFiles/storage/file_upload.cpp  |   2 +
+ .../tele/tele_download_folders.cpp            | 384 ++++++++++++++++++
+ .../SourceFiles/tele/tele_download_folders.h  |  54 +++
+ Telegram/SourceFiles/tele/tele_options.cpp    |  10 +
+ Telegram/SourceFiles/tele/tele_options.h      |   2 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |   1 +
+ .../SourceFiles/window/window_peer_menu.cpp   |   2 +
+ 14 files changed, 487 insertions(+), 2 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_download_folders.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_download_folders.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 85fb95cb468eface00838994317995e4277e74b5..ba53e0b28a1f677006ff8ee2454d9c0a37414956 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3032,6 +3032,8 @@ PRIVATE
+     tele/tele_debug_logs.h
+     tele/tele_docked_media.cpp
+     tele/tele_docked_media.h
++    tele/tele_download_folders.cpp
++    tele/tele_download_folders.h
+     tele/tele_drafts.cpp
+     tele/tele_drafts.h
+     tele/tele_drafts_box.cpp
+diff --git a/Telegram/SourceFiles/data/data_document.cpp b/Telegram/SourceFiles/data/data_document.cpp
+index c8b7d1899fcc0ecf3d7c24bdd4b143f725d76e17..b7637118910599f526fd680acb1e1a9852b25ff8 100644
+--- a/Telegram/SourceFiles/data/data_document.cpp
++++ b/Telegram/SourceFiles/data/data_document.cpp
+@@ -41,6 +41,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "test/test_transfer.h"
+ #include "ui/boxes/confirm_box.h"
+ #include "window/window_session_controller.h"
++#include "tele/tele_download_folders.h"
+ 
+ #include <QtCore/QBuffer>
+ #include <QtCore/QMimeType>
+@@ -185,6 +186,8 @@ QString FileNameUnsafe(
+ 	}();
+ 	if (toDirectory) {
+ 		path = dir.absolutePath() + '/';
++	} else {
++		path = Tele::ChatDownloadPath(session, path);
+ 	}
+ 	if (path.isEmpty()) return QString();
+ 	if (name.isEmpty()) name = u".unknown"_q;
+diff --git a/Telegram/SourceFiles/data/data_document_media.cpp b/Telegram/SourceFiles/data/data_document_media.cpp
+index 317720e41ab75552e2bf09f180208484ceb0e389..c0f48e5a26be0e4d924d718f88c4e8d473ed366e 100644
+--- a/Telegram/SourceFiles/data/data_document_media.cpp
++++ b/Telegram/SourceFiles/data/data_document_media.cpp
+@@ -25,6 +25,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/chat/attach/attach_prepare.h"
+ #include "ui/image/image_prepare.h"
+ #include "window/themes/window_theme_preview.h"
++#include "tele/tele_download_folders.h"
+ 
+ #include <QtCore/QBuffer>
+ #include <QtGui/QImageReader>
+@@ -384,7 +385,11 @@ void DocumentMedia::automaticLoad(
+ 	}
+ 	_owner->save(
+ 		origin,
+-		filename,
++		Tele::AutoDownloadFileName(
++			_owner,
++			origin,
++			filename,
++			(loadFromCloud == LoadFromCloudOrLocal)),
+ 		loadFromCloud,
+ 		true);
+ }
+diff --git a/Telegram/SourceFiles/data/data_file_click_handler.cpp b/Telegram/SourceFiles/data/data_file_click_handler.cpp
+index eed0e95b34b1e08c97a2979efe00c4c0bef282e6..6ae47f2ec77cc91d6e60c40c3979732e1837dcfc 100644
+--- a/Telegram/SourceFiles/data/data_file_click_handler.cpp
++++ b/Telegram/SourceFiles/data/data_file_click_handler.cpp
+@@ -16,6 +16,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "data/data_photo.h"
+ #include "data/data_session.h"
+ #include "main/main_session.h"
++#include "tele/tele_download_folders.h"
+ 
+ FileClickHandler::FileClickHandler(FullMsgId context)
+ : _context(context) {
+@@ -93,6 +94,7 @@ void DocumentSaveClickHandler::Save(
+ 		// If we call file dialog synchronously, it will stop
+ 		// background thread timers from working which would
+ 		// stop audio playback in voice chats / live streams.
++		const auto chat = Tele::DownloadChat(origin);
+ 		if (mode != Mode::ToNewFile && data->saveFromDataSilent()) {
+ 			if (started) {
+ 				started();
+diff --git a/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp b/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
+index e95996c8be726d9420bdd6a05d9ee5850388e567..ee38c222c7453b8fd480425a6c9ae70cdb937adb 100644
+--- a/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
++++ b/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
+@@ -121,6 +121,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "styles/style_media_view.h"
+ #include "styles/style_menu_icons.h"
+ #include "styles/style_ttl_media.h"
++#include "tele/tele_download_folders.h"
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_options.h"
+ #include "tele/tele_protected.h"
+@@ -3706,6 +3707,10 @@ void OverlayWidget::downloadMedia() {
+ 	} else {
+ 		path = Core::App().settings().downloadPath();
+ 	}
++	path = Tele::ChatDownloadPath(
++		session,
++		_message ? _message->fullId().peer : PeerId(),
++		path);
+ 	if (path.isEmpty()) return;
+ 	QString toName;
+ 	if (_document) {
+diff --git a/Telegram/SourceFiles/menu/menu_item_download_files.cpp b/Telegram/SourceFiles/menu/menu_item_download_files.cpp
+index 47025cce096c80b2c5f0e15a54c457a03e0d89dd..42007ecafa96ff05f71164da4613e021df8475b7 100644
+--- a/Telegram/SourceFiles/menu/menu_item_download_files.cpp
++++ b/Telegram/SourceFiles/menu/menu_item_download_files.cpp
+@@ -24,6 +24,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "lang/lang_keys.h"
+ #include "main/main_session.h"
+ #include "storage/storage_account.h"
++#include "tele/tele_download_folders.h"
+ #include "tele/tele_protected.h"
+ #include "ui/toast/toast.h"
+ #include "ui/widgets/popup_menu.h"
+@@ -84,11 +85,17 @@ void AddAction(
+ 		const auto downloadPath = folderPath.isEmpty()
+ 			? Core::App().settings().downloadPath()
+ 			: folderPath;
+-		const auto path = downloadPath.isEmpty()
++		const auto resolved = downloadPath.isEmpty()
+ 			? File::DefaultDownloadPath(session)
+ 			: (downloadPath == FileDialog::Tmp())
+ 			? session->local().tempDirectory()
+ 			: downloadPath;
++		const auto path = (folderPath.isEmpty() && !photos.empty())
++			? Tele::ChatDownloadPath(
++				session,
++				photos.front().second.peer,
++				resolved)
++			: resolved;
+ 		if (path.isEmpty()) {
+ 			return;
+ 		}
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 0c085528d524060168dfe826f00c579d6decebb1..c5792c7673b2c4cfe118da1214c2df037e3c1aba 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -2101,6 +2101,12 @@ void FillChats(SectionBuilder &builder) {
+ 	AddOptionToggle(builder, ::Tele::kOptionParallelUploads);
+ 	AddOptionToggle(builder, ::Tele::kOptionHdPhotos);
+ 	AddGroupDivider(builder);
++	AddGroupTitle(builder, u"Downloads"_q);
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionDownloadsPerChat,
++		{ u"directory"_q, u"path"_q, u"files"_q });
++	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Message field"_q);
+ 	AddOptionToggle(
+ 		builder,
+diff --git a/Telegram/SourceFiles/storage/file_upload.cpp b/Telegram/SourceFiles/storage/file_upload.cpp
+index 84a288ae5fb0988e5c45ec9f2baee7a05f8868fd..8718447c6fef9823fee82463a1ee06d731386f08 100644
+--- a/Telegram/SourceFiles/storage/file_upload.cpp
++++ b/Telegram/SourceFiles/storage/file_upload.cpp
+@@ -30,6 +30,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "storage/storage_folder_archive.h"
+ #include "ui/image/image_location_factory.h"
+ #include "ui/toast/toast.h"
++#include "tele/tele_download_folders.h"
+ #include "tele/tele_uploads.h"
+ 
+ #include <QtCore/QFileInfo>
+@@ -370,6 +371,7 @@ void Uploader::upload(
+ 			&& !document->forbidsFileSave()
+ 			&& !document->useStreamingLoader()
+ 			&& Core::App().canSaveFileWithoutAskingForPath()) {
++			const auto chat = Tele::DownloadChat(itemId.peer);
+ 			const auto path = DocumentFileNameForSave(document);
+ 			if (!path.isEmpty()) {
+ 				auto f = QFile(path);
+diff --git a/Telegram/SourceFiles/tele/tele_download_folders.cpp b/Telegram/SourceFiles/tele/tele_download_folders.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..62f39881132d32c2735ca4b7c3a94d623dd8faf2
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_download_folders.cpp
+@@ -0,0 +1,384 @@
++#include "tele/tele_download_folders.h"
++
++#include "base/weak_ptr.h"
++#include "core/application.h"
++#include "core/core_settings.h"
++#include "core/file_utilities.h"
++#include "data/data_document.h"
++#include "data/data_file_origin.h"
++#include "data/data_peer.h"
++#include "data/data_session.h"
++#include "lang/lang_keys.h"
++#include "main/main_session.h"
++#include "mainwindow.h"
++#include "storage/details/storage_file_utilities.h"
++#include "storage/storage_account.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_options.h"
++#include "ui/widgets/menu/menu_add_action_callback.h"
++#include "ui/widgets/popup_menu.h"
++#include "window/window_controller.h"
++#include "window/window_session_controller.h"
++#include "styles/style_menu_icons.h"
++
++#include <QtCore/QDir>
++#include <QtCore/QUrl>
++#include <QtGui/QDesktopServices>
++
++namespace Tele {
++namespace {
++
++using namespace Storage::details;
++
++constexpr auto kMagic = quint32(0x7E1ED0F1);
++constexpr auto kVersion = qint32(1);
++constexpr auto kMaxEntries = quint32(65536);
++constexpr auto kMaxPathLength = 4096;
++constexpr auto kMaxNameLength = 64;
++constexpr auto kShownPathLength = 48;
++
++PeerId CurrentChat;
++
++class Store final {
++public:
++	explicit Store(not_null<Main::Session*> session);
++	~Store();
++
++	[[nodiscard]] static Store &Get(not_null<Main::Session*> session);
++
++	[[nodiscard]] QString folder(PeerId peer) const;
++	void setFolder(PeerId peer, const QString &path);
++
++private:
++	[[nodiscard]] static base::flat_map<
++		not_null<Main::Session*>,
++		not_null<Store*>> &Registry();
++
++	[[nodiscard]] QString directory() const;
++	void read();
++	void write() const;
++
++	const not_null<Main::Session*> _session;
++	base::flat_map<PeerId, QString> _folders;
++
++};
++
++Store::Store(not_null<Main::Session*> session)
++: _session(session) {
++	Registry().emplace(session, this);
++	read();
++}
++
++Store::~Store() {
++	Registry().remove(_session);
++}
++
++base::flat_map<
++		not_null<Main::Session*>,
++		not_null<Store*>> &Store::Registry() {
++	static auto result = base::flat_map<
++		not_null<Main::Session*>,
++		not_null<Store*>>();
++	return result;
++}
++
++Store &Store::Get(not_null<Main::Session*> session) {
++	const auto &registry = Registry();
++	const auto i = registry.find(session);
++	return (i != end(registry))
++		? *i->second
++		: *session->lifetime().make_state<Store>(session);
++}
++
++QString Store::folder(PeerId peer) const {
++	const auto i = _folders.find(peer);
++	return (i != end(_folders)) ? i->second : QString();
++}
++
++void Store::setFolder(PeerId peer, const QString &path) {
++	if (path.isEmpty()) {
++		if (!_folders.remove(peer)) {
++			return;
++		}
++	} else if (folder(peer) == path) {
++		return;
++	} else {
++		_folders[peer] = path;
++	}
++	write();
++}
++
++QString Store::directory() const {
++	const auto support = _session->local().supportModePath();
++	return QFileInfo(support).absolutePath() + '/';
++}
++
++void Store::read() {
++	auto file = FileReadDescriptor();
++	const auto key = _session->local().peekLegacyLocalKey();
++	if (!key
++		|| !ReadEncryptedFile(
++			file,
++			u"tele_download_folders"_q,
++			directory(),
++			key)) {
++		return;
++	}
++	auto magic = quint32();
++	auto version = qint32();
++	auto owner = quint64();
++	auto count = quint32();
++	file.stream >> magic >> version >> owner >> count;
++	if (file.stream.status() != QDataStream::Ok
++		|| magic != kMagic
++		|| version != kVersion
++		|| owner != _session->uniqueId()
++		|| count > kMaxEntries) {
++		return;
++	}
++	auto folders = base::flat_map<PeerId, QString>();
++	for (auto i = quint32(); i != count; ++i) {
++		auto peer = quint64();
++		auto path = QString();
++		file.stream >> peer >> path;
++		if (file.stream.status() != QDataStream::Ok) {
++			return;
++		} else if (peer && !path.isEmpty() && path.size() <= kMaxPathLength) {
++			folders.emplace(PeerId(PeerIdHelper(peer)), path);
++		}
++	}
++	_folders = std::move(folders);
++}
++
++void Store::write() const {
++	const auto key = _session->local().peekLegacyLocalKey();
++	if (!key) {
++		return;
++	}
++	auto size = sizeof(quint32) * 3 + sizeof(quint64);
++	for (const auto &[peer, path] : _folders) {
++		size += sizeof(quint64) + sizeof(quint32);
++		size += path.size() * sizeof(ushort);
++	}
++	auto data = EncryptedDescriptor(size);
++	data.stream
++		<< kMagic
++		<< kVersion
++		<< quint64(_session->uniqueId())
++		<< quint32(_folders.size());
++	for (const auto &[peer, path] : _folders) {
++		data.stream << quint64(peer.value) << path;
++	}
++	auto file = FileWriteDescriptor(u"tele_download_folders"_q, directory());
++	file.writeEncrypted(data, key);
++}
++
++[[nodiscard]] QString WithSlash(const QString &path) {
++	return (path.isEmpty() || path.endsWith('/')) ? path : (path + '/');
++}
++
++[[nodiscard]] QString WithoutSlash(const QString &path) {
++	return path.endsWith('/') ? path.chopped(1) : path;
++}
++
++[[nodiscard]] bool IsReservedName(const QString &name) {
++	const auto base = name.section('.', 0, 0).trimmed().toUpper();
++	if (base == u"CON"_q
++		|| base == u"PRN"_q
++		|| base == u"AUX"_q
++		|| base == u"NUL"_q) {
++		return true;
++	}
++	return (base.size() == 4)
++		&& (base.startsWith(u"COM"_q) || base.startsWith(u"LPT"_q))
++		&& (base[3] >= QChar('1') && base[3] <= QChar('9'));
++}
++
++[[nodiscard]] QString SanitizeName(const QString &name) {
++	const auto illegal = u"<>:\"/\\|?*"_q;
++	auto result = QString();
++	result.reserve(name.size());
++	for (const auto &ch : name) {
++		const auto category = ch.category();
++		if (ch.unicode() < 0x20
++			|| category == QChar::Other_Control
++			|| category == QChar::Other_Format
++			|| illegal.contains(ch)) {
++			continue;
++		}
++		result.append(ch);
++	}
++	result = result.simplified();
++	if (result.size() > kMaxNameLength) {
++		result.truncate(kMaxNameLength);
++		if (result.at(result.size() - 1).isHighSurrogate()) {
++			result.chop(1);
++		}
++	}
++	auto from = 0;
++	while (from < result.size() && result[from] == QChar('.')) {
++		++from;
++	}
++	auto till = result.size();
++	while (till > from
++		&& (result[till - 1] == QChar('.')
++			|| result[till - 1] == QChar(' '))) {
++		--till;
++	}
++	result = result.mid(from, till - from).trimmed();
++	return IsReservedName(result) ? (result + '_') : result;
++}
++
++[[nodiscard]] QString ChatFolderName(
++		not_null<Main::Session*> session,
++		PeerId peer) {
++	const auto loaded = session->data().peerLoaded(peer);
++	const auto name = loaded ? SanitizeName(loaded->name()) : QString();
++	return name.isEmpty()
++		? QString::number(int64(peer.value & PeerId::kChatTypeMask))
++		: name;
++}
++
++[[nodiscard]] QString CustomFolder(
++		not_null<Main::Session*> session,
++		PeerId peer) {
++	const auto path = Store::Get(session).folder(peer);
++	return (!path.isEmpty() && QDir().mkpath(path)) ? path : QString();
++}
++
++[[nodiscard]] QString BaseDownloadPath(not_null<Main::Session*> session) {
++	const auto path = Core::App().settings().downloadPath();
++	return path.isEmpty()
++		? File::DefaultDownloadPath(session)
++		: (path == FileDialog::Tmp())
++		? session->local().tempDirectory()
++		: path;
++}
++
++void ChooseFolder(
++		not_null<Window::SessionController*> controller,
++		PeerId peer) {
++	const auto session = &controller->session();
++	const auto current = Store::Get(session).folder(peer);
++	const auto initial = current.isEmpty()
++		? BaseDownloadPath(session)
++		: current;
++	FileDialog::GetFolder(
++		controller->window().widget().get(),
++		tr::lng_download_path_choose(tr::now),
++		WithoutSlash(initial),
++		crl::guard(session, [=](QString &&result) {
++			if (!result.isEmpty()) {
++				Store::Get(session).setFolder(peer, WithSlash(result));
++			}
++		}));
++}
++
++[[nodiscard]] QString ShownPath(const QString &path) {
++	const auto native = QDir::toNativeSeparators(WithoutSlash(path));
++	if (native.size() <= kShownPathLength) {
++		return native;
++	}
++	const auto tail = kShownPathLength * 2 / 3;
++	const auto head = kShownPathLength - tail - 1;
++	return native.left(head) + QChar(0x2026) + native.right(tail);
++}
++
++} // namespace
++
++DownloadChat::DownloadChat(PeerId peer)
++: _was(std::exchange(CurrentChat, peer)) {
++}
++
++DownloadChat::DownloadChat(const Data::FileOrigin &origin)
++: DownloadChat([&] {
++	const auto message = std::get_if<Data::FileOriginMessage>(&origin.data);
++	return message ? message->peer : PeerId();
++}()) {
++}
++
++DownloadChat::~DownloadChat() {
++	CurrentChat = _was;
++}
++
++QString ChatDownloadPath(
++		not_null<Main::Session*> session,
++		const QString &path) {
++	return ChatDownloadPath(session, CurrentChat, path);
++}
++
++QString ChatDownloadPath(
++		not_null<Main::Session*> session,
++		PeerId peer,
++		const QString &path) {
++	if (!peer || path.isEmpty()) {
++		return path;
++	}
++	const auto custom = CustomFolder(session, peer);
++	if (!custom.isEmpty()) {
++		return custom;
++	} else if (!DownloadsPerChat()
++		|| (WithSlash(path) == WithSlash(session->local().tempDirectory()))) {
++		return path;
++	}
++	return WithSlash(path) + ChatFolderName(session, peer) + '/';
++}
++
++QString AutoDownloadFileName(
++		not_null<DocumentData*> document,
++		const Data::FileOrigin &origin,
++		const QString &filename,
++		bool fromCloud) {
++	if (filename.isEmpty() || !fromCloud) {
++		return filename;
++	}
++	const auto chat = DownloadChat(origin);
++	const auto session = &document->session();
++	const auto applies = CurrentChat
++		&& (DownloadsPerChat()
++			|| !Store::Get(session).folder(CurrentChat).isEmpty());
++	return applies ? DocumentFileNameForSave(document) : filename;
++}
++
++void AddDownloadFolderAction(
++		not_null<Window::SessionController*> controller,
++		PeerData *peer,
++		const Ui::Menu::MenuCallback &addAction) {
++	if (!peer) {
++		return;
++	}
++	const auto id = peer->id;
++	const auto current = Store::Get(&peer->session()).folder(id);
++	const auto weak = base::make_weak(controller);
++	const auto choose = [=] {
++		if (const auto strong = weak.get()) {
++			ChooseFolder(strong, id);
++		}
++	};
++	const auto text = Lower(u"Download folder"_q);
++	if (current.isEmpty()) {
++		addAction(text + QChar(0x2026), choose, &st::menuIconDownload);
++		return;
++	}
++	addAction({
++		.text = text,
++		.handler = nullptr,
++		.icon = &st::menuIconDownload,
++		.fillSubmenu = [=](not_null<Ui::PopupMenu*> menu) {
++			menu->addAction(ShownPath(current), [=] {
++				QDesktopServices::openUrl(QUrl::fromLocalFile(current));
++			}, &st::menuIconShowInFolder);
++			menu->addAction(
++				Lower(u"Change folder"_q) + QChar(0x2026),
++				choose,
++				&st::menuIconEdit);
++			menu->addAction(Lower(u"Reset"_q), [=] {
++				if (const auto strong = weak.get()) {
++					Store::Get(&strong->session()).setFolder(id, QString());
++				}
++			}, &st::menuIconRestore);
++		},
++	});
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_download_folders.h b/Telegram/SourceFiles/tele/tele_download_folders.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..245246dbea94955986118f03f044b5582497464c
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_download_folders.h
+@@ -0,0 +1,54 @@
++#pragma once
++
++class DocumentData;
++class PeerData;
++
++namespace Data {
++struct FileOrigin;
++} // namespace Data
++
++namespace Main {
++class Session;
++} // namespace Main
++
++namespace Ui::Menu {
++struct MenuCallback;
++} // namespace Ui::Menu
++
++namespace Window {
++class SessionController;
++} // namespace Window
++
++namespace Tele {
++
++class DownloadChat final {
++public:
++	explicit DownloadChat(PeerId peer);
++	explicit DownloadChat(const Data::FileOrigin &origin);
++	DownloadChat(const DownloadChat &) = delete;
++	DownloadChat &operator=(const DownloadChat &) = delete;
++	~DownloadChat();
++
++private:
++	PeerId _was;
++
++};
++
++[[nodiscard]] QString ChatDownloadPath(
++	not_null<Main::Session*> session,
++	const QString &path);
++[[nodiscard]] QString ChatDownloadPath(
++	not_null<Main::Session*> session,
++	PeerId peer,
++	const QString &path);
++[[nodiscard]] QString AutoDownloadFileName(
++	not_null<DocumentData*> document,
++	const Data::FileOrigin &origin,
++	const QString &filename,
++	bool fromCloud);
++void AddDownloadFolderAction(
++	not_null<Window::SessionController*> controller,
++	PeerData *peer,
++	const Ui::Menu::MenuCallback &addAction);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 268660aa8c87cbd5f38c2461dcc237524de95ba1..0e7f669847b82ef057f45e8156cc14cc64c8e0c7 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -111,6 +111,7 @@ const char kOptionConfirmGifs[] = "tele-confirm-gifs";
+ const char kOptionConfirmVoice[] = "tele-confirm-voice";
+ const char kOptionPunctualScheduled[] = "tele-punctual-scheduled";
+ const char kOptionHdPhotos[] = "tele-hd-photos";
++const char kOptionDownloadsPerChat[] = "tele-downloads-per-chat";
+ const char kOptionChatBackgrounds[] = "tele-chat-backgrounds";
+ const char kOptionUsernameAliases[] = "tele-username-aliases";
+ const char kOptionNoPhoneInHeader[] = "tele-no-phone-in-header";
+@@ -776,6 +777,11 @@ base::options::toggle HdPhotosOption({
+ 	.defaultValue = true,
+ });
+ 
++base::options::toggle DownloadsPerChatOption({
++	.id = kOptionDownloadsPerChat,
++	.name = "Save downloads into a folder per chat",
++});
++
+ base::options::option<QString> ChatBackgroundsOption({
+ 	.id = kOptionChatBackgrounds,
+ 	.name = "Chat backgrounds",
+@@ -1712,6 +1718,10 @@ bool HdPhotos() {
+ 	return HdPhotosOption.value();
+ }
+ 
++bool DownloadsPerChat() {
++	return DownloadsPerChatOption.value();
++}
++
+ rpl::producer<> PunctualScheduledChanges() {
+ 	return PunctualScheduledOption.changes();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index e8333b7635d129b03caf9b9c2c286707a460a96e..7bf7ea49d66fa10a0f790942120c5466f04002b5 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -106,6 +106,7 @@ extern const char kOptionConfirmGifs[];
+ extern const char kOptionConfirmVoice[];
+ extern const char kOptionPunctualScheduled[];
+ extern const char kOptionHdPhotos[];
++extern const char kOptionDownloadsPerChat[];
+ extern const char kOptionChatBackgrounds[];
+ extern const char kOptionUsernameAliases[];
+ extern const char kOptionNoPhoneInHeader[];
+@@ -287,6 +288,7 @@ void SetMessageMenuLayout(const QString &value);
+ [[nodiscard]] bool ConfirmVoice();
+ [[nodiscard]] bool PunctualScheduled();
+ [[nodiscard]] bool HdPhotos();
++[[nodiscard]] bool DownloadsPerChat();
+ [[nodiscard]] rpl::producer<> PunctualScheduledChanges();
+ void SetChatBackgrounds(const QString &value);
+ [[nodiscard]] rpl::producer<QString> ChatBackgroundsValue();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index f15a9e11a419adc5e5bdbc5af4a7da0b85196bae..e1793848b6fd158c2d4323e94159b8d2a809641e 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -185,6 +185,7 @@ struct Spec {
+ 		Toggle(kOptionConfirmVoice),
+ 		Toggle(kOptionPunctualScheduled),
+ 		Toggle(kOptionHdPhotos),
++		Toggle(kOptionDownloadsPerChat),
+ 		Toggle(kOptionDockedAttachments),
+ 		Toggle(kOptionDockedGrid),
+ 		Toggle(kOptionNoPhoneInHeader),
+diff --git a/Telegram/SourceFiles/window/window_peer_menu.cpp b/Telegram/SourceFiles/window/window_peer_menu.cpp
+index 33c1eef43281847442ef80963525db20ce379c71..fedf0e5e2caf45938a666912bb1c650f4b98d6c4 100644
+--- a/Telegram/SourceFiles/window/window_peer_menu.cpp
++++ b/Telegram/SourceFiles/window/window_peer_menu.cpp
+@@ -137,6 +137,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_changelog_chat.h"
+ #include "tele/tele_chat_backgrounds.h"
+ #include "tele/tele_deleted_section.h"
++#include "tele/tele_download_folders.h"
+ #include "tele/tele_ghost.h"
+ #include "tele/tele_ignored.h"
+ #include "tele/tele_jump_to_first.h"
+@@ -2035,6 +2036,7 @@ void Filler::fillHistoryActions() {
+ 	addCreateTodoList();
+ 	addThemeEdit();
+ 	Tele::AddChatBackgroundAction(_controller, _peer, _addAction);
++	Tele::AddDownloadFolderAction(_controller, _peer, _addAction);
+ 	addToggleNoForwards();
+ 	addViewDiscussion();
+ 	addDirectMessages();

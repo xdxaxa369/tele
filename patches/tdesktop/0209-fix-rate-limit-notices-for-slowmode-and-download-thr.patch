@@ -1,0 +1,283 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 4 Oct 2026 11:21:01 +0300
+Subject: [PATCH] fix: rate limit notices for slowmode and download throttling
+
+---
+ Telegram/SourceFiles/mtproto/mtp_instance.cpp | 13 +++-
+ .../SourceFiles/settings/settings_tele.cpp    | 10 ++-
+ Telegram/SourceFiles/tele/tele_flood_wait.h   |  1 +
+ Telegram/SourceFiles/tele/tele_options.cpp    | 11 ++++
+ Telegram/SourceFiles/tele/tele_options.h      |  2 +
+ .../SourceFiles/tele/tele_rate_limits.cpp     | 65 ++++++++++++++-----
+ .../SourceFiles/tele/tele_settings_io.cpp     |  1 +
+ 7 files changed, 81 insertions(+), 22 deletions(-)
+
+diff --git a/Telegram/SourceFiles/mtproto/mtp_instance.cpp b/Telegram/SourceFiles/mtproto/mtp_instance.cpp
+index 62e836d6d83b321f99af2d4154270a6f3e2090bb..f08de0fa1b47d6ba66bfc4d4f71900beb626c5e8 100644
+--- a/Telegram/SourceFiles/mtproto/mtp_instance.cpp
++++ b/Telegram/SourceFiles/mtproto/mtp_instance.cpp
+@@ -200,7 +200,11 @@ private:
+ 		const std::vector<mtpRequestId> &waiters,
+ 		const Error &error);
+ 	bool onErrorDefault(const Error &error, const Response &response);
+-	void teleFloodEvent(mtpRequestId requestId, int seconds, bool resent);
++	void teleFloodEvent(
++		mtpRequestId requestId,
++		int seconds,
++		bool resent,
++		const QString &error = QString());
+ 
+ 	void unpaused();
+ 
+@@ -601,7 +605,8 @@ rpl::producer<Tele::FloodWait> Instance::Private::teleFloodWaits() const {
+ void Instance::Private::teleFloodEvent(
+ 		mtpRequestId requestId,
+ 		int seconds,
+-		bool resent) {
++		bool resent,
++		const QString &error) {
+ 	if (!requestId || seconds < 0) {
+ 		return;
+ 	}
+@@ -622,6 +627,7 @@ void Instance::Private::teleFloodEvent(
+ 		.request = request,
+ 		.seconds = seconds,
+ 		.resent = resent,
++		.error = error,
+ 	});
+ }
+ 
+@@ -1317,7 +1323,8 @@ bool Instance::Private::rpcErrorOccured(
+ 	teleFloodEvent(
+ 		response.requestId,
+ 		Tele::FloodWaitSeconds(error.type()),
+-		false);
++		false,
++		error.type());
+ 	if (IsDefaultHandledError(error)) {
+ 		const auto guard = QPointer<Instance>(_instance);
+ 		if (onFail && onFail(error, response)) {
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 9a2da83000d996129d292553a695fb18a4f00046..d9e85da0460c684b7da8f73ab5d3a7ade4c288b4 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3104,8 +3104,8 @@ void FillNotifications(SectionBuilder &builder) {
+ 		[&] {
+ 			AddOptionToggle(
+ 				builder,
+-				::Tele::kOptionNoticesLimits,
+-				{ u"flood"_q, u"wait"_q, u"slow mode"_q, u"countdown"_q },
++				::Tele::kOptionNoticesLogLimits,
++				{ u"flood"_q, u"wait"_q, u"history"_q },
+ 				::Tele::kOptionNotices);
+ 			AddOptionToggle(
+ 				builder,
+@@ -3114,6 +3114,12 @@ void FillNotifications(SectionBuilder &builder) {
+ 				::Tele::kOptionNotices);
+ 		});
+ 	AddGroupDivider(builder);
++	AddGroupTitle(builder, u"Rate limits"_q);
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionNoticesLimits,
++		{ u"flood"_q, u"wait"_q, u"countdown"_q });
++	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Unread counters"_q);
+ 	AddOptionToggle(
+ 		builder,
+diff --git a/Telegram/SourceFiles/tele/tele_flood_wait.h b/Telegram/SourceFiles/tele/tele_flood_wait.h
+index 3c0151706e60d19760b371726ad70ba0c26f0fcc..c7a69a8a262f4f26464230c69d8f56a8fb1bc3c5 100644
+--- a/Telegram/SourceFiles/tele/tele_flood_wait.h
++++ b/Telegram/SourceFiles/tele/tele_flood_wait.h
+@@ -7,6 +7,7 @@ struct FloodWait {
+ 	mtpTypeId request = 0;
+ 	int seconds = 0;
+ 	bool resent = false;
++	QString error;
+ };
+ 
+ [[nodiscard]] int FloodWaitSeconds(const QString &error);
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index de890057a4767bb6f30983ede88ade06cecec7d2..c19bb977d4677ce9278953e5f7fe7c5a963290d6 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -136,6 +136,7 @@ const char kOptionSilentPerChat[] = "tele-silent-per-chat";
+ const char kOptionOnlineNotify[] = "tele-online-notify";
+ const char kOptionNotices[] = "tele-notices";
+ const char kOptionNoticesLimits[] = "tele-notices-limits";
++const char kOptionNoticesLogLimits[] = "tele-notices-log-limits";
+ const char kOptionNoticesTeleToasts[] = "tele-notices-tele-toasts";
+ const char kOptionSilenceChats[] = "tele-silence-chats";
+ const char kOptionMuteFolders[] = "tele-mute-folders";
+@@ -1006,6 +1007,12 @@ base::options::toggle NoticesLimitsOption({
+ 	.defaultValue = false,
+ });
+ 
++base::options::toggle NoticesLogLimitsOption({
++	.id = kOptionNoticesLogLimits,
++	.name = "Log rate limits",
++	.defaultValue = true,
++});
++
+ base::options::toggle NoticesTeleToastsOption({
+ 	.id = kOptionNoticesTeleToasts,
+ 	.name = "Log tele toasts",
+@@ -2415,6 +2422,10 @@ bool NoticesLimits() {
+ 	return NoticesLimitsOption.value();
+ }
+ 
++bool NoticesLogLimits() {
++	return NoticesLogLimitsOption.value();
++}
++
+ bool NoticesTeleToasts() {
+ 	return NoticesTeleToastsOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 61d6150a06fa183db6631a2ff054dc20b8604f2f..f74e186cd0e664a7c3e5720997c287a33d6aef19 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -131,6 +131,7 @@ extern const char kOptionSilentPerChat[];
+ extern const char kOptionOnlineNotify[];
+ extern const char kOptionNotices[];
+ extern const char kOptionNoticesLimits[];
++extern const char kOptionNoticesLogLimits[];
+ extern const char kOptionNoticesTeleToasts[];
+ extern const char kOptionSilenceChats[];
+ extern const char kOptionMuteFolders[];
+@@ -396,6 +397,7 @@ void ClearMessageMenuLegacy();
+ [[nodiscard]] bool NoticesCentre();
+ [[nodiscard]] rpl::producer<bool> NoticesCentreValue();
+ [[nodiscard]] bool NoticesLimits();
++[[nodiscard]] bool NoticesLogLimits();
+ [[nodiscard]] bool NoticesTeleToasts();
+ [[nodiscard]] bool SilenceChats();
+ [[nodiscard]] bool MuteFolders();
+diff --git a/Telegram/SourceFiles/tele/tele_rate_limits.cpp b/Telegram/SourceFiles/tele/tele_rate_limits.cpp
+index c77abaea159bb771a164495f5a4f46816a8da3c8..f2a1f08775d42348876d2996754d0fff5ed2b237 100644
+--- a/Telegram/SourceFiles/tele/tele_rate_limits.cpp
++++ b/Telegram/SourceFiles/tele/tele_rate_limits.cpp
+@@ -92,6 +92,30 @@ struct BarState {
+ 	return Action::Other;
+ }
+ 
++[[nodiscard]] bool Transfer(mtpTypeId request) {
++	switch (request) {
++	case mtpc_upload_getFile:
++	case mtpc_upload_getWebFile:
++	case mtpc_upload_getCdnFile:
++	case mtpc_upload_getFileHashes:
++	case mtpc_upload_getCdnFileHashes:
++	case mtpc_upload_reuploadCdnFile:
++	case mtpc_upload_saveFilePart:
++	case mtpc_upload_saveBigFilePart:
++		return true;
++	}
++	return false;
++}
++
++[[nodiscard]] bool Tracked(const FloodWait &event) {
++	if (event.error.startsWith(u"SLOWMODE_WAIT_"_q)) {
++		return false;
++	} else if (event.error.startsWith(u"FLOOD_PREMIUM_WAIT_"_q)) {
++		return !Transfer(event.request);
++	}
++	return true;
++}
++
+ [[nodiscard]] QString Duration(int seconds) {
+ 	if (seconds >= 3600) {
+ 		const auto minutes = (seconds % 3600) / 60;
+@@ -156,8 +180,12 @@ struct BarState {
+ 	return nullptr;
+ }
+ 
+-[[nodiscard]] bool Enabled() {
+-	return NoticesCentre() && NoticesLimits();
++[[nodiscard]] bool Shown() {
++	return NoticesLimits();
++}
++
++[[nodiscard]] bool Logged() {
++	return NoticesCentre() && NoticesLogLimits();
+ }
+ 
+ class RateLimits final {
+@@ -232,7 +260,7 @@ rpl::producer<> RateLimits::barChanges() const {
+ }
+ 
+ std::optional<BarState> RateLimits::bar() const {
+-	if (!Enabled()) {
++	if (!Shown()) {
+ 		return std::nullopt;
+ 	}
+ 	const auto now = crl::now();
+@@ -272,7 +300,9 @@ void RateLimits::dismissBar() {
+ }
+ 
+ void RateLimits::wait(const FloodWait &event) {
+-	if (!Enabled() || event.seconds <= 0) {
++	if ((!Shown() && !Logged())
++		|| event.seconds <= 0
++		|| !Tracked(event)) {
+ 		return;
+ 	}
+ 	const auto action = Classify(event.request);
+@@ -306,12 +336,14 @@ void RateLimits::wait(const FloodWait &event) {
+ 	if (event.requestId) {
+ 		i->requests.emplace(event.requestId);
+ 	}
+-	log(*i);
++	if (Logged()) {
++		log(*i);
++	}
+ 	const auto wait = i->deadline - i->started;
+-	if (wait >= kToastFrom * crl::time(1000)) {
++	if (Shown() && wait >= kToastFrom * crl::time(1000)) {
+ 		toast(*i, now);
+ 	}
+-	if (wait >= kBarFrom * crl::time(1000)) {
++	if (Shown() && wait >= kBarFrom * crl::time(1000)) {
+ 		_barChanges.fire({});
+ 	}
+ 	if (!_timer.isActive()) {
+@@ -368,17 +400,16 @@ void RateLimits::finish(const Limit &limit) {
+ 		strong->hideAnimated();
+ 	}
+ 	_barChanges.fire({});
+-	if (!Enabled()) {
+-		return;
+-	}
+ 	const auto total = Seconds(limit.deadline - limit.started);
+-	Notify(_session, {
+-		.kind = NoticeKind::Limit,
+-		.key = u"limit-end:"_q + limit.episode + ':' + limit.key,
+-		.title = Again(limit),
+-		.text = { Lower(u"After %1"_q).arg(Duration(total)) },
+-	});
+-	if (total >= kExpiryToastFrom) {
++	if (Logged()) {
++		Notify(_session, {
++			.kind = NoticeKind::Limit,
++			.key = u"limit-end:"_q + limit.episode + ':' + limit.key,
++			.title = Again(limit),
++			.text = { Lower(u"After %1"_q).arg(Duration(total)) },
++		});
++	}
++	if (Shown() && total >= kExpiryToastFrom) {
+ 		if (const auto window = _session->tryResolveWindow()) {
+ 			window->showToast(Again(limit));
+ 		}
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index f682fca37185ccdf2103fd16bce0d0b4c710180d..3fe3080f84747914a73a275691ae394500e6404e 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -213,6 +213,7 @@ struct Spec {
+ 		Toggle(kOptionOnlineNotify),
+ 		Toggle(kOptionNotices),
+ 		Toggle(kOptionNoticesLimits),
++		Toggle(kOptionNoticesLogLimits),
+ 		Toggle(kOptionNoticesTeleToasts),
+ 		Toggle(kOptionSilenceChats),
+ 		Toggle(kOptionMuteFolders),

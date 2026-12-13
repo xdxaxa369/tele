@@ -1,0 +1,325 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 15 Nov 2026 00:52:53 +0300
+Subject: [PATCH] feat: strip invisible links when copying
+
+---
+ Telegram/CMakeLists.txt                       |  2 +
+ Telegram/Resources/tele/translations/ru.json  |  1 +
+ Telegram/Resources/tele/translations/uk.json  |  1 +
+ Telegram/SourceFiles/core/ui_integration.cpp  |  8 ++
+ Telegram/SourceFiles/core/ui_integration.h    |  4 +
+ .../iv/iv_rich_message_html_export.cpp        |  2 +
+ .../SourceFiles/settings/settings_tele.cpp    |  4 +
+ Telegram/SourceFiles/tele/tele_copy_links.cpp | 94 +++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_copy_links.h   | 17 ++++
+ Telegram/SourceFiles/tele/tele_options.cpp    | 10 ++
+ Telegram/SourceFiles/tele/tele_options.h      |  2 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |  1 +
+ 12 files changed, 146 insertions(+)
+ create mode 100644 Telegram/SourceFiles/tele/tele_copy_links.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_copy_links.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index cb25ec602af074270be1ae659b98c91e1fe1170d..8c91fec304de24710f4b9aadde68debd2b1e03a0 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3354,6 +3354,8 @@ PRIVATE
+     tele/tele_launch_flags.h
+     tele/tele_links.cpp
+     tele/tele_links.h
++    tele/tele_copy_links.cpp
++    tele/tele_copy_links.h
+     tele/tele_list_dates.cpp
+     tele/tele_list_dates.h
+     tele/tele_list_previews.cpp
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index 374d5c29a09b9ad1774f5bb9b7ac3d4f9bd6cede..adf66b8a7e2f99d22cd4c2979c1a4a1f320de109 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -1701,6 +1701,7 @@
+ 		"Remove from my models": "Убрать из моих моделей",
+ 		"Remove from sale": "Снять с продажи",
+ 		"Remove from this device": "Удалить с этого устройства",
++		"Remove invisible links when copying": "Удалять невидимые ссылки при копировании",
+ 		"Remove my messages": "Удалить мои сообщения",
+ 		"Remove row": "Удалить ряд",
+ 		"Remove the hidden mark": "Снять отметку «скрыт»",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index dcb4855f9600412fa5bb1feabbb818d583f50ea7..24446c663b8fd453531e101711857559ae794a4f 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -1701,6 +1701,7 @@
+ 		"Remove from my models": "Прибрати з моїх моделей",
+ 		"Remove from sale": "Зняти з продажу",
+ 		"Remove from this device": "Видалити з цього пристрою",
++		"Remove invisible links when copying": "Видаляти невидимі посилання під час копіювання",
+ 		"Remove my messages": "Видалити мої повідомлення",
+ 		"Remove row": "Видалити ряд",
+ 		"Remove the hidden mark": "Зняти позначку «прихований»",
+diff --git a/Telegram/SourceFiles/core/ui_integration.cpp b/Telegram/SourceFiles/core/ui_integration.cpp
+index 6327ece518aa4bc2cee2d447dc76dce2ea6608b3..8a5e7d57d9e5e85c3e21bc68a948d6c46c053ed4 100644
+--- a/Telegram/SourceFiles/core/ui_integration.cpp
++++ b/Telegram/SourceFiles/core/ui_integration.cpp
+@@ -38,6 +38,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "base/unixtime.h"
+ #include "tele/scripting/tele_script_hooks.h"
+ #include "tele/tele_app_links.h"
++#include "tele/tele_copy_links.h"
+ #include "tele/tele_invisible.h"
+ #include "tele/tele_links.h"
+ #include "styles/style_chat_helpers.h"
+@@ -571,6 +572,13 @@ bool UiIntegration::copyPreOnClick(const QVariant &context) {
+ 	return true;
+ }
+ 
++bool UiIntegration::skipLinkOnCopy(
++		const TextWithEntities &text,
++		int offset,
++		int length) {
++	return Tele::SkipLinkOnCopy(text, offset, length);
++}
++
+ rpl::producer<> UiIntegration::forcePopupMenuHideRequests() {
+ 	return Core::App().passcodeLockChanges() | rpl::to_empty;
+ }
+diff --git a/Telegram/SourceFiles/core/ui_integration.h b/Telegram/SourceFiles/core/ui_integration.h
+index 2878b772e6273addbfa02cb1a5e7f7d17c827cfa..d82f69c449e63746f64e7a051c3a5536deee8f07 100644
+--- a/Telegram/SourceFiles/core/ui_integration.h
++++ b/Telegram/SourceFiles/core/ui_integration.h
+@@ -63,6 +63,10 @@ public:
+ 		const QString &url,
+ 		const QVariant &context) override;
+ 	bool copyPreOnClick(const QVariant &context) override;
++	bool skipLinkOnCopy(
++		const TextWithEntities &text,
++		int offset,
++		int length) override;
+ 	rpl::producer<> forcePopupMenuHideRequests() override;
+ 	const Ui::Emoji::One *defaultEmojiVariant(
+ 		const Ui::Emoji::One *emoji) override;
+diff --git a/Telegram/SourceFiles/iv/iv_rich_message_html_export.cpp b/Telegram/SourceFiles/iv/iv_rich_message_html_export.cpp
+index 1d5a71ca56a361c47993f10407a03b3e58837618..60b14cfe6f62b9fe587b30ff67731b2afdae69c8 100644
+--- a/Telegram/SourceFiles/iv/iv_rich_message_html_export.cpp
++++ b/Telegram/SourceFiles/iv/iv_rich_message_html_export.cpp
+@@ -40,6 +40,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/widgets/popup_menu.h"
+ #include "ui/grouped_layout.h"
+ #include "window/window_session_controller.h"
++#include "tele/tele_copy_links.h"
+ 
+ #include "styles/style_chat.h"
+ #include "styles/style_chat_helpers.h"
+@@ -1544,6 +1545,7 @@ void SetRichBlocksClipboard(
+ 		TextUtilities::SetClipboardText(text);
+ 		return;
+ 	}
++	Tele::CleanCopiedLinks(slice);
+ 	const auto html = RichBlocksClipboardHtml(slice, session);
+ 	auto data = Editor::ClipboardBlockData();
+ 	data.blocks = std::move(slice.blocks);
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 77de80ac2b55d8b77c3e844d6220987389c57ce1..e4adf4a5a87e1356fb87f40f244e6f63a36f9051 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3424,6 +3424,10 @@ void FillMessages(SectionBuilder &builder) {
+ 	AddOptionToggle(builder, ::Tele::kOptionNoLinkWarning);
+ 	AddOptionToggle(builder, ::Tele::kOptionCleanOpenedLinks);
+ 	AddOptionToggle(builder, ::Tele::kOptionCleanSentLinks);
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionRemoveInvisibleCopyLinks,
++		{ u"clipboard"_q, u"spaces"_q, u"hidden"_q });
+ 	AddButtonChoice(
+ 		builder,
+ 		::Tele::kOptionLinkPreviews,
+diff --git a/Telegram/SourceFiles/tele/tele_copy_links.cpp b/Telegram/SourceFiles/tele/tele_copy_links.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..7d3ac2cc85ad50da316568a407d2541f7c9134cf
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_copy_links.cpp
+@@ -0,0 +1,94 @@
++#include "tele/tele_copy_links.h"
++
++#include "iv/iv_rich_page.h"
++#include "tele/tele_invisible.h"
++#include "tele/tele_options.h"
++
++namespace Tele {
++namespace {
++
++void CleanText(TextWithEntities &text) {
++	const auto skip = [&](const EntityInText &entity) {
++		return (entity.type() == EntityType::CustomUrl)
++			&& SkipLinkOnCopy(text, entity.offset(), entity.length());
++	};
++	const auto &entities = std::as_const(text.entities);
++	if (ranges::find_if(entities, skip) == entities.end()) {
++		return;
++	}
++	const auto original = text;
++	text.entities.erase(ranges::remove_if(
++		text.entities,
++		[&](const EntityInText &entity) {
++			return (entity.type() == EntityType::CustomUrl)
++				&& SkipLinkOnCopy(
++					original,
++					entity.offset(),
++					entity.length());
++		}), text.entities.end());
++}
++
++void CleanBlocks(std::vector<Iv::RichPage::Block> &blocks) {
++	for (auto &block : blocks) {
++		CleanText(block.text.text);
++		CleanText(block.caption.text);
++		CleanBlocks(block.blocks);
++		for (auto &item : block.listItems) {
++			CleanText(item.text.text);
++			CleanBlocks(item.blocks);
++		}
++		for (auto &row : block.tableRows) {
++			for (auto &cell : row.cells) {
++				CleanText(cell.text.text);
++			}
++		}
++		for (auto &button : block.buttons) {
++			CleanText(button.text.text);
++		}
++	}
++}
++
++} // namespace
++
++bool SkipLinkOnCopy(
++		const TextWithEntities &text,
++		int offset,
++		int length) {
++	if (!RemoveInvisibleCopyLinks()
++		|| offset < 0
++		|| length <= 0
++		|| offset > text.text.size()
++		|| length > text.text.size() - offset) {
++		return false;
++	}
++	const auto till = offset + length;
++	for (auto i = offset; i != till; ++i) {
++		auto ch = char32_t(text.text[i].unicode());
++		if (QChar::isHighSurrogate(ch)
++			&& i + 1 < till
++			&& text.text[i + 1].isLowSurrogate()) {
++			ch = QChar::surrogateToUcs4(text.text[i], text.text[i + 1]);
++			++i;
++		}
++		if (!IsInvisibleChar(ch)) {
++			return false;
++		}
++	}
++	for (const auto &entity : text.entities) {
++		if (EntityReplacesText(entity)
++			&& entity.validForText(text.text.size())
++			&& entity.offset() < till
++			&& entity.offset() + entity.length() > offset) {
++			return false;
++		}
++	}
++	return true;
++}
++
++void CleanCopiedLinks(Iv::RichPageBlocksSlice &slice) {
++	if (RemoveInvisibleCopyLinks()) {
++		CleanBlocks(slice.blocks);
++	}
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_copy_links.h b/Telegram/SourceFiles/tele/tele_copy_links.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..5671b7f5b7c46a974c96a7e7d1a6f79e58ad670c
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_copy_links.h
+@@ -0,0 +1,17 @@
++#pragma once
++
++struct TextWithEntities;
++
++namespace Iv {
++struct RichPageBlocksSlice;
++} // namespace Iv
++
++namespace Tele {
++
++[[nodiscard]] bool SkipLinkOnCopy(
++	const TextWithEntities &text,
++	int offset,
++	int length);
++void CleanCopiedLinks(Iv::RichPageBlocksSlice &slice);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 6eba5a7b6a9ad53c33f1b9479e20117f31ede783..feb5e4b95b62b33f7347bf3b52d5b6180c4235e3 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -51,6 +51,7 @@ const char kOptionOpenLinksInApps[] = "tele-open-links-in-apps";
+ const char kOptionAppLinks[] = "tele-app-links";
+ const char kOptionCleanOpenedLinks[] = "tele-clean-opened-links";
+ const char kOptionCleanSentLinks[] = "tele-clean-sent-links";
++const char kOptionRemoveInvisibleCopyLinks[] = "tele-remove-invisible-copy-links";
+ const char kOptionLinkPreviews[] = "tele-link-previews";
+ const char kOptionLinkPreviewMenu[] = "tele-link-preview-menu";
+ const char kOptionHideAllChats[] = "tele-hide-all-chats";
+@@ -569,6 +570,11 @@ base::options::toggle CleanSentLinksOption({
+ 		"captions you send.",
+ });
+ 
++base::options::toggle RemoveInvisibleCopyLinksOption({
++	.id = kOptionRemoveInvisibleCopyLinks,
++	.name = "Remove invisible links when copying",
++});
++
+ base::options::option<QString> LinkPreviewsOption({
+ 	.id = kOptionLinkPreviews,
+ 	.name = "Automatic link previews",
+@@ -2326,6 +2332,10 @@ bool CleanSentLinks() {
+ 	return CleanSentLinksOption.value();
+ }
+ 
++bool RemoveInvisibleCopyLinks() {
++	return RemoveInvisibleCopyLinksOption.value();
++}
++
+ QString LinkPreviews() {
+ 	return LinkPreviewsOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 4ab22bbe3edcdfc7e2ee128a92682673f642e381..9c44d5ef19e04190b2feff7226b411d806394d00 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -45,6 +45,7 @@ extern const char kOptionNoLinkWarning[];
+ extern const char kOptionAppLinks[];
+ extern const char kOptionCleanOpenedLinks[];
+ extern const char kOptionCleanSentLinks[];
++extern const char kOptionRemoveInvisibleCopyLinks[];
+ extern const char kOptionLinkPreviews[];
+ extern const char kOptionLinkPreviewMenu[];
+ extern const char kOptionHideAllChats[];
+@@ -340,6 +341,7 @@ void SetAppLinks(const QString &value);
+ [[nodiscard]] rpl::producer<QString> AppLinksValue();
+ [[nodiscard]] bool CleanOpenedLinks();
+ [[nodiscard]] bool CleanSentLinks();
++[[nodiscard]] bool RemoveInvisibleCopyLinks();
+ [[nodiscard]] QString LinkPreviews();
+ void SetLinkPreviews(const QString &value);
+ [[nodiscard]] rpl::producer<QString> LinkPreviewsValue();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index e5ab2fcd834c723c78d0a29f41a9df3692bd451a..4507a4bdf59ba710207524a40f9f8fea20bd60f2 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -151,6 +151,7 @@ struct Spec {
+ 		Toggle(kOptionNoLinkWarning),
+ 		Toggle(kOptionCleanOpenedLinks),
+ 		Toggle(kOptionCleanSentLinks),
++		Toggle(kOptionRemoveInvisibleCopyLinks),
+ 		Toggle(kOptionRewritePreviewOnly),
+ 		Toggle(kOptionHideAllChats),
+ 		Toggle(kOptionHideCommunities),

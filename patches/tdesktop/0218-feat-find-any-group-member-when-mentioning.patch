@@ -1,0 +1,383 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 4 Oct 2026 12:02:31 +0300
+Subject: [PATCH] feat: find any group member when mentioning
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ .../chat_helpers/field_autocomplete.cpp       |  17 ++
+ .../chat_helpers/field_autocomplete.h         |   8 +
+ .../history_view_compose_controls.cpp         |   1 +
+ .../SourceFiles/tele/tele_mention_search.cpp  | 164 ++++++++++++++++++
+ .../SourceFiles/tele/tele_mention_search.h    |  63 +++++++
+ 6 files changed, 255 insertions(+)
+ create mode 100644 Telegram/SourceFiles/tele/tele_mention_search.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_mention_search.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 0f467c078f81af19809ef071ff95f7718f6fcca9..aa6908ac17a6d2055c4ef615941d2c3b2d33a4b3 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3157,6 +3157,8 @@ PRIVATE
+     tele/tele_lowercase.h
+     tele/tele_maps.cpp
+     tele/tele_maps.h
++    tele/tele_mention_search.cpp
++    tele/tele_mention_search.h
+     tele/tele_menu_apply.cpp
+     tele/tele_menu_apply.h
+     tele/tele_menu_editor.cpp
+diff --git a/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp b/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp
+index 92101abaf7e390ab5d4964a320b8295116621f16..a4336642028867387b28ad5db0aa6dc7ba6c8de9 100644
+--- a/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp
++++ b/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp
+@@ -41,6 +41,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "menu/menu_send.h" // SendMenu::FillSendMenu
+ #include "storage/storage_account.h"
+ #include "tele/tele_confirm_send.h"
++#include "tele/tele_mention_search.h"
+ #include "tele/tele_shortcuts.h"
+ #include "tele/tele_username_aliases.h"
+ #include "ui/effects/message_sending_animation_common.h"
+@@ -309,6 +310,10 @@ FieldAutocomplete::FieldAutocomplete(
+ 		}
+ 		updateFiltered();
+ 	}, lifetime());
++
++	_teleMentions = std::make_unique<Tele::MentionSearch>(
++		_session,
++		[=] { requestRefresh(); });
+ }
+ 
+ std::shared_ptr<Show> FieldAutocomplete::uiShow() const {
+@@ -394,6 +399,7 @@ void FieldAutocomplete::showFiltered(
+ 	_user = peer->asUser();
+ 	_channel = peer->asChannel();
+ 	if (query.isEmpty()) {
++		_teleMentions->cancel();
+ 		_type = Type::Mentions;
+ 		rowsUpdated(
+ 			MentionRows(),
+@@ -663,6 +669,12 @@ void FieldAutocomplete::updateFiltered(bool resetScroll) {
+ 					pushMentionRow(user, Source::MentionCandidate);
+ 				}
+ 			}
++			for (const auto &user : _teleMentions->results(_channel, _filter)) {
++				if (skipUser(user) || markMentionCandidateIfExists(user)) {
++					continue;
++				}
++				pushMentionRow(user, Source::MentionCandidate);
++			}
+ 		}
+ 		auto aliasIndex = 0;
+ 		for (const auto &[alias, user] : Tele::UsernameAliasMentions(
+@@ -1072,6 +1084,10 @@ void FieldAutocomplete::setSendMenuDetails(
+ 	_inner->setSendMenuDetails(std::move(callback));
+ }
+ 
++void FieldAutocomplete::setTopicRootId(Fn<MsgId()> callback) {
++	_teleMentions->setTopicRootId(std::move(callback));
++}
++
+ bool FieldAutocomplete::eventFilter(QObject *obj, QEvent *e) {
+ 	const auto hidden = isHidden();
+ 	const auto moderate = Core::App().settings().moderateModeEnabled();
+@@ -2122,6 +2138,7 @@ void InitFieldAutocomplete(
+ 
+ 	raw->setModerateKeyActivateCallback(
+ 		std::move(descriptor.moderateKeyActivateCallback));
++	raw->setTopicRootId(std::move(descriptor.topicRootId));
+ 
+ 	if (const auto stickerChoosing = descriptor.stickerChoosing) {
+ 		raw->choosingProcesses(
+diff --git a/Telegram/SourceFiles/chat_helpers/field_autocomplete.h b/Telegram/SourceFiles/chat_helpers/field_autocomplete.h
+index 83bf3b1dd4b057c3e0cfb75eed68816671559575..f4ffff0d1f55a0afa254a24d4719df63a1f6463e 100644
+--- a/Telegram/SourceFiles/chat_helpers/field_autocomplete.h
++++ b/Telegram/SourceFiles/chat_helpers/field_autocomplete.h
+@@ -27,6 +27,10 @@ namespace Main {
+ class Session;
+ } // namespace Main
+ 
++namespace Tele {
++class MentionSearch;
++} // namespace Tele
++
+ namespace SendMenu {
+ struct Details;
+ } // namespace SendMenu
+@@ -117,6 +121,7 @@ public:
+ 		_moderateKeyActivateCallback = std::move(callback);
+ 	}
+ 	void setSendMenuDetails(Fn<SendMenu::Details()> &&callback);
++	void setTopicRootId(Fn<MsgId()> callback);
+ 
+ 	void hideFast();
+ 	void showAnimated();
+@@ -200,6 +205,8 @@ private:
+ 
+ 	Fn<bool(int)> _moderateKeyActivateCallback;
+ 
++	std::unique_ptr<Tele::MentionSearch> _teleMentions;
++
+ };
+ 
+ struct FieldAutocompleteDescriptor {
+@@ -216,6 +223,7 @@ struct FieldAutocompleteDescriptor {
+ 	Fn<void(QString)> sendBotCommand;
+ 	Fn<void(QString)> processShortcut;
+ 	Fn<bool(int)> moderateKeyActivateCallback;
++	Fn<MsgId()> topicRootId;
+ };
+ void InitFieldAutocomplete(
+ 	std::unique_ptr<FieldAutocomplete> &autocomplete,
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
+index 75f7bb0080ad6a75fca4eded5ae50348e5f5ba70..dd7a0be8448a7a89af51c5613370f23f6bd13f59 100644
+--- a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
++++ b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
+@@ -3677,6 +3677,7 @@ void ComposeControls::initFieldAutocomplete() {
+ 				return _moderateKeyActivateCallback(key);
+ 			})
+ 			: nullptr),
++		.topicRootId = [=] { return _topicRootId; },
+ 	});
+ 	const auto allow = [=](not_null<DocumentData*> emoji) {
+ 		return Data::AllowEmojiWithoutPremium(_history->peer, emoji);
+diff --git a/Telegram/SourceFiles/tele/tele_mention_search.cpp b/Telegram/SourceFiles/tele/tele_mention_search.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..472ca7e3a474a72f44def435d18fb8415e4b1eb8
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_mention_search.cpp
+@@ -0,0 +1,164 @@
++#include "tele/tele_mention_search.h"
++
++#include "api/api_chat_participants.h"
++#include "apiwrap.h"
++#include "data/data_channel.h"
++#include "data/data_forum_topic.h"
++#include "data/data_session.h"
++#include "data/data_user.h"
++#include "main/main_session.h"
++
++namespace Tele {
++namespace {
++
++constexpr auto kDelay = crl::time(300);
++constexpr auto kLimit = 50;
++constexpr auto kCacheLimit = 128;
++constexpr auto kCacheLifetime = crl::time(10 * 60 * 1000);
++
++[[nodiscard]] bool LocalListComplete(not_null<ChannelData*> channel) {
++	const auto count = channel->membersCount();
++	return channel->canViewMembers()
++		&& !channel->lastParticipantsRequestNeeded()
++		&& (count > 0)
++		&& (int(channel->mgInfo->lastParticipants.size()) >= count);
++}
++
++} // namespace
++
++MentionSearch::MentionSearch(
++	not_null<Main::Session*> session,
++	Fn<void()> refresh)
++: _session(session)
++, _refresh(std::move(refresh))
++, _timer([=] { send(); }) {
++}
++
++MentionSearch::~MentionSearch() {
++	cancel();
++}
++
++void MentionSearch::setTopicRootId(Fn<MsgId()> callback) {
++	_topicRootId = std::move(callback);
++}
++
++MsgId MentionSearch::topicRootId(not_null<ChannelData*> channel) const {
++	if (!_topicRootId || !channel->isForum()) {
++		return MsgId();
++	}
++	const auto id = _topicRootId();
++	return (id == Data::ForumTopic::kGeneralId) ? MsgId() : id;
++}
++
++auto MentionSearch::fresh(const Key &key) const -> const Entry* {
++	const auto i = _cache.find(key);
++	return (i != end(_cache)
++		&& crl::now() - i->second.received < kCacheLifetime)
++		? &i->second
++		: nullptr;
++}
++
++std::vector<not_null<UserData*>> MentionSearch::results(
++		not_null<ChannelData*> channel,
++		const QString &query) {
++	if (query.isEmpty()
++		|| !channel->isMegagroup()
++		|| channel->isMonoforum()
++		|| _failed.contains(channel)
++		|| LocalListComplete(channel)) {
++		cancel();
++		return {};
++	}
++	const auto key = Key{
++		.channel = channel,
++		.topicRootId = topicRootId(channel).bare,
++		.query = query,
++	};
++	if (const auto entry = fresh(key)) {
++		if (_pending && !(*_pending == key)) {
++			cancel();
++		}
++		return entry->users;
++	}
++	auto fallback = std::vector<not_null<UserData*>>();
++	if (const auto i = _cache.find(key); i != end(_cache)) {
++		fallback = i->second.users;
++	} else {
++		for (auto length = query.size() - 1; length > 0; --length) {
++			auto prefix = key;
++			prefix.query = query.left(length);
++			if (const auto entry = fresh(prefix)) {
++				if (entry->complete) {
++					cancel();
++					return entry->users;
++				}
++				fallback = entry->users;
++				break;
++			}
++		}
++	}
++	if (!_pending || !(*_pending == key)) {
++		cancel();
++		_pending = key;
++		_timer.callOnce(kDelay);
++	}
++	return fallback;
++}
++
++void MentionSearch::cancel() {
++	_timer.cancel();
++	if (_requestId) {
++		_session->api().request(base::take(_requestId)).cancel();
++	}
++	_pending = std::nullopt;
++}
++
++void MentionSearch::send() {
++	if (!_pending || _requestId) {
++		return;
++	}
++	const auto key = *_pending;
++	const auto channel = not_null(key.channel);
++	using Flag = MTPDchannelParticipantsMentions::Flag;
++	_requestId = _session->api().request(MTPchannels_GetParticipants(
++		channel->inputChannel(),
++		MTP_channelParticipantsMentions(
++			MTP_flags(Flag::f_q
++				| (key.topicRootId ? Flag::f_top_msg_id : Flag(0))),
++			MTP_string(key.query),
++			MTP_int(key.topicRootId)),
++		MTP_int(0),
++		MTP_int(kLimit),
++		MTP_long(0)
++	)).done([=](const MTPchannels_ChannelParticipants &result) {
++		_requestId = 0;
++		_pending = std::nullopt;
++		auto entry = Entry{ .received = crl::now() };
++		result.match([&](const MTPDchannels_channelParticipants &data) {
++			using Type = Api::ChatParticipant::Type;
++			const auto parsed = Api::ChatParticipants::Parse(channel, data);
++			for (const auto &participant : parsed.list) {
++				const auto type = participant.type();
++				if (participant.isUser()
++					&& type != Type::Left
++					&& type != Type::Banned) {
++					entry.users.push_back(
++						channel->owner().user(participant.userId()));
++				}
++			}
++			entry.complete = (int(parsed.list.size()) < kLimit);
++		}, [](const MTPDchannels_channelParticipantsNotModified &) {
++		});
++		if (_cache.size() >= kCacheLimit) {
++			_cache.clear();
++		}
++		_cache[key] = std::move(entry);
++		_refresh();
++	}).fail([=] {
++		_requestId = 0;
++		_pending = std::nullopt;
++		_failed.emplace(channel);
++	}).send();
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_mention_search.h b/Telegram/SourceFiles/tele/tele_mention_search.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..7361c2dcf96a128fa07d73a94815140d6aedc868
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_mention_search.h
+@@ -0,0 +1,63 @@
++#pragma once
++
++#include "base/timer.h"
++
++class ChannelData;
++class UserData;
++
++namespace Main {
++class Session;
++} // namespace Main
++
++namespace Tele {
++
++class MentionSearch final {
++public:
++	MentionSearch(not_null<Main::Session*> session, Fn<void()> refresh);
++	~MentionSearch();
++
++	void setTopicRootId(Fn<MsgId()> callback);
++
++	[[nodiscard]] std::vector<not_null<UserData*>> results(
++		not_null<ChannelData*> channel,
++		const QString &query);
++	void cancel();
++
++private:
++	struct Key {
++		ChannelData *channel = nullptr;
++		int64 topicRootId = 0;
++		QString query;
++
++		friend inline bool operator<(const Key &a, const Key &b) {
++			return std::tie(a.channel, a.topicRootId, a.query)
++				< std::tie(b.channel, b.topicRootId, b.query);
++		}
++		friend inline bool operator==(const Key &a, const Key &b) {
++			return (a.channel == b.channel)
++				&& (a.topicRootId == b.topicRootId)
++				&& (a.query == b.query);
++		}
++	};
++	struct Entry {
++		std::vector<not_null<UserData*>> users;
++		crl::time received = 0;
++		bool complete = false;
++	};
++
++	[[nodiscard]] MsgId topicRootId(not_null<ChannelData*> channel) const;
++	[[nodiscard]] const Entry *fresh(const Key &key) const;
++	void send();
++
++	const not_null<Main::Session*> _session;
++	const Fn<void()> _refresh;
++	Fn<MsgId()> _topicRootId;
++	base::Timer _timer;
++	std::map<Key, Entry> _cache;
++	base::flat_set<not_null<ChannelData*>> _failed;
++	std::optional<Key> _pending;
++	mtpRequestId _requestId = 0;
++
++};
++
++} // namespace Tele

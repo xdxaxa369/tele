@@ -1,0 +1,276 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 30 Sep 2026 04:08:36 +0300
+Subject: [PATCH] feat: open the message menu next to the bubble
+
+---
+ Telegram/CMakeLists.txt                       |  2 +
+ .../history/history_inner_widget.cpp          | 14 ++++--
+ .../history/view/history_view_list_widget.cpp |  9 +++-
+ .../SourceFiles/settings/settings_tele.cpp    |  4 ++
+ Telegram/SourceFiles/tele/tele_options.cpp    | 10 ++++
+ Telegram/SourceFiles/tele/tele_options.h      |  2 +
+ .../tele/tele_rmb_beside_bubble.cpp           | 49 +++++++++++++++++++
+ .../SourceFiles/tele/tele_rmb_beside_bubble.h | 21 ++++++++
+ .../SourceFiles/tele/tele_settings_io.cpp     |  1 +
+ 9 files changed, 106 insertions(+), 6 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_rmb_beside_bubble.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_rmb_beside_bubble.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index cd5c642d79b0ec183952655dfa29832156b6a59f..a003eaf22d397b8ef66dc035b210c4782bde4eab 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3126,6 +3126,8 @@ PRIVATE
+     tele/tele_recent_emoji.h
+     tele/tele_rich_timestamps.cpp
+     tele/tele_rich_timestamps.h
++    tele/tele_rmb_beside_bubble.cpp
++    tele/tele_rmb_beside_bubble.h
+     tele/tele_screen_capture.cpp
+     tele/tele_screen_capture.h
+     tele/tele_secret_media.cpp
+diff --git a/Telegram/SourceFiles/history/history_inner_widget.cpp b/Telegram/SourceFiles/history/history_inner_widget.cpp
+index 44aa4acb25a0806fc7f84861ffa20e1d5741b1e7..09940b44841114c93165a4f035064e4bbc79be80 100644
+--- a/Telegram/SourceFiles/history/history_inner_widget.cpp
++++ b/Telegram/SourceFiles/history/history_inner_widget.cpp
+@@ -146,6 +146,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_message_menu.h"
+ #include "tele/tele_options.h"
+ #include "tele/tele_protected.h"
++#include "tele/tele_rmb_beside_bubble.h"
+ 
+ #include "styles/style_chat.h"
+ #include "styles/style_menu_icons.h"
+@@ -2929,6 +2930,11 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
+ 			return;
+ 		}
+ 	}
++	const auto menuHovered = Tele::MenuHoveredView(
++		Element::Hovered(),
++		Element::Moused(),
++		mapPointToItem(mapFromGlobal(_mousePosition), Element::Moused()),
++		(link != nullptr));
+ 	auto selectedState = getSelectionState();
+ 
+ 	// -2 - has full selected items, but not over, -1 - has selection, but no over, 0 - no selection, 1 - over text, 2 - over full selected items
+@@ -3634,8 +3640,8 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
+ 				&& _dragStateItem) {
+ 				return groupLeaderOrSelf(_dragStateItem);
+ 			}
+-			const auto result = Element::Hovered()
+-				? Element::Hovered()->data().get()
++			const auto result = menuHovered
++				? menuHovered->data().get()
+ 				: Element::HoveredLink()
+ 				? Element::HoveredLink()->data().get()
+ 				: nullptr;
+@@ -4042,8 +4048,8 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
+ 	}
+ 	using namespace HistoryView::Reactions;
+ 	const auto desiredPosition = e->globalPos();
+-	const auto reactItem = Element::Hovered()
+-		? Element::Hovered()->data().get()
++	const auto reactItem = menuHovered
++		? menuHovered->data().get()
+ 		: nullptr;
+ 	const auto attached = reactItem
+ 		? AttachSelectorToMenu(
+diff --git a/Telegram/SourceFiles/history/view/history_view_list_widget.cpp b/Telegram/SourceFiles/history/view/history_view_list_widget.cpp
+index afdb455775659835a52ae5cbefc1d801856653e9..f1ad5903ea189527fe0879154a139ade510dfa5b 100644
+--- a/Telegram/SourceFiles/history/view/history_view_list_widget.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_list_widget.cpp
+@@ -107,6 +107,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_options.h"
+ #include "tele/tele_deleted_reply.h"
+ #include "tele/tele_protected.h"
++#include "tele/tele_rmb_beside_bubble.h"
+ 
+ #include "styles/style_chat.h"
+ 
+@@ -4755,7 +4756,11 @@ void ListWidget::showContextMenu(
+ 		request.link = link;
+ 		request.view = _overElement;
+ 		request.item = overItem;
+-		request.pointState = _overState.pointState;
++		request.pointState = Tele::MenuPointState(
++			_overElement,
++			_overState.point,
++			_overState.pointState,
++			(link != nullptr));
+ 		request.point = _overState.point;
+ 		request.quote = (_overElement
+ 			&& _selectedTextItem == _overElement->data())
+@@ -4779,7 +4784,7 @@ void ListWidget::showContextMenu(
+ 	using namespace HistoryView::Reactions;
+ 	const auto desiredPosition = e->globalPos();
+ 	const auto reactItem = highlighted ? overItem : (_overElement
+-		&& _overState.pointState != PointState::Outside)
++		&& request.pointState != PointState::Outside)
+ 		? _overElement->data().get()
+ 		: nullptr;
+ 	auto reactionTop = std::optional<int>();
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index ae3e20a270c1d1e1546e9fda708d5535d7309a69..73fafbbf3633f53b0f4cd054c627c368fbe4fc7a 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -2090,6 +2090,10 @@ void FillChats(SectionBuilder &builder) {
+ 	AddOptionToggle(builder, ::Tele::kOptionViewAsTl);
+ 	AddOptionToggle(builder, ::Tele::kOptionCopyEmojiId);
+ 	AddOptionToggle(builder, ::Tele::kOptionCopyMarkdown);
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionRmbBesideBubble,
++		{ u"right click"_q, u"context"_q });
+ 	AddOptionToggle(builder, ::Tele::kOptionShot);
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Chats"_q);
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index edb0fc78f9a0b5cba319c82ed0922d6cf8bc7dea..06380dfbd32c0a1c61f663dfae40122b593423d3 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -79,6 +79,7 @@ const char kOptionCalcmula[] = "tele-calcmula";
+ const char kOptionCalcmulaPreview[] = "tele-calcmula-preview";
+ const char kOptionCopyEmojiId[] = "tele-copy-emoji-id";
+ const char kOptionCopyMarkdown[] = "tele-copy-markdown";
++const char kOptionRmbBesideBubble[] = "tele-rmb-beside-bubble";
+ const char kOptionShot[] = "tele-shot";
+ const char kOptionShotView[] = "tele-shot-view";
+ const char kOptionServerUrl[] = "tele-server-url";
+@@ -580,6 +581,11 @@ base::options::toggle CopyMarkdownOption({
+ 	.name = "Copy as Markdown and HTML",
+ });
+ 
++base::options::toggle RmbBesideBubbleOption({
++	.id = kOptionRmbBesideBubble,
++	.name = "Message menu next to the bubble",
++});
++
+ base::options::toggle ShotOption({
+ 	.id = kOptionShot,
+ 	.name = "Shot in the message menu",
+@@ -1415,6 +1421,10 @@ bool CopyMarkdown() {
+ 	return CopyMarkdownOption.value();
+ }
+ 
++bool RmbBesideBubble() {
++	return RmbBesideBubbleOption.value();
++}
++
+ bool ShotInMenu() {
+ 	return ShotOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 2cffba746d316ea726a7b9a2684bb5a96f9c0780..63d1c2826fee26cf1d5840c8e2c258ed1115dca2 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -75,6 +75,7 @@ extern const char kOptionCalcmula[];
+ extern const char kOptionCalcmulaPreview[];
+ extern const char kOptionCopyEmojiId[];
+ extern const char kOptionCopyMarkdown[];
++extern const char kOptionRmbBesideBubble[];
+ extern const char kOptionShot[];
+ extern const char kOptionShotView[];
+ extern const char kOptionServerUrl[];
+@@ -232,6 +233,7 @@ void SetDeletedReply(const QString &value);
+ [[nodiscard]] bool CalcmulaPreview();
+ [[nodiscard]] bool CopyEmojiId();
+ [[nodiscard]] bool CopyMarkdown();
++[[nodiscard]] bool RmbBesideBubble();
+ [[nodiscard]] bool ShotInMenu();
+ [[nodiscard]] QString ShotView();
+ void SetShotView(const QString &value);
+diff --git a/Telegram/SourceFiles/tele/tele_rmb_beside_bubble.cpp b/Telegram/SourceFiles/tele/tele_rmb_beside_bubble.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..5cf562aecabbb5df8c0fce2e4430a40343fa28d1
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_rmb_beside_bubble.cpp
+@@ -0,0 +1,49 @@
++#include "tele/tele_rmb_beside_bubble.h"
++
++#include "history/history_item.h"
++#include "history/view/history_view_cursor_state.h"
++#include "history/view/history_view_element.h"
++#include "tele/tele_options.h"
++
++namespace Tele {
++namespace {
++
++using HistoryView::PointState;
++
++[[nodiscard]] bool BesideBubble(
++		not_null<const HistoryView::Element*> view,
++		QPoint point,
++		bool overLink) {
++	return RmbBesideBubble()
++		&& !overLink
++		&& !view->data()->isService()
++		&& point.y() >= view->marginTop()
++		&& point.y() < view->height() - view->marginBottom()
++		&& view->pointState(point) == PointState::Outside;
++}
++
++} // namespace
++
++HistoryView::Element *MenuHoveredView(
++		HistoryView::Element *hovered,
++		HistoryView::Element *moused,
++		QPoint point,
++		bool overLink) {
++	return (!hovered && moused && BesideBubble(moused, point, overLink))
++		? moused
++		: hovered;
++}
++
++PointState MenuPointState(
++		const HistoryView::Element *view,
++		QPoint point,
++		PointState state,
++		bool overLink) {
++	return (state == PointState::Outside
++		&& view
++		&& BesideBubble(view, point, overLink))
++		? PointState::Inside
++		: state;
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_rmb_beside_bubble.h b/Telegram/SourceFiles/tele/tele_rmb_beside_bubble.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..e2a954bd328b769513b771fd54a5521dd7ce0280
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_rmb_beside_bubble.h
+@@ -0,0 +1,21 @@
++#pragma once
++
++namespace HistoryView {
++class Element;
++enum class PointState : char;
++} // namespace HistoryView
++
++namespace Tele {
++
++[[nodiscard]] HistoryView::Element *MenuHoveredView(
++	HistoryView::Element *hovered,
++	HistoryView::Element *moused,
++	QPoint point,
++	bool overLink);
++[[nodiscard]] HistoryView::PointState MenuPointState(
++	const HistoryView::Element *view,
++	QPoint point,
++	HistoryView::PointState state,
++	bool overLink);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 847ecc03091cf95c9f89c4de3640429057b7303b..03360c81d03db00bd43be2dd4057fb355d38f5f7 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -161,6 +161,7 @@ struct Spec {
+ 		Toggle(kOptionCalcmulaPreview),
+ 		Toggle(kOptionCopyEmojiId),
+ 		Toggle(kOptionCopyMarkdown),
++		Toggle(kOptionRmbBesideBubble),
+ 		Toggle(kOptionShot),
+ 		Toggle(kOptionServerUsernames),
+ 		Toggle(kOptionSentToBottom),

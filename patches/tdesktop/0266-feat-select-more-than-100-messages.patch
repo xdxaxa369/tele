@@ -1,0 +1,476 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 7 Oct 2026 18:57:07 +0300
+Subject: [PATCH] feat: select more than 100 messages
+
+---
+ Telegram/CMakeLists.txt                       |  2 +
+ Telegram/SourceFiles/api/api_report.cpp       | 13 +++--
+ Telegram/SourceFiles/data/data_histories.cpp  |  7 +++
+ .../history/history_inner_widget.cpp          |  9 ++--
+ .../history/history_item_helpers.cpp          |  7 ++-
+ .../history/view/history_view_list_widget.cpp |  7 +--
+ .../downloads/info_downloads_provider.cpp     |  3 +-
+ .../info/media/info_media_common.cpp          |  3 +-
+ .../info/media/info_media_list_widget.cpp     |  3 +-
+ .../SourceFiles/settings/settings_tele.cpp    |  4 ++
+ .../SourceFiles/tele/tele_delete_fail.cpp     | 23 +++++++-
+ Telegram/SourceFiles/tele/tele_options.cpp    | 12 +++++
+ Telegram/SourceFiles/tele/tele_options.h      |  2 +
+ .../SourceFiles/tele/tele_select_many.cpp     | 52 +++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_select_many.h  | 17 ++++++
+ .../SourceFiles/tele/tele_settings_io.cpp     |  1 +
+ 16 files changed, 148 insertions(+), 17 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_select_many.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_select_many.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 044896ea6624e61c8bc5f7e9b765c9edddb9d5b8..f6c4d38bdf73349c096584cc1a63735931a6ad9a 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3277,6 +3277,8 @@ PRIVATE
+     tele/tele_screen_capture.h
+     tele/tele_secret_media.cpp
+     tele/tele_secret_media.h
++    tele/tele_select_many.cpp
++    tele/tele_select_many.h
+     tele/tele_select_service.cpp
+     tele/tele_select_service.h
+     tele/tele_send_files.cpp
+diff --git a/Telegram/SourceFiles/api/api_report.cpp b/Telegram/SourceFiles/api/api_report.cpp
+index 4efd652bd8ec64ab274ddff43c1652aeeab49f10..72e2c67867894ee6979d8baf27b9f0c089ddaf0e 100644
+--- a/Telegram/SourceFiles/api/api_report.cpp
++++ b/Telegram/SourceFiles/api/api_report.cpp
+@@ -15,6 +15,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "data/data_session.h"
+ #include "lang/lang_keys.h"
+ #include "main/main_session.h"
++#include "tele/tele_select_many.h"
+ #include "ui/boxes/report_box_graphics.h"
+ #include "ui/layers/show.h"
+ 
+@@ -228,11 +229,13 @@ void ReportSpam(
+ 		msgIds.push_back(MTP_int(fullId.msg));
+ 	}
+ 
+-	sender->session().api().request(MTPchannels_ReportSpam(
+-		channel->inputChannel(),
+-		sender->input(),
+-		MTP_vector<MTPint>(msgIds)
+-	)).send();
++	for (const auto &part : Tele::SplitIds(msgIds)) {
++		sender->session().api().request(MTPchannels_ReportSpam(
++			channel->inputChannel(),
++			sender->input(),
++			MTP_vector<MTPint>(part)
++		)).send();
++	}
+ }
+ 
+ } // namespace Api
+diff --git a/Telegram/SourceFiles/data/data_histories.cpp b/Telegram/SourceFiles/data/data_histories.cpp
+index 064689b29923d34518732493d2a4c06e114215ca..d310b2c34fde070eb029d26182f08108e08c6136 100644
+--- a/Telegram/SourceFiles/data/data_histories.cpp
++++ b/Telegram/SourceFiles/data/data_histories.cpp
+@@ -39,6 +39,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_delete_fail.h"
+ #include "tele/tele_deleted.h"
+ #include "tele/tele_ghost.h"
++#include "tele/tele_select_many.h"
+ #include "tele/tele_send_order.h"
+ 
+ namespace Data {
+@@ -842,6 +843,12 @@ void Histories::deleteMessages(
+ 		not_null<History*> history,
+ 		const QVector<MTPint> &ids,
+ 		bool revoke) {
++	if (ids.size() > Tele::kMaxIdsPerRequest) {
++		for (const auto &part : Tele::SplitIds(ids)) {
++			deleteMessages(history, part, revoke);
++		}
++		return;
++	}
+ 	sendRequest(history, RequestType::Delete, [=](Fn<void()> finish) {
+ 		const auto done = [=](const MTPmessages_AffectedMessages &result) {
+ 			session().api().applyAffectedMessages(history->peer, result);
+diff --git a/Telegram/SourceFiles/history/history_inner_widget.cpp b/Telegram/SourceFiles/history/history_inner_widget.cpp
+index 2e17ac219dce905e14c4c4c6f97f7f03270182c5..dd2ce47ab4441903027de49273a1638e138019eb 100644
+--- a/Telegram/SourceFiles/history/history_inner_widget.cpp
++++ b/Telegram/SourceFiles/history/history_inner_widget.cpp
+@@ -144,6 +144,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_gif_video.h"
+ #include "tele/tele_ignored.h"
+ #include "tele/tele_secret_media.h"
++#include "tele/tele_select_many.h"
+ #include "tele/tele_shot.h"
+ #include "tele/tele_message_menu.h"
+ #include "tele/tele_options.h"
+@@ -3380,7 +3381,7 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
+ 				}
+ 				const auto start = (topToBottom ? nearestItem : toItem);
+ 				const auto end = (topToBottom ? toItem : nearestItem);
+-				const auto left = MaxSelectedItems
++				const auto left = Tele::MaxSelectedItems()
+ 					- selectedState.count
+ 					+ (topToBottom ? 0 : 1);
+ 				if (collectBetween(start, end, left).empty()) {
+@@ -6239,7 +6240,7 @@ void HistoryInner::changeSelection(
+ 	const auto add = (action == SelectAction::Select);
+ 	if (add
+ 		&& goodForSelection(toItems, item, total)
+-		&& total <= MaxSelectedItems) {
++		&& total <= Tele::MaxSelectedItems()) {
+ 		addToSelection(toItems, item);
+ 	} else {
+ 		removeFromSelection(toItems, item);
+@@ -6266,7 +6267,7 @@ void HistoryInner::changeSelectionAsGroup(
+ 				return false;
+ 			}
+ 		}
+-		return (total <= MaxSelectedItems);
++		return (total <= Tele::MaxSelectedItems());
+ 	}();
+ 	if (action == SelectAction::Select && canSelect) {
+ 		for (const auto &other : group->items) {
+@@ -6534,7 +6535,7 @@ void HistoryInner::addSelectionRange(
+ 				auto item = block->messages[fromitem]->data();
+ 				changeSelectionAsGroup(toItems, item, SelectAction::Select);
+ 			}
+-			if (toItems->size() >= MaxSelectedItems) break;
++			if (int(toItems->size()) >= Tele::MaxSelectedItems()) break;
+ 			fromitem = 0;
+ 		}
+ 	}
+diff --git a/Telegram/SourceFiles/history/history_item_helpers.cpp b/Telegram/SourceFiles/history/history_item_helpers.cpp
+index 1d53d49870acea116368c26ec67fbed6661ba15f..6ce457f2e4d6dbe6b1a942aed3a5566a3c7e0ecc 100644
+--- a/Telegram/SourceFiles/history/history_item_helpers.cpp
++++ b/Telegram/SourceFiles/history/history_item_helpers.cpp
+@@ -61,6 +61,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "window/window_session_controller.h"
+ #include "tele/tele_forward.h"
+ #include "tele/tele_local_password.h"
++#include "tele/tele_select_many.h"
+ #include "tele/tele_silent.h"
+ 
+ #include "styles/style_layers.h"
+@@ -693,7 +694,11 @@ std::vector<ForwardRange> CollectForwardRanges(
+ 		}
+ 		if (result.empty()
+ 			|| result.back().fromEphemeral != fromEphemeral
+-			|| Tele::ForwardSeparately(result.back().items.back(), item)) {
++			|| Tele::ForwardSeparately(result.back().items.back(), item)
++			|| Tele::ForwardSplitBySize(
++				result.back().items,
++				ordered,
++				int(&item - ordered.data()))) {
+ 			result.push_back({ .fromEphemeral = fromEphemeral });
+ 		}
+ 		result.back().items.push_back(item);
+diff --git a/Telegram/SourceFiles/history/view/history_view_list_widget.cpp b/Telegram/SourceFiles/history/view/history_view_list_widget.cpp
+index 3b14061c53e91054a9557afc320939eb238e85ab..7c4b0fd14837b0df3958e13bed785b54d49b4b8c 100644
+--- a/Telegram/SourceFiles/history/view/history_view_list_widget.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_list_widget.cpp
+@@ -110,6 +110,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_full_preview.h"
+ #include "tele/tele_protected.h"
+ #include "tele/tele_rmb_beside_bubble.h"
++#include "tele/tele_select_many.h"
+ #include "tele/tele_select_service.h"
+ 
+ #include "styles/style_chat.h"
+@@ -2096,7 +2097,7 @@ bool ListWidget::isGoodForSelection(
+ 	if (!applyTo.contains(item->fullId())) {
+ 		++totalCount;
+ 	}
+-	return (totalCount <= MaxSelectedItems);
++	return (totalCount <= Tele::MaxSelectedItems());
+ }
+ 
+ bool ListWidget::addToSelection(
+@@ -2341,7 +2342,7 @@ std::vector<not_null<HistoryItem*>> ListWidget::selectionUpTo(
+ 	}
+ 	const auto startItem = topToBottom ? nearestItem : toItem.get();
+ 	const auto endItem = topToBottom ? toItem.get() : nearestItem;
+-	const auto left = MaxSelectedItems
++	const auto left = Tele::MaxSelectedItems()
+ 		- int(_selected.size())
+ 		+ (topToBottom ? 0 : 1);
+ 	return collectBetween(startItem, endItem, left);
+@@ -4022,7 +4023,7 @@ void ListWidget::applyDragSelection(SelectedMap &applyTo) const {
+ 	if (_dragSelectAction == DragSelectAction::Selecting) {
+ 		auto already = int(applyTo.size());
+ 		for (const auto &itemId : _dragSelected) {
+-			if (applyTo.size() >= MaxSelectedItems) {
++			if (int(applyTo.size()) >= Tele::MaxSelectedItems()) {
+ 				break;
+ 			} else if (!applyTo.contains(itemId)) {
+ 				if (const auto item = session().data().message(itemId)) {
+diff --git a/Telegram/SourceFiles/info/downloads/info_downloads_provider.cpp b/Telegram/SourceFiles/info/downloads/info_downloads_provider.cpp
+index 148d3114488e244a9c1c33d7e4f22111e0b8df94..f880163ff4182cdac24ef9ffdda57a4217316b20 100644
+--- a/Telegram/SourceFiles/info/downloads/info_downloads_provider.cpp
++++ b/Telegram/SourceFiles/info/downloads/info_downloads_provider.cpp
+@@ -25,6 +25,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/text/format_song_document_name.h"
+ #include "ui/ui_utility.h"
+ #include "tele/tele_protected.h"
++#include "tele/tele_select_many.h"
+ 
+ #include "styles/style_overview.h"
+ 
+@@ -522,7 +523,7 @@ void Provider::applyDragSelection(
+ 	const auto search = !_queryWords.isEmpty();
+ 	const auto selectLimit = _storiesAddToAlbumId
+ 		? _controller->session().appConfig().storiesAlbumLimit()
+-		: MaxSelectedItems;
++		: Tele::MaxSelectedItems();
+ 	auto chosen = base::flat_set<not_null<const HistoryItem*>>();
+ 	chosen.reserve(till - from);
+ 	for (auto i = from; i != till; ++i) {
+diff --git a/Telegram/SourceFiles/info/media/info_media_common.cpp b/Telegram/SourceFiles/info/media/info_media_common.cpp
+index 2c7996dedc705d1d03ba5d5960f668deae60cbfa..764b6d3ac9df4cd05547d399e3bcebfab0e94762 100644
+--- a/Telegram/SourceFiles/info/media/info_media_common.cpp
++++ b/Telegram/SourceFiles/info/media/info_media_common.cpp
+@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ 
+ #include "history/history_item.h"
+ #include "storage/storage_shared_media.h"
++#include "tele/tele_select_many.h"
+ 
+ #include "styles/style_info.h"
+ #include "styles/style_overview.h"
+@@ -39,7 +40,7 @@ bool ChangeItemSelection(
+ 		ListItemSelectionData selectionData,
+ 		int limit) {
+ 	if (!limit) {
+-		limit = MaxSelectedItems;
++		limit = Tele::MaxSelectedItems();
+ 	}
+ 	const auto changeExisting = [&](auto it) {
+ 		if (it == selected.cend()) {
+diff --git a/Telegram/SourceFiles/info/media/info_media_list_widget.cpp b/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
+index 8357c5e804b8d7cc91e6f78182784a01c1c7ec15..4c6dc8229ecd259a051ca20362811d5af7fbb95b 100644
+--- a/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
++++ b/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
+@@ -73,6 +73,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "styles/style_chat_helpers.h"
+ #include "styles/style_credits.h" // giftBoxHiddenMark
+ #include "tele/tele_list_dates.h"
++#include "tele/tele_select_many.h"
+ #include "styles/style_info.h"
+ #include "styles/style_layers.h"
+ #include "styles/style_menu_icons.h"
+@@ -178,7 +179,7 @@ ListWidget::ListWidget(
+ 	_provider->showScrollDateBadge(),
+ 	[=] { scrollDateCheck(); },
+ 	[=] { scrollDateHide(); }))
+-, _selectedLimit(MaxSelectedItems)
++, _selectedLimit(Tele::MaxSelectedItems())
+ , _storiesAddToAlbumId(controller->storiesAddToAlbumId())
+ , _hiddenMark(std::make_unique<StickerPremiumMark>(
+ 		&_controller->session(),
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index ba636a2f5d99ce557903498de25f3450033296e2..e0fe171835d6a04266b1740a3a523737d727045c 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -2924,6 +2924,10 @@ void FillChats(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionPinnedBarMenu,
+ 		{ u"pinned messages"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionSelectMany,
++		{ u"selection"_q, u"limit"_q, u"bulk"_q });
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Sponsored"_q);
+ 	AddOptionToggle(builder, ::Tele::kOptionHideSponsored);
+diff --git a/Telegram/SourceFiles/tele/tele_delete_fail.cpp b/Telegram/SourceFiles/tele/tele_delete_fail.cpp
+index b97d1627e50ea6dcfad70ca017725ee930c32943..e848035dc6fcc03a308e473d482eb3373a7e2b93 100644
+--- a/Telegram/SourceFiles/tele/tele_delete_fail.cpp
++++ b/Telegram/SourceFiles/tele/tele_delete_fail.cpp
+@@ -14,6 +14,25 @@
+ #include "window/window_session_controller.h"
+ 
+ namespace Tele {
++namespace {
++
++// a big deletion goes out in parts of 100 that usually fail together
++constexpr auto kSameFailToastSkip = crl::time(3000);
++
++[[nodiscard]] bool RepeatedFailToast(
++		not_null<History*> history,
++		const QString &error) {
++	static auto last = std::tuple<PeerId, QString, crl::time>();
++	const auto now = crl::now();
++	const auto peer = history->peer->id;
++	const auto repeated = (std::get<0>(last) == peer)
++		&& (std::get<1>(last) == error)
++		&& (now - std::get<2>(last) < kSameFailToastSkip);
++	last = { peer, error, now };
++	return repeated;
++}
++
++} // namespace
+ 
+ void ReinsertDeleted(not_null<HistoryItem*> item) {
+ 	const auto history = item->history();
+@@ -78,7 +97,9 @@ void DeleteFailed(
+ 			}
+ 		});
+ 	}
+-	if (const auto window = session->tryResolveWindow(peer)) {
++	if (RepeatedFailToast(history, error)) {
++		return;
++	} else if (const auto window = session->tryResolveWindow(peer)) {
+ 		ShowTeleToast(
+ 			window,
+ 			Lower(u"Couldn't delete messages: "_q) + error);
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 1093cc3e301f517960255e034351fc0d634c2c2f..bdd694240fe8faecf4749b34080b6427629844e3 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -177,6 +177,7 @@ const char kOptionBackgroundMenu[] = "tele-background-menu";
+ const char kOptionUsernameAliases[] = "tele-username-aliases";
+ const char kOptionAliasMenu[] = "tele-alias-menu";
+ const char kOptionPinnedBarMenu[] = "tele-pinned-bar-menu";
++const char kOptionSelectMany[] = "tele-select-many";
+ const char kOptionNoPhoneInHeader[] = "tele-no-phone-in-header";
+ const char kOptionNftPurchasePrice[] = "tele-nft-purchase-price";
+ const char kOptionLinkRewrites[] = "tele-link-rewrites";
+@@ -1288,6 +1289,13 @@ base::options::toggle PinnedBarMenuOption({
+ 	.defaultValue = true,
+ });
+ 
++base::options::toggle SelectManyOption({
++	.id = kOptionSelectMany,
++	.name = "Select more than 100 messages",
++	.description = "Up to 10000; deleting and forwarding go out in parts "
++		"of 100.",
++});
++
+ base::options::toggle NoPhoneInHeaderOption({
+ 	.id = kOptionNoPhoneInHeader,
+ 	.name = "Names instead of phone numbers in chats",
+@@ -2906,6 +2914,10 @@ bool PinnedBarMenu() {
+ 	return PinnedBarMenuOption.value();
+ }
+ 
++bool SelectMany() {
++	return SelectManyOption.value();
++}
++
+ bool NoPhoneInHeader() {
+ 	return NoPhoneInHeaderOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index c7bd6857067b5d5617f63a6a1dd42e20926c1691..0b250fc98fb952861f1755a7396ae5bf9191daef 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -172,6 +172,7 @@ extern const char kOptionBackgroundMenu[];
+ extern const char kOptionUsernameAliases[];
+ extern const char kOptionAliasMenu[];
+ extern const char kOptionPinnedBarMenu[];
++extern const char kOptionSelectMany[];
+ extern const char kOptionNoPhoneInHeader[];
+ extern const char kOptionNftPurchasePrice[];
+ extern const char kOptionLinkRewrites[];
+@@ -483,6 +484,7 @@ void SetUsernameAliases(const QString &value);
+ [[nodiscard]] bool BackgroundMenu();
+ [[nodiscard]] bool AliasMenu();
+ [[nodiscard]] bool PinnedBarMenu();
++[[nodiscard]] bool SelectMany();
+ [[nodiscard]] bool NoPhoneInHeader();
+ [[nodiscard]] rpl::producer<bool> NoPhoneInHeaderValue();
+ [[nodiscard]] bool NftPurchasePrice();
+diff --git a/Telegram/SourceFiles/tele/tele_select_many.cpp b/Telegram/SourceFiles/tele/tele_select_many.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..94fe4011c19accd2702e625bad1be081d9fe0802
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_select_many.cpp
+@@ -0,0 +1,52 @@
++#include "tele/tele_select_many.h"
++
++#include "history/history_item.h"
++#include "tele/tele_options.h"
++
++namespace Tele {
++namespace {
++
++constexpr auto kDefaultMaxSelected = 100;
++constexpr auto kManyMaxSelected = 10000;
++
++} // namespace
++
++int MaxSelectedItems() {
++	return SelectMany() ? kManyMaxSelected : kDefaultMaxSelected;
++}
++
++std::vector<QVector<MTPint>> SplitIds(const QVector<MTPint> &ids) {
++	auto result = std::vector<QVector<MTPint>>();
++	const auto count = int(ids.size());
++	result.reserve((count + kMaxIdsPerRequest - 1) / kMaxIdsPerRequest);
++	for (auto i = 0; i < count; i += kMaxIdsPerRequest) {
++		result.push_back(ids.mid(i, kMaxIdsPerRequest));
++	}
++	return result;
++}
++
++bool ForwardSplitBySize(
++		const std::vector<not_null<HistoryItem*>> &range,
++		const std::vector<not_null<HistoryItem*>> &ordered,
++		int index) {
++	const auto size = int(range.size());
++	if (size >= kMaxIdsPerRequest) {
++		return true;
++	}
++	const auto group = ordered[index]->groupId();
++	if (!group
++		|| (index > 0 && ordered[index - 1]->groupId() == group)) {
++		return false;
++	}
++	auto album = 0;
++	for (auto i = index; i != int(ordered.size()); ++i) {
++		if (ordered[i]->groupId() != group) {
++			break;
++		}
++		++album;
++	}
++	return (album <= kMaxIdsPerRequest)
++		&& (size + album > kMaxIdsPerRequest);
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_select_many.h b/Telegram/SourceFiles/tele/tele_select_many.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..b4f90259da9d0f14ac3d8b29923c25da10193d53
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_select_many.h
+@@ -0,0 +1,17 @@
++#pragma once
++
++class HistoryItem;
++
++namespace Tele {
++
++inline constexpr auto kMaxIdsPerRequest = 100;
++
++[[nodiscard]] int MaxSelectedItems();
++[[nodiscard]] std::vector<QVector<MTPint>> SplitIds(
++	const QVector<MTPint> &ids);
++[[nodiscard]] bool ForwardSplitBySize(
++	const std::vector<not_null<HistoryItem*>> &range,
++	const std::vector<not_null<HistoryItem*>> &ordered,
++	int index);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 98a656ee0b286fc8ca6eadfafa63d28760de7229..3d929ae7930403fef3440eb9f62162d51370f785 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -259,6 +259,7 @@ struct Spec {
+ 		Toggle(kOptionBackgroundMenu),
+ 		Toggle(kOptionAliasMenu),
+ 		Toggle(kOptionPinnedBarMenu),
++		Toggle(kOptionSelectMany),
+ 		Toggle(kOptionLocalNameMenu),
+ 		Toggle(kOptionInvisibleNames),
+ 		Choice(kOptionInvisibleNamesFallback, { QString(), u"id"_q }),

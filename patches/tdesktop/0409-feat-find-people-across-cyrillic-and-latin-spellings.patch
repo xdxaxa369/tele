@@ -1,0 +1,1091 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 9 Dec 2026 12:53:14 +0300
+Subject: [PATCH] feat: find people across cyrillic and latin spellings
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ Telegram/Resources/tele/translations/ru.json  |   2 +
+ Telegram/Resources/tele/translations/uk.json  |   2 +
+ Telegram/SourceFiles/api/api_peer_search.cpp  |  42 +-
+ Telegram/SourceFiles/api/api_peer_search.h    |   4 +
+ Telegram/SourceFiles/boxes/peer_list_box.cpp  |  60 +--
+ .../boxes/peers/add_participants_box.cpp      |  46 +--
+ .../chat_helpers/field_autocomplete.cpp       |  25 +-
+ .../SourceFiles/data/data_forum_topic.cpp     |  12 +-
+ Telegram/SourceFiles/data/data_peer.cpp       |  14 +-
+ .../dialogs/dialogs_indexed_list.cpp          |  47 ++-
+ .../dialogs/ui/dialogs_suggestions.cpp        |  10 +-
+ .../SourceFiles/settings/settings_tele.cpp    |   4 +
+ Telegram/SourceFiles/tele/tele_options.cpp    |  11 +
+ Telegram/SourceFiles/tele/tele_options.h      |   2 +
+ .../SourceFiles/tele/tele_search_translit.cpp | 363 ++++++++++++++++++
+ .../SourceFiles/tele/tele_search_translit.h   |  23 ++
+ .../SourceFiles/tele/tele_settings_io.cpp     |   1 +
+ 18 files changed, 562 insertions(+), 108 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_search_translit.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_search_translit.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 61657689722f9fcfed1721ecbfb29521ab6e41ec..2189317a538eaec00531bcda07610af9155b5a46 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3286,6 +3286,8 @@ PRIVATE
+     tele/tele_ghost.h
+     tele/tele_min_peers.cpp
+     tele/tele_min_peers.h
++    tele/tele_search_translit.cpp
++    tele/tele_search_translit.h
+     tele/tele_ghost_preview.cpp
+     tele/tele_ghost_preview.h
+     tele/tele_ghost_pending.cpp
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index 94dd19fc7e688a77c375a68408d2634753d2992b..cbe611cf955125a4bdc459a1ca1e127a8b7fa263 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -926,6 +926,7 @@
+ 		"Custom text": "Свой текст",
+ 		"Cut": "Вырезать",
+ 		"Cycle code formatting": "Переключение моноширинного формата",
++		"Cyrillic queries also look up their Latin spelling on Telegram's servers.": "Запросы на кириллице ищутся на серверах Telegram и в латинском написании.",
+ 		"DC %1": "DC %1",
+ 		"DC copied to clipboard.": "Номер дата-центра скопирован.",
+ 		"Dark theme": "Тёмная тема",
+@@ -1170,6 +1171,7 @@
+ 		"Gift studio item in gift menus": "Студия подарков в меню подарков",
+ 		"Gifts": "Подарки",
+ 		"Gifts and stars stop asking for a password.": "Пароль больше не будет запрашиваться при операциях с подарками и звёздами.",
++		"Global search in Latin too": "Глобальный поиск и на латинице",
+ 		"Google Maps": "Google Maps",
+ 		"Grid": "Сетка",
+ 		"Grid saved.": "Сетка сохранена.",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index 84967ea0f6b2d27a2dd69b8964e04a7b0f982060..7819095f62fe4882abeef826927375f21f1ad5a5 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -926,6 +926,7 @@
+ 		"Custom text": "Власний текст",
+ 		"Cut": "Вирізати",
+ 		"Cycle code formatting": "Перемикання моноширинного формату",
++		"Cyrillic queries also look up their Latin spelling on Telegram's servers.": "Запити кирилицею шукаються на серверах Telegram і в латинському написанні.",
+ 		"DC %1": "DC %1",
+ 		"DC copied to clipboard.": "DC скопійовано в буфер обміну.",
+ 		"Dark theme": "Темна тема",
+@@ -1170,6 +1171,7 @@
+ 		"Gift studio item in gift menus": "Студія подарунків у меню подарунків",
+ 		"Gifts": "Подарунки",
+ 		"Gifts and stars stop asking for a password.": "Подарунки та зірки більше не запитуватимуть пароль.",
++		"Global search in Latin too": "Глобальний пошук і латиницею",
+ 		"Google Maps": "Google Maps",
+ 		"Grid": "Сітка",
+ 		"Grid saved.": "Сітку збережено.",
+diff --git a/Telegram/SourceFiles/api/api_peer_search.cpp b/Telegram/SourceFiles/api/api_peer_search.cpp
+index 89bf865345ec5e5b29f0922d65aea664e2820299..536c3ebc73d44a0836b6eefa673b6caf2cb8bf60 100644
+--- a/Telegram/SourceFiles/api/api_peer_search.cpp
++++ b/Telegram/SourceFiles/api/api_peer_search.cpp
+@@ -13,6 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "dialogs/ui/chat_search_in.h" // IsHashOrCashtagSearchQuery
+ #include "main/main_session.h"
+ #include "tele/tele_options.h"
++#include "tele/tele_search_translit.h"
+ 
+ namespace Api {
+ namespace {
+@@ -66,6 +67,14 @@ void PeerSearch::request(
+ }
+ 
+ void PeerSearch::requestPeers() {
++	const auto translit = Tele::GlobalSearchTranslit(_query);
++	requestPeers(_query, false);
++	if (!translit.isEmpty() && translit != _query) {
++		requestPeers(translit, true);
++	}
++}
++
++void PeerSearch::requestPeers(const QString &query, bool translit) {
+ 	using Flag = MTPcontacts_Search::Flag;
+ 	const auto flags = (_type == Type::Channels)
+ 		? Flag::f_broadcasts
+@@ -75,7 +84,7 @@ void PeerSearch::requestPeers() {
+ 	const auto typed = (flags != Flag());
+ 	const auto requestId = _session->api().request(MTPcontacts_Search(
+ 		MTP_flags(flags),
+-		MTP_string(_query),
++		MTP_string(query),
+ 		MTP_int(typed ? kTypedLimit : SearchPeopleLimit)
+ 	)).done([=](const MTPcontacts_Found &result, mtpRequestId requestId) {
+ 		const auto &data = result.data();
+@@ -97,6 +106,10 @@ void PeerSearch::requestPeers() {
+ 		finishPeers(requestId, PeerSearchResult{});
+ 	}).send();
+ 	_peerRequests.emplace(requestId, _query);
++	if (translit) {
++		_translitRequests.emplace(requestId);
++	}
++	++_cache[_query].peersPending;
+ }
+ 
+ void PeerSearch::requestSponsored() {
+@@ -139,9 +152,31 @@ void PeerSearch::finishPeers(
+ 	Assert(query.has_value());
+ 
+ 	auto &cache = _cache[*query];
++	if (_translitRequests.remove(requestId)) {
++		cache.translit = std::move(result);
++	} else {
++		cache.result.my = std::move(result.my);
++		cache.result.peers = std::move(result.peers);
++	}
++	if (--cache.peersPending > 0) {
++		return;
++	}
++	auto &found = cache.result;
++	const auto known = [&](not_null<PeerData*> peer) {
++		return ranges::contains(found.my, peer)
++			|| ranges::contains(found.peers, peer);
++	};
++	for (const auto &peer : base::take(cache.translit.my)) {
++		if (!known(peer)) {
++			found.my.push_back(peer);
++		}
++	}
++	for (const auto &peer : base::take(cache.translit.peers)) {
++		if (!known(peer)) {
++			found.peers.push_back(peer);
++		}
++	}
+ 	cache.peersReady = true;
+-	cache.result.my = std::move(result.my);
+-	cache.result.peers = std::move(result.peers);
+ 	if (cache.sponsoredReady && _query == *query) {
+ 		finish(cache.result);
+ 	}
+@@ -171,6 +206,7 @@ void PeerSearch::clear() {
+ 	_query = QString();
+ 	_callback = nullptr;
+ 	_cache.clear();
++	_translitRequests.clear();
+ 	for (const auto &[requestId, query] : base::take(_peerRequests)) {
+ 		_session->api().request(requestId).cancel();
+ 	}
+diff --git a/Telegram/SourceFiles/api/api_peer_search.h b/Telegram/SourceFiles/api/api_peer_search.h
+index d7ec5b73f45aa4c407e7bea13d03748483354d9c..edcb397f05c4f24213b2ccc1bad6d5a919c5a2c7 100644
+--- a/Telegram/SourceFiles/api/api_peer_search.h
++++ b/Telegram/SourceFiles/api/api_peer_search.h
+@@ -54,9 +54,12 @@ private:
+         bool requested = false;
+         bool peersReady = false;
+         bool sponsoredReady = false;
++        PeerSearchResult translit;
++        int peersPending = 0;
+     };
+ 
+     void requestPeers();
++    void requestPeers(const QString &query, bool translit);
+     void requestSponsored();
+ 
+ 	void finish(PeerSearchResult result);
+@@ -71,6 +74,7 @@ private:
+ 
+ 	base::flat_map<QString, CacheEntry> _cache;
+ 	base::flat_map<mtpRequestId, QString> _peerRequests;
++	base::flat_set<mtpRequestId> _translitRequests;
+ 	base::flat_map<mtpRequestId, QString> _sponsoredRequests;
+ 
+ };
+diff --git a/Telegram/SourceFiles/boxes/peer_list_box.cpp b/Telegram/SourceFiles/boxes/peer_list_box.cpp
+index 302debf555d8c407d8f0b0ece370f5c55d5c0214..5a40320ebdcb8ff66c41e0cdb18b73f4341bd911 100644
+--- a/Telegram/SourceFiles/boxes/peer_list_box.cpp
++++ b/Telegram/SourceFiles/boxes/peer_list_box.cpp
+@@ -24,6 +24,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "mainwidget.h"
+ #include "storage/file_download.h"
+ #include "tele/tele_avatar_shape.h"
++#include "tele/tele_search_translit.h"
+ #include "tele/tele_username_aliases.h"
+ #include "ui/effects/outline_segments.h"
+ #include "ui/effects/ripple_animation.h"
+@@ -2532,37 +2533,52 @@ void PeerListContent::searchQueryChanged(QString query) {
+ 		if (_controller->searchInLocal() && !searchWordsList.isEmpty()) {
+ 			Assert(_hiddenRows.empty());
+ 
++			const auto searchQuery = ::Tele::PrepareSearchQuery(
++				searchWordsList);
+ 			auto minimalList = (const std::vector<not_null<PeerListRow*>>*)nullptr;
+-			for (const auto &searchWord : searchWordsList) {
+-				auto searchWordStart = searchWord[0].toLower();
+-				auto it = _searchIndex.find(searchWordStart);
+-				if (it == _searchIndex.cend()) {
++			auto combined = std::vector<not_null<PeerListRow*>>();
++			auto smallest = size_t();
++			for (const auto &forms : searchQuery) {
++				auto lists = std::vector<const std::vector<not_null<PeerListRow*>>*>();
++				auto size = size_t();
++				for (const auto letter : ::Tele::SearchFirstLetters(forms)) {
++					const auto it = _searchIndex.find(letter.toLower());
++					if (it != _searchIndex.cend()) {
++						lists.push_back(&it->second);
++						size += it->second.size();
++					}
++				}
++				if (lists.empty()) {
+ 					// Some word can't be found in any row.
+ 					minimalList = nullptr;
+ 					break;
+-				} else if (!minimalList || minimalList->size() > it->second.size()) {
+-					minimalList = &it->second;
++				} else if (!minimalList || smallest > size) {
++					smallest = size;
++					if (lists.size() == 1) {
++						minimalList = lists.front();
++					} else {
++						auto candidates = base::flat_set<not_null<PeerListRow*>>();
++						for (const auto list : lists) {
++							for (const auto &row : *list) {
++								candidates.emplace(row);
++							}
++						}
++						combined.clear();
++						for (const auto &row : _rows) {
++							if (candidates.contains(row.get())) {
++								combined.push_back(row.get());
++							}
++						}
++						minimalList = &combined;
++					}
+ 				}
+ 			}
+ 			if (minimalList) {
+-				auto searchWordInNames = [](
+-						not_null<PeerListRow*> row,
+-						const QString &searchWord) {
+-					for (auto &nameWord : row->generateNameWords()) {
+-						if (nameWord.startsWith(searchWord)) {
+-							return true;
+-						}
+-					}
+-					return false;
+-				};
+ 				auto allSearchWordsInNames = [&](
+ 						not_null<PeerListRow*> row) {
+-					for (const auto &searchWord : searchWordsList) {
+-						if (!searchWordInNames(row, searchWord)) {
+-							return false;
+-						}
+-					}
+-					return true;
++					return ::Tele::MatchesSearchQuery(
++						row->generateNameWords(),
++						searchQuery);
+ 				};
+ 
+ 				_filterResults.reserve(minimalList->size());
+diff --git a/Telegram/SourceFiles/boxes/peers/add_participants_box.cpp b/Telegram/SourceFiles/boxes/peers/add_participants_box.cpp
+index 612de92a93a02b67763254c5614b15360807d277..1654a386f36df2290dd3d26943fd2c20312e2c03 100644
+--- a/Telegram/SourceFiles/boxes/peers/add_participants_box.cpp
++++ b/Telegram/SourceFiles/boxes/peers/add_participants_box.cpp
+@@ -40,6 +40,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/wrap/padding_wrap.h"
+ #include "ui/painter.h"
+ #include "tele/tele_restrict.h"
++#include "tele/tele_search_translit.h"
+ #include "window/window_session_controller.h"
+ 
+ #include "styles/style_boxes.h"
+@@ -2007,23 +2008,10 @@ void AddSpecialBoxSearchController::addChatMembers(
+ 	if (wordList.empty()) {
+ 		return;
+ 	}
++	const auto searchQuery = Tele::PrepareSearchQuery(wordList);
+ 	const auto allWordsAreFound = [&](
+ 			const base::flat_set<QString> &nameWords) {
+-		const auto hasNamePartStartingWith = [&](const QString &word) {
+-			for (const auto &nameWord : nameWords) {
+-				if (nameWord.startsWith(word)) {
+-					return true;
+-				}
+-			}
+-			return false;
+-		};
+-
+-		for (const auto &word : wordList) {
+-			if (!hasNamePartStartingWith(word)) {
+-				return false;
+-			}
+-		}
+-		return true;
++		return Tele::MatchesSearchQuery(nameWords, searchQuery);
+ 	};
+ 
+ 	for (const auto &user : chat->participants) {
+@@ -2040,23 +2028,10 @@ void AddSpecialBoxSearchController::addChatsContacts() {
+ 	if (wordList.empty()) {
+ 		return;
+ 	}
++	const auto searchQuery = Tele::PrepareSearchQuery(wordList);
+ 	const auto allWordsAreFound = [&](
+ 			const base::flat_set<QString> &nameWords) {
+-		const auto hasNamePartStartingWith = [&](const QString &word) {
+-			for (const auto &nameWord : nameWords) {
+-				if (nameWord.startsWith(word)) {
+-					return true;
+-				}
+-			}
+-			return false;
+-		};
+-
+-		for (const auto &word : wordList) {
+-			if (!hasNamePartStartingWith(word)) {
+-				return false;
+-			}
+-		}
+-		return true;
++		return Tele::MatchesSearchQuery(nameWords, searchQuery);
+ 	};
+ 	const auto getSmallestIndex = [&](not_null<Dialogs::IndexedList*> list)
+ 	-> const Dialogs::List* {
+@@ -2065,8 +2040,15 @@ void AddSpecialBoxSearchController::addChatsContacts() {
+ 		}
+ 
+ 		auto result = (const Dialogs::List*)nullptr;
+-		for (const auto &word : wordList) {
+-			const auto found = list->filtered(word[0]);
++		for (const auto &forms : searchQuery) {
++			const auto letters = Tele::SearchFirstLetters(forms);
++			if (letters.size() > 1) {
++				if (!result) {
++					result = &list->all();
++				}
++				continue;
++			}
++			const auto found = list->filtered(forms.front()[0]);
+ 			if (!found || found->empty()) {
+ 				return nullptr;
+ 			}
+diff --git a/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp b/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp
+index e0ac2dd6d74cb1d4335519b7dba3e0449b050fc6..3d6ec902ac38dc7a87878819dc3c59163fe96547 100644
+--- a/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp
++++ b/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp
+@@ -44,6 +44,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_chain_mentions.h"
+ #include "tele/tele_confirm_send.h"
+ #include "tele/tele_mention_search.h"
++#include "tele/tele_search_translit.h"
+ #include "tele/tele_shortcuts.h"
+ #include "tele/tele_username_aliases.h"
+ #include "ui/effects/message_sending_animation_common.h"
+@@ -537,23 +538,25 @@ void FieldAutocomplete::updateFiltered(bool resetScroll) {
+ 			mrows.reserve(maxListSize);
+ 		}
+ 
++		const auto filterForms = Tele::SearchWordForms(_filter.toLower());
+ 		const auto filterNotPassedByUsername = [&](UserData *user) {
+ 			const auto username = PrimaryUsername(user);
+-			if (username.startsWith(_filter, Qt::CaseInsensitive)) {
+-				const auto exactUsername
+-					= (username.size() == _filter.size());
+-				return exactUsername;
++			const auto exactUsername = !username.compare(
++				_filter,
++				Qt::CaseInsensitive);
++			for (const auto &form : filterForms) {
++				if (username.startsWith(form, Qt::CaseInsensitive)) {
++					return exactUsername;
++				}
+ 			}
+ 			return true;
+ 		};
+ 		const auto filterNotPassedByName = [&](UserData *user) {
+-			for (const auto &nameWord : user->nameWords()) {
+-				if (nameWord.startsWith(_filter, Qt::CaseInsensitive)) {
+-					const auto exactUsername = !PrimaryUsername(user).compare(
+-						_filter,
+-						Qt::CaseInsensitive);
+-					return exactUsername;
+-				}
++			if (Tele::MatchesSearchForms(user->nameWords(), filterForms)) {
++				const auto exactUsername = !PrimaryUsername(user).compare(
++					_filter,
++					Qt::CaseInsensitive);
++				return exactUsername;
+ 			}
+ 			return filterNotPassedByUsername(user);
+ 		};
+diff --git a/Telegram/SourceFiles/data/data_forum_topic.cpp b/Telegram/SourceFiles/data/data_forum_topic.cpp
+index 6f2233d8a4b68e3a983c445f6c45d3d11f250578..74594f7d7e94901279d250e14d47594aea76ebf3 100644
+--- a/Telegram/SourceFiles/data/data_forum_topic.cpp
++++ b/Telegram/SourceFiles/data/data_forum_topic.cpp
+@@ -29,6 +29,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "main/main_session.h"
+ #include "ui/text/text_custom_emoji.h"
+ #include "ui/text/text_utilities.h"
++#include "tele/tele_search_translit.h"
+ 
+ #include "styles/style_dialogs.h"
+ 
+@@ -507,20 +508,23 @@ void ForumTopic::indexTitleParts() {
+ 	_titleWords.clear();
+ 	_titleFirstLetters.clear();
+ 	auto toIndexList = QStringList();
++	auto translitEntries = QStringList();
+ 	auto appendToIndex = [&](const QString &value) {
+ 		if (!value.isEmpty()) {
++			translitEntries.push_back(value);
+ 			toIndexList.push_back(TextUtilities::RemoveAccents(value));
+ 		}
+ 	};
+ 
+ 	appendToIndex(_title);
+-	const auto appendTranslit = !toIndexList.isEmpty()
+-		&& cRussianLetters().match(toIndexList.front()).hasMatch();
+-	if (appendTranslit) {
+-		appendToIndex(translitRusEng(toIndexList.front()));
++	for (const auto &entry : translitEntries) {
++		for (const auto &form : Tele::SearchTranslitForms(entry)) {
++			toIndexList.push_back(form);
++		}
+ 	}
+ 	auto toIndex = toIndexList.join(' ');
+ 	toIndex += ' ' + rusKeyboardLayoutSwitch(toIndex);
++	toIndex += ' ' + Tele::SearchLooseKeys(toIndexList);
+ 
+ 	const auto namesList = TextUtilities::PrepareSearchWords(toIndex);
+ 	for (const auto &name : namesList) {
+diff --git a/Telegram/SourceFiles/data/data_peer.cpp b/Telegram/SourceFiles/data/data_peer.cpp
+index 2526a61819daac38a4f726a9fe7bdcb53ace7154..a42c30b46ba84c88323d8863035f1f1b9db116d8 100644
+--- a/Telegram/SourceFiles/data/data_peer.cpp
++++ b/Telegram/SourceFiles/data/data_peer.cpp
+@@ -56,6 +56,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_changelog_chat.h"
+ #include "tele/tele_invisible.h"
+ #include "tele/tele_local_names.h"
++#include "tele/tele_search_translit.h"
+ #include "tele/tele_shot_sharp.h"
+ 
+ #include <QtGui/QPainter>
+@@ -1142,18 +1143,15 @@ void PeerData::fillNames() {
+ 	_nameWords.clear();
+ 	_nameFirstLetters.clear();
+ 	auto toIndexList = QStringList();
++	auto translitEntries = QStringList();
+ 	auto appendToIndex = [&](const QString &value) {
+ 		if (!value.isEmpty()) {
++			translitEntries.push_back(value);
+ 			toIndexList.push_back(TextUtilities::RemoveAccents(value));
+ 		}
+ 	};
+ 
+ 	appendToIndex(name());
+-	const auto appendTranslit = !toIndexList.isEmpty()
+-		&& cRussianLetters().match(toIndexList.front()).hasMatch();
+-	if (appendTranslit) {
+-		appendToIndex(translitRusEng(toIndexList.front()));
+-	}
+ 	if (const auto user = asUser()) {
+ 		if (user->nameOrPhone != name()) {
+ 			appendToIndex(user->nameOrPhone);
+@@ -1185,8 +1183,14 @@ void PeerData::fillNames() {
+ 	} else if (const auto channel = asChannel()) {
+ 		appendToIndex(channel->username());
+ 	}
++	for (const auto &entry : translitEntries) {
++		for (const auto &form : Tele::SearchTranslitForms(entry)) {
++			toIndexList.push_back(form);
++		}
++	}
+ 	auto toIndex = toIndexList.join(' ');
+ 	toIndex += ' ' + rusKeyboardLayoutSwitch(toIndex);
++	toIndex += ' ' + Tele::SearchLooseKeys(toIndexList);
+ 
+ 	const auto namesList = TextUtilities::PrepareSearchWords(toIndex);
+ 	for (const auto &name : namesList) {
+diff --git a/Telegram/SourceFiles/dialogs/dialogs_indexed_list.cpp b/Telegram/SourceFiles/dialogs/dialogs_indexed_list.cpp
+index 11bc6bad4912ba518df6486f8b499a641744dc45..a98b6157e0bdded919b6f4e5d8140d98a5cf2dd8 100644
+--- a/Telegram/SourceFiles/dialogs/dialogs_indexed_list.cpp
++++ b/Telegram/SourceFiles/dialogs/dialogs_indexed_list.cpp
+@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "data/data_session.h"
+ #include "history/history.h"
+ #include "main/main_session.h"
++#include "tele/tele_search_translit.h"
+ 
+ namespace Dialogs {
+ 
+@@ -242,20 +243,32 @@ const List *IndexedList::filtered(QChar ch) const {
+ 
+ std::vector<not_null<Row*>> IndexedList::filtered(
+ 		const QStringList &words) const {
++	const auto query = Tele::PrepareSearchQuery(words);
++	auto several = false;
+ 	const auto minimal = [&]() -> const Dialogs::List* {
+ 		if (empty()) {
+ 			return nullptr;
+ 		}
+ 		auto result = (const Dialogs::List*)nullptr;
+-		for (const auto &word : words) {
+-			if (word.isEmpty()) {
+-				continue;
++		auto smallest = 0;
++		for (const auto &forms : query) {
++			auto first = (const Dialogs::List*)nullptr;
++			auto lists = 0;
++			auto size = 0;
++			for (const auto letter : Tele::SearchFirstLetters(forms)) {
++				const auto found = filtered(letter);
++				if (found && !found->empty()) {
++					first = found;
++					++lists;
++					size += found->size();
++				}
+ 			}
+-			const auto found = filtered(word[0]);
+-			if (!found || found->empty()) {
++			if (!first) {
+ 				return nullptr;
+-			} else if (!result || result->size() > found->size()) {
+-				result = found;
++			} else if (!result || smallest > size) {
++				result = (lists > 1) ? &_list : first;
++				several = (lists > 1);
++				smallest = size;
+ 			}
+ 		}
+ 		return result;
+@@ -264,26 +277,10 @@ std::vector<not_null<Row*>> IndexedList::filtered(
+ 	if (!minimal || minimal->empty()) {
+ 		return result;
+ 	}
+-	result.reserve(minimal->size());
++	result.reserve(several ? 16 : minimal->size());
+ 	for (const auto &row : *minimal) {
+ 		const auto &nameWords = row->entry()->chatListNameWords();
+-		const auto found = [&](const QString &word) {
+-			for (const auto &name : nameWords) {
+-				if (name.startsWith(word)) {
+-					return true;
+-				}
+-			}
+-			return false;
+-		};
+-		const auto allFound = [&] {
+-			for (const auto &word : words) {
+-				if (!found(word)) {
+-					return false;
+-				}
+-			}
+-			return true;
+-		}();
+-		if (allFound) {
++		if (Tele::MatchesSearchQuery(nameWords, query)) {
+ 			result.push_back(row);
+ 		}
+ 	}
+diff --git a/Telegram/SourceFiles/dialogs/ui/dialogs_suggestions.cpp b/Telegram/SourceFiles/dialogs/ui/dialogs_suggestions.cpp
+index 62e23e3bce281c7f9fae67994732ea101ca7f46c..b83eec78cce659cd8d6900bf60d572de952dc9ab 100644
+--- a/Telegram/SourceFiles/dialogs/ui/dialogs_suggestions.cpp
++++ b/Telegram/SourceFiles/dialogs/ui/dialogs_suggestions.cpp
+@@ -48,6 +48,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "settings/settings_common.h"
+ #include "settings/settings_credits_graphics.h"
+ #include "tele/tele_communities.h"
++#include "tele/tele_search_translit.h"
+ #include "ui/boxes/confirm_box.h"
+ #include "ui/controls/swipe_handler.h"
+ #include "ui/effects/ripple_animation.h"
+@@ -99,12 +100,9 @@ constexpr auto kQueryPreviewLimit = 32;
+ [[nodiscard]] bool MatchesSearchWords(
+ 		not_null<PeerData*> peer,
+ 		const QStringList &words) {
+-	const auto &names = peer->nameWords();
+-	return ranges::all_of(words, [&](const QString &word) {
+-		return ranges::any_of(names, [&](const QString &name) {
+-			return name.startsWith(word);
+-		});
+-	});
++	return Tele::MatchesSearchQuery(
++		peer->nameWords(),
++		Tele::PrepareSearchQuery(words));
+ }
+ 
+ [[nodiscard]] std::vector<not_null<PeerData*>> FilterPeers(
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index ee5d346c87e4e5446b8641a42189c3228cb407c8..04c43db1d8eb2cfdcc4240d9493be0ad6c96956e 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3219,6 +3219,10 @@ void FillChats(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionPlainSearchCalendar,
+ 		{ u"calendar"_q, u"thumbnails"_q, u"date"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionTranslitGlobalSearch,
++		{ u"transliteration"_q, u"cyrillic"_q, u"latin"_q, u"people"_q });
+ 	AddOptionToggle(
+ 		builder,
+ 		::Tele::kOptionPinnedBarMenu,
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 45338fe3c2fd12cfa233e1f7703eb764da0ed3b9..bea8752163078b5b5e7bd93110882ec070074752 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -32,6 +32,7 @@ const char kOptionQuickRepliesByName[] = "tele-quick-replies-by-name";
+ const char kOptionRegexSearch[] = "tele-regex-search";
+ const char kOptionSearchTypes[] = "tele-search-types";
+ const char kOptionPlainSearchCalendar[] = "tele-plain-search-calendar";
++const char kOptionTranslitGlobalSearch[] = "tele-translit-global-search";
+ const char kOptionBubbleBadges[] = "tele-bubble-badges";
+ const char kOptionOnlineInBigGroups[] = "tele-online-in-big-groups";
+ const char kOptionHideCalls[] = "tele-hide-calls";
+@@ -472,6 +473,12 @@ base::options::toggle PlainSearchCalendarOption({
+ 	.description = "Without photo and video thumbnails on its days.",
+ });
+ 
++base::options::toggle TranslitGlobalSearchOption({
++	.id = kOptionTranslitGlobalSearch,
++	.name = "Global search in Latin too",
++	.description = "Cyrillic queries also look up their Latin spelling on Telegram's servers.",
++});
++
+ base::options::toggle LowercaseOption({
+ 	.id = kOptionLowercase,
+ 	.name = "Lowercase everything",
+@@ -2284,6 +2291,10 @@ bool PlainSearchCalendar() {
+ 	return PlainSearchCalendarOption.value();
+ }
+ 
++bool TranslitGlobalSearch() {
++	return TranslitGlobalSearchOption.value();
++}
++
+ rpl::producer<bool> SearchTypesValue() {
+ 	return rpl::single(
+ 		rpl::empty
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 62176458d72d5a24c52c55ff51bc8b41308d9852..e827d814fa9ffa60aaaa87a433c250b024ebad5e 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -28,6 +28,7 @@ extern const char kOptionQuickRepliesByName[];
+ extern const char kOptionRegexSearch[];
+ extern const char kOptionSearchTypes[];
+ extern const char kOptionPlainSearchCalendar[];
++extern const char kOptionTranslitGlobalSearch[];
+ extern const char kOptionBubbleBadges[];
+ extern const char kOptionOnlineInBigGroups[];
+ extern const char kOptionCallButton[];
+@@ -328,6 +329,7 @@ void SetKnownSettings(const QString &value);
+ [[nodiscard]] rpl::producer<bool> RegexSearchInChatsValue();
+ [[nodiscard]] bool SearchTypes();
+ [[nodiscard]] bool PlainSearchCalendar();
++[[nodiscard]] bool TranslitGlobalSearch();
+ [[nodiscard]] rpl::producer<bool> SearchTypesValue();
+ [[nodiscard]] bool BubbleBadges();
+ [[nodiscard]] bool OnlineInBigGroups();
+diff --git a/Telegram/SourceFiles/tele/tele_search_translit.cpp b/Telegram/SourceFiles/tele/tele_search_translit.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..a79ff0fabca1553519891354406386e8acb53b01
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_search_translit.cpp
+@@ -0,0 +1,363 @@
++#include "tele/tele_search_translit.h"
++
++#include "tele/tele_options.h"
++#include "ui/text/text_entity.h"
++
++namespace Tele {
++namespace {
++
++struct Letter {
++	char16_t ch = 0;
++	const char *ru = "";
++	const char *uk = "";
++};
++
++constexpr Letter kLetters[] = {
++	{ 0x0430, "a", "a" },
++	{ 0x0431, "b", "b" },
++	{ 0x0432, "v", "v" },
++	{ 0x0433, "g", "h" },
++	{ 0x0434, "d", "d" },
++	{ 0x0435, "e", "e" },
++	{ 0x0436, "zh", "zh" },
++	{ 0x0437, "z", "z" },
++	{ 0x0438, "i", "y" },
++	{ 0x0439, "y", "y" },
++	{ 0x043A, "k", "k" },
++	{ 0x043B, "l", "l" },
++	{ 0x043C, "m", "m" },
++	{ 0x043D, "n", "n" },
++	{ 0x043E, "o", "o" },
++	{ 0x043F, "p", "p" },
++	{ 0x0440, "r", "r" },
++	{ 0x0441, "s", "s" },
++	{ 0x0442, "t", "t" },
++	{ 0x0443, "u", "u" },
++	{ 0x0444, "f", "f" },
++	{ 0x0445, "kh", "kh" },
++	{ 0x0446, "ts", "ts" },
++	{ 0x0447, "ch", "ch" },
++	{ 0x0448, "sh", "sh" },
++	{ 0x0449, "sch", "shch" },
++	{ 0x044A, "", "" },
++	{ 0x044B, "y", "y" },
++	{ 0x044C, "", "" },
++	{ 0x044D, "e", "e" },
++	{ 0x044E, "yu", "yu" },
++	{ 0x044F, "ya", "ya" },
++	{ 0x0451, "yo", "yo" },
++	{ 0x0454, "ye", "ye" },
++	{ 0x0456, "i", "i" },
++	{ 0x0457, "yi", "yi" },
++	{ 0x045E, "w", "w" },
++	{ 0x0491, "g", "g" },
++	{ 0x02BC, "", "" },
++};
++
++[[nodiscard]] const Letter *FindLetter(QChar ch) {
++	for (const auto &letter : kLetters) {
++		if (letter.ch == ch.unicode()) {
++			return &letter;
++		}
++	}
++	return nullptr;
++}
++
++[[nodiscard]] bool IsCyrillic(QChar ch) {
++	const auto code = ch.unicode();
++	return (code >= 0x0400 && code <= 0x04FF);
++}
++
++[[nodiscard]] bool HasCyrillic(const QString &text) {
++	return ranges::any_of(text, IsCyrillic);
++}
++
++[[nodiscard]] bool IsLatin(QChar ch) {
++	return (ch >= u'a' && ch <= u'z');
++}
++
++[[nodiscard]] bool HasUkrainianLetters(const QString &text) {
++	return ranges::any_of(text, [](QChar ch) {
++		const auto code = ch.unicode();
++		return (code == 0x0454)
++			|| (code == 0x0456)
++			|| (code == 0x0457)
++			|| (code == 0x0491);
++	});
++}
++
++[[nodiscard]] QString Transliterate(
++		const QString &lower,
++		bool ukrainian,
++		bool eAsA = false) {
++	constexpr auto kI = char16_t(0x0438);
++	constexpr auto kReverseE = char16_t(0x044D);
++	constexpr auto kShortI = char16_t(0x0439);
++	constexpr auto kYeru = char16_t(0x044B);
++	constexpr auto kYa = char16_t(0x044F);
++	constexpr auto kSoft = char16_t(0x044C);
++	constexpr auto kE = char16_t(0x0435);
++
++	auto result = QString();
++	result.reserve(lower.size() * 2);
++	for (auto i = 0, size = int(lower.size()); i != size; ++i) {
++		const auto ch = lower[i].unicode();
++		const auto next = (i + 1 < size) ? lower[i + 1].unicode() : 0;
++		if (!ukrainian) {
++			if ((ch == kI || ch == kYeru) && next == kShortI) {
++				result += u'y';
++				++i;
++				continue;
++			} else if (ch == kI && next == kYa) {
++				result += u"ia"_q;
++				++i;
++				continue;
++			} else if (ch == kSoft && next == kE) {
++				result += u"ye"_q;
++				++i;
++				continue;
++			}
++		}
++		if (eAsA && ch == kReverseE) {
++			result += u'a';
++		} else if (const auto letter = FindLetter(QChar(ch))) {
++			result += QLatin1String(ukrainian ? letter->uk : letter->ru);
++		} else {
++			result += QChar(ch);
++		}
++	}
++	return result;
++}
++
++[[nodiscard]] QString ApplySpecialNames(const QString &lower) {
++	static const auto names = std::vector<std::pair<QString, QString>>{
++		{ QString::fromUtf8("александр"), u"alexander"_q },
++		{ QString::fromUtf8("филипп"), u"philip"_q },
++		{ QString::fromUtf8("гай"), u"gai"_q },
++		{ QString::fromUtf8("ильин"), u"ilyin"_q },
++	};
++	auto words = TextUtilities::PrepareSearchWords(lower);
++	auto changed = false;
++	for (auto &word : words) {
++		for (const auto &[from, to] : names) {
++			if (word == from) {
++				word = to;
++				changed = true;
++				break;
++			}
++		}
++	}
++	return changed ? Transliterate(words.join(u' '), false) : QString();
++}
++
++enum class LooseVariant {
++	Plain,
++	HardCAsTs,
++	ChAsK,
++};
++
++[[nodiscard]] bool IsLatinConsonant(QChar ch) {
++	return IsLatin(ch) && !QStringView(u"aeiouy").contains(ch);
++}
++
++[[nodiscard]] QString Loose(
++		const QString &latin,
++		LooseVariant variant = LooseVariant::Plain) {
++	const auto view = QStringView(latin);
++	const auto size = int(view.size());
++	const auto has = [&](int i, const char *what) {
++		return view.mid(i).startsWith(QLatin1String(what));
++	};
++	auto folded = QString();
++	folded.reserve(size + 4);
++	for (auto i = 0; i != size;) {
++		const auto ch = view[i];
++		const auto next = (i + 1 < size) ? view[i + 1] : QChar();
++		if (has(i, "shch")) {
++			folded += u"sh"_q;
++			i += 4;
++		} else if (has(i, "sch")) {
++			folded += u"sh"_q;
++			i += 3;
++		} else if (has(i, "kh")) {
++			folded += u'h';
++			i += 2;
++		} else if (has(i, "ph")) {
++			folded += u'f';
++			i += 2;
++		} else if (has(i, "ck")) {
++			folded += u'k';
++			i += 2;
++		} else if (has(i, "ch")) {
++			const auto after = (i + 2 < size) ? view[i + 2] : QChar();
++			const auto hard = (variant == LooseVariant::ChAsK)
++				&& QStringView(u"rlmnt").contains(after);
++			folded += hard ? u"k"_q : u"ch"_q;
++			i += 2;
++		} else if (has(i, "tz")) {
++			folded += u"ts"_q;
++			i += 2;
++		} else if (ch == u'c') {
++			const auto soft = (variant == LooseVariant::HardCAsTs)
++				|| (next == u'e' || next == u'i' || next == u'y');
++			folded += soft ? u"ts"_q : u"k"_q;
++			++i;
++		} else if (ch == u'q') {
++			folded += u'k';
++			++i;
++		} else if (ch == u'x') {
++			folded += u"ks"_q;
++			++i;
++		} else if (ch == u'w') {
++			folded += u'v';
++			++i;
++		} else if (ch == u'i' || ch == u'j') {
++			folded += u'y';
++			++i;
++		} else {
++			folded += ch;
++			++i;
++		}
++	}
++	auto result = QString();
++	result.reserve(folded.size());
++	for (const auto ch : folded) {
++		const auto length = int(result.size());
++		if (length > 0 && result[length - 1] == ch && IsLatin(ch)) {
++			continue;
++		} else if (ch == u'e'
++			&& length > 0
++			&& result[length - 1] == u'y'
++			&& (length == 1 || !IsLatin(result[length - 2]))) {
++			result[length - 1] = u'e';
++			continue;
++		} else if (ch == u'o'
++			&& length > 1
++			&& result[length - 1] == u'y'
++			&& IsLatinConsonant(result[length - 2])) {
++			result[length - 1] = u'e';
++			continue;
++		}
++		result += ch;
++	}
++	return result;
++}
++
++constexpr LooseVariant kLooseVariants[] = {
++	LooseVariant::Plain,
++	LooseVariant::HardCAsTs,
++	LooseVariant::ChAsK,
++};
++
++void AddUnique(QStringList &list, const QString &value) {
++	if (!value.isEmpty() && !list.contains(value)) {
++		list.push_back(value);
++	}
++}
++
++} // namespace
++
++QStringList SearchTranslitForms(const QString &text) {
++	if (!HasCyrillic(text)) {
++		return {};
++	}
++	const auto lower = text.toLower();
++	auto result = QStringList();
++	if (HasUkrainianLetters(lower)) {
++		AddUnique(result, Transliterate(lower, true));
++	}
++	AddUnique(result, Transliterate(lower, false));
++	if (lower.contains(QChar(0x044D))) {
++		AddUnique(result, Transliterate(lower, false, true));
++	}
++	AddUnique(result, ApplySpecialNames(lower));
++	return result;
++}
++
++QString SearchLooseKeys(const QStringList &entries) {
++	auto result = QStringList();
++	for (const auto &entry : entries) {
++		for (const auto &word : TextUtilities::PrepareSearchWords(entry)) {
++			if (HasCyrillic(word) || !ranges::any_of(word, IsLatin)) {
++				continue;
++			}
++			for (const auto variant : kLooseVariants) {
++				const auto loose = Loose(word, variant);
++				if (loose != word) {
++					AddUnique(result, loose);
++				}
++			}
++		}
++	}
++	return result.join(u' ');
++}
++
++QStringList SearchWordForms(const QString &word) {
++	auto result = QStringList{ word };
++	const auto loose = (word.size() > 1);
++	if (HasCyrillic(word)) {
++		for (const auto &form : SearchTranslitForms(word)) {
++			AddUnique(result, form);
++			if (loose) {
++				AddUnique(result, Loose(form));
++			}
++		}
++	} else if (loose && ranges::any_of(word, IsLatin)) {
++		for (const auto variant : kLooseVariants) {
++			AddUnique(result, Loose(word, variant));
++		}
++	}
++	return result;
++}
++
++SearchQuery PrepareSearchQuery(const QStringList &words) {
++	auto result = SearchQuery();
++	result.reserve(words.size());
++	for (const auto &word : words) {
++		if (!word.isEmpty()) {
++			result.push_back(SearchWordForms(word));
++		}
++	}
++	return result;
++}
++
++bool MatchesSearchForms(
++		const base::flat_set<QString> &names,
++		const QStringList &forms) {
++	for (const auto &name : names) {
++		for (const auto &form : forms) {
++			if (name.startsWith(form)) {
++				return true;
++			}
++		}
++	}
++	return false;
++}
++
++bool MatchesSearchQuery(
++		const base::flat_set<QString> &names,
++		const SearchQuery &query) {
++	return ranges::all_of(query, [&](const QStringList &forms) {
++		return MatchesSearchForms(names, forms);
++	});
++}
++
++base::flat_set<QChar> SearchFirstLetters(const QStringList &forms) {
++	auto result = base::flat_set<QChar>();
++	for (const auto &form : forms) {
++		if (!form.isEmpty()) {
++			result.emplace(form[0]);
++		}
++	}
++	return result;
++}
++
++QString GlobalSearchTranslit(const QString &query) {
++	if (!TranslitGlobalSearch()) {
++		return QString();
++	}
++	const auto forms = SearchTranslitForms(query);
++	return forms.isEmpty() ? QString() : forms.front();
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_search_translit.h b/Telegram/SourceFiles/tele/tele_search_translit.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..4035b3152f33c93551a8867eb9c46d41fe68d0de
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_search_translit.h
+@@ -0,0 +1,23 @@
++#pragma once
++
++namespace Tele {
++
++using SearchQuery = std::vector<QStringList>;
++
++[[nodiscard]] QStringList SearchTranslitForms(const QString &text);
++[[nodiscard]] QString SearchLooseKeys(const QStringList &entries);
++
++[[nodiscard]] QStringList SearchWordForms(const QString &word);
++[[nodiscard]] SearchQuery PrepareSearchQuery(const QStringList &words);
++[[nodiscard]] bool MatchesSearchForms(
++	const base::flat_set<QString> &names,
++	const QStringList &forms);
++[[nodiscard]] bool MatchesSearchQuery(
++	const base::flat_set<QString> &names,
++	const SearchQuery &query);
++[[nodiscard]] base::flat_set<QChar> SearchFirstLetters(
++	const QStringList &forms);
++
++[[nodiscard]] QString GlobalSearchTranslit(const QString &query);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index d2fd0e9261f2646567c60f797b93ce32e9e003c1..c46f27df7545f62576cdad5bf4ed380b54fff979 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -142,6 +142,7 @@ struct Spec {
+ 		Toggle(kOptionRegexSearch),
+ 		Toggle(kOptionSearchTypes),
+ 		Toggle(kOptionPlainSearchCalendar),
++		Toggle(kOptionTranslitGlobalSearch),
+ 		Toggle(kOptionBubbleBadges),
+ 		Toggle(kOptionOnlineInBigGroups),
+ 		Toggle(kOptionLowercase),

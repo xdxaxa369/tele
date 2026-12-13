@@ -9,19 +9,19 @@ Subject: [PATCH] feat: send inline results without via
  .../inline_bots/inline_bot_result.h           |   5 +
  .../inline_bots/inline_bot_send_data.h        |   8 +
  .../SourceFiles/settings/settings_tele.cpp    |   1 +
- Telegram/SourceFiles/tele/tele_inline_via.cpp | 137 ++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_inline_via.cpp | 144 ++++++++++++++++++
  Telegram/SourceFiles/tele/tele_inline_via.h   |  19 +++
  Telegram/SourceFiles/tele/tele_options.cpp    |  11 ++
  Telegram/SourceFiles/tele/tele_options.h      |   2 +
- 9 files changed, 189 insertions(+)
+ 9 files changed, 196 insertions(+)
  create mode 100644 Telegram/SourceFiles/tele/tele_inline_via.cpp
  create mode 100644 Telegram/SourceFiles/tele/tele_inline_via.h
 
 diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
-index 0b38de944e3eb4bb2db29222b7846dba0d0c2517..e773321a17b86cd517e353c64c6364d546feefc5 100644
+index eaa42da863b7f7d8eb83c632c28972fc2b3557a6..dae524cffc58db636eb527ab6f972073de712bb3 100644
 --- a/Telegram/CMakeLists.txt
 +++ b/Telegram/CMakeLists.txt
-@@ -3023,6 +3023,8 @@ PRIVATE
+@@ -3012,6 +3012,8 @@ PRIVATE
      tele/tele_ghost.h
      tele/tele_ignored.cpp
      tele/tele_ignored.h
@@ -122,10 +122,10 @@ index b1fa391b6fbe352ee58d497a5fc78c509e06f064..d8ebbe826d3f5620e5210a7b95d99ed8
  
 diff --git a/Telegram/SourceFiles/tele/tele_inline_via.cpp b/Telegram/SourceFiles/tele/tele_inline_via.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..0f32bbbb3f500e210393a3184e9c6b062e92566a
+index 0000000000000000000000000000000000000000..ff7e669cd447a62de0528fcb1c3fa121878dec0b
 --- /dev/null
 +++ b/Telegram/SourceFiles/tele/tele_inline_via.cpp
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,144 @@
 +#include "tele/tele_inline_via.h"
 +
 +#include "api/api_common.h"
@@ -134,6 +134,7 @@ index 0000000000000000000000000000000000000000..0f32bbbb3f500e210393a3184e9c6b06
 +#include "data/data_document.h"
 +#include "data/data_location.h"
 +#include "history/history.h"
++#include "history/history_item_reply_markup.h"
 +#include "inline_bots/inline_bot_result.h"
 +#include "inline_bots/inline_bot_send_data.h"
 +#include "main/main_session.h"
@@ -146,6 +147,10 @@ index 0000000000000000000000000000000000000000..0f32bbbb3f500e210393a3184e9c6b06
 +	[[nodiscard]] static auto Data(not_null<const InlineBots::Result*> result)
 +	-> const InlineBots::internal::SendData* {
 +		return result->sendData.get();
++	}
++	[[nodiscard]] static bool HasKeyboard(
++			not_null<const InlineBots::Result*> result) {
++		return result->_replyMarkup && !result->_replyMarkup->rows.empty();
 +	}
 +	[[nodiscard]] static not_null<PhotoData*> Photo(
 +			const InlineBots::internal::SendPhoto &data) {
@@ -230,7 +235,9 @@ index 0000000000000000000000000000000000000000..0f32bbbb3f500e210393a3184e9c6b06
 +		const Api::SendAction &action,
 +		std::optional<MsgId> localMessageId,
 +		const Fn<void(bool)> &done) {
-+	if (done || !InlineWithoutVia()) {
++	if (done
++		|| !InlineWithoutVia()
++		|| InlineResultAccess::HasKeyboard(result)) {
 +		return false;
 +	}
 +	const auto data = InlineResultAccess::Data(result);

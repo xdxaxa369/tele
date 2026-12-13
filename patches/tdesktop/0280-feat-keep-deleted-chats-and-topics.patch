@@ -1,0 +1,2248 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Thu, 8 Oct 2026 22:52:43 +0300
+Subject: [PATCH] feat: keep deleted chats and topics
+
+---
+ Telegram/CMakeLists.txt                       |    2 +
+ Telegram/SourceFiles/apiwrap.cpp              |    6 +
+ .../data/data_chat_participant_status.cpp     |    8 +-
+ Telegram/SourceFiles/data/data_forum.cpp      |    5 +
+ .../SourceFiles/data/data_replies_list.cpp    |    5 +
+ Telegram/SourceFiles/data/data_session.cpp    |   13 +-
+ .../SourceFiles/dialogs/ui/dialogs_layout.cpp |    9 +
+ Telegram/SourceFiles/history/history.cpp      |    4 +
+ Telegram/SourceFiles/history/history.h        |    4 +
+ .../SourceFiles/history/history_widget.cpp    |   20 +-
+ .../view/history_view_chat_section.cpp        |    7 +
+ Telegram/SourceFiles/main/main_session.cpp    |    2 +
+ .../SourceFiles/settings/settings_tele.cpp    |    5 +
+ Telegram/SourceFiles/tele/tele_deleted.cpp    |    4 +
+ Telegram/SourceFiles/tele/tele_kept_chats.cpp | 1171 +++++++++++++++++
+ Telegram/SourceFiles/tele/tele_kept_chats.h   |   77 ++
+ Telegram/SourceFiles/tele/tele_kept_store.cpp |  119 +-
+ Telegram/SourceFiles/tele/tele_kept_store.h   |   17 +
+ .../SourceFiles/tele/tele_menu_registry.cpp   |   64 +-
+ Telegram/SourceFiles/tele/tele_options.cpp    |   22 +
+ Telegram/SourceFiles/tele/tele_options.h      |    3 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |    1 +
+ .../SourceFiles/window/window_peer_menu.cpp   |    8 +
+ 23 files changed, 1546 insertions(+), 30 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_kept_chats.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_kept_chats.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index e9105c7dfdf0ca1acaa5f5e74851f1830bd653b8..8b418ad2d09b49b719ea1594c508d74376f25ada 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3167,6 +3167,8 @@ PRIVATE
+     tele/tele_invisible.h
+     tele/tele_invisible_stories.cpp
+     tele/tele_invisible_stories.h
++    tele/tele_kept_chats.cpp
++    tele/tele_kept_chats.h
+     tele/tele_kept_store.cpp
+     tele/tele_kept_store.h
+     tele/tele_list_keys.cpp
+diff --git a/Telegram/SourceFiles/apiwrap.cpp b/Telegram/SourceFiles/apiwrap.cpp
+index 9d8d3fc2ed0dce823d2052dea01db268453eb6c4..9bc935978371bc5ce85c81479388efac8c562e30 100644
+--- a/Telegram/SourceFiles/apiwrap.cpp
++++ b/Telegram/SourceFiles/apiwrap.cpp
+@@ -128,6 +128,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_deleted_reply.h"
+ #include "tele/tele_username_aliases.h"
+ #include "tele/tele_options.h"
++#include "tele/tele_kept_chats.h"
+ #include "tele/tele_protected.h"
+ #include "tele/tele_docked_media.h"
+ #include "tele/tele_bookmarks.h"
+@@ -2094,6 +2095,7 @@ void ApiWrap::leaveChannel(
+ 		not_null<ChannelData*> channel,
+ 		Fn<void()> done,
+ 		Fn<void(const MTP::Error &)> fail) {
++	Tele::NoteLeavingChannel(channel);
+ 	if (!channel->amParticipant()) {
+ 		session().changes().peerUpdated(
+ 			channel,
+@@ -2118,6 +2120,7 @@ void ApiWrap::leaveChannel(
+ 			if (fail) {
+ 				fail(error);
+ 			}
++			Tele::LeavingChannelFailed(channel);
+ 		}).send();
+ 
+ 		_channelAmInRequests.emplace(channel, requestId);
+@@ -2377,6 +2380,9 @@ void ApiWrap::clearHistory(not_null<PeerData*> peer, bool revoke) {
+ }
+ 
+ void ApiWrap::deleteConversation(not_null<PeerData*> peer, bool revoke) {
++	if (Tele::DeleteKeptChat(peer)) {
++		return;
++	}
+ 	const auto chat = peer->asChat();
+ 	// Leaving first hands a legacy group to its successor at once.
+ 	if (chat && !(revoke && chat->amCreator())) {
+diff --git a/Telegram/SourceFiles/data/data_chat_participant_status.cpp b/Telegram/SourceFiles/data/data_chat_participant_status.cpp
+index f493f7c34de8666b37a88aaf3842b92499ecb010..575c8ac70125ed0928b4ecb012f062362079cbfe 100644
+--- a/Telegram/SourceFiles/data/data_chat_participant_status.cpp
++++ b/Telegram/SourceFiles/data/data_chat_participant_status.cpp
+@@ -21,6 +21,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/chat/attach/attach_prepare.h"
+ #include "ui/text/format_values.h" // FormatDurationWordsSlowmode.
+ #include "tele/tele_changelog_chat.h"
++#include "tele/tele_kept_chats.h"
+ #include "ui/toast/toast.h"
+ #include "window/window_session_controller.h"
+ 
+@@ -225,7 +226,8 @@ bool CanSendAnyOf(
+ 	const auto peer = thread->peer();
+ 	const auto topic = thread->asTopic();
+ 	return CanSendAnyOf(peer, rights, forbidInForums && !topic)
+-		&& (!topic || !topic->closed() || topic->canToggleClosed());
++		&& (!topic || !topic->closed() || topic->canToggleClosed())
++		&& !Tele::IsKeptThread(thread);
+ }
+ 
+ // Duplicated in CanSendAnyOfValue().
+@@ -236,6 +238,8 @@ bool CanSendAnyOf(
+ 	if (peer->session().frozen()
+ 		&& !peer->isFreezeAppealChat()) {
+ 		return false;
++	} else if (Tele::IsKeptChat(peer)) {
++		return false;
+ 	} else if (const auto user = peer->asUser()) {
+ 		if (user->isInaccessible()
+ 			|| user->isRepliesChat()
+@@ -302,6 +306,8 @@ SendError RestrictionError(
+ 			.text = tr::lng_frozen_restrict_title(tr::now),
+ 			.frozen = true,
+ 		});
++	} else if (Tele::IsKeptChat(peer)) {
++		return SendError(Tele::KeptChatError(peer));
+ 	} else if (const auto user = peer->asUser()) {
+ 		if (user->isInaccessible()) {
+ 			return tr::lng_deleted(tr::now);
+diff --git a/Telegram/SourceFiles/data/data_forum.cpp b/Telegram/SourceFiles/data/data_forum.cpp
+index 3d8b7a4255435d99b49b0630c7aaf7b8235ffb59..3076315a1e0785e0f20a0e9fc8789426c8b6aae3 100644
+--- a/Telegram/SourceFiles/data/data_forum.cpp
++++ b/Telegram/SourceFiles/data/data_forum.cpp
+@@ -32,6 +32,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tgw/tgw_storage.h"
+ #include "window/notifications_manager.h"
+ #include "window/window_session_controller.h"
++#include "tele/tele_kept_chats.h"
+ 
+ namespace Data {
+ namespace {
+@@ -121,6 +122,7 @@ Forum::Forum(not_null<History*> history)
+ 			_history->updateChatListEntryHeight();
+ 		}
+ 	}, _lifetime);
++	Tele::SetupKeptTopics(this);
+ }
+ 
+ Forum::~Forum() {
+@@ -270,6 +272,9 @@ void Forum::requestTopics() {
+ }
+ 
+ void Forum::applyTopicDeleted(MsgId rootId) {
++	if (Tele::KeepDeletedTopic(this, rootId)) {
++		return;
++	}
+ 	Tgw::ClearTopicStorage(_history, rootId);
+ 	_topicsDeleted.emplace(rootId);
+ 
+diff --git a/Telegram/SourceFiles/data/data_replies_list.cpp b/Telegram/SourceFiles/data/data_replies_list.cpp
+index 24691207a3d8577058d36e5a6e7f8a11ef25a2ce..f50f0f23b8ff9a8a2cdb1dfd93a272df9ad60c9d 100644
+--- a/Telegram/SourceFiles/data/data_replies_list.cpp
++++ b/Telegram/SourceFiles/data/data_replies_list.cpp
+@@ -24,6 +24,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "main/main_session.h"
+ #include "window/notifications_manager.h"
+ #include "tele/tele_ghost.h"
++#include "tele/tele_kept_chats.h"
+ 
+ namespace Data {
+ namespace {
+@@ -367,6 +368,10 @@ void RepliesList::injectRootDivider(
+ }
+ 
+ bool RepliesList::buildFromData(not_null<Viewer*> viewer) {
++	if (!_creating && Tele::KeptTopicIds(_history, _rootId, _list)) {
++		_skippedBefore = _skippedAfter = 0;
++		_fullCount = std::make_optional(int(_list.size()));
++	}
+ 	if (_creating
+ 		|| (_list.empty() && _skippedBefore == 0 && _skippedAfter == 0)) {
+ 		viewer->slice.ids.clear();
+diff --git a/Telegram/SourceFiles/data/data_session.cpp b/Telegram/SourceFiles/data/data_session.cpp
+index 08c1dbac380549c99db841f03c8c82ce133fb6b4..0e0820b4ef5af6c8bb296e45db88df0304555c6f 100644
+--- a/Telegram/SourceFiles/data/data_session.cpp
++++ b/Telegram/SourceFiles/data/data_session.cpp
+@@ -98,6 +98,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "window/notifications_manager.h"
+ #include "tele/tele_badges.h"
+ #include "tele/tele_deleted.h"
++#include "tele/tele_kept_chats.h"
+ #include "tele/tele_local_folders.h"
+ #include "tele/tele_local_pins.h"
+ 
+@@ -1103,7 +1104,9 @@ not_null<PeerData*> Session::processChat(const MTPChat &data) {
+ 		const auto canAddMembers = chat->canAddMembers();
+ 
+ 		chat->setName(qs(data.vtitle()));
+-		chat->setPhoto(MTP_chatPhotoEmpty());
++		if (!Tele::KeepsForbiddenChat(chat)) {
++			chat->setPhoto(MTP_chatPhotoEmpty());
++		}
+ 		chat->date = 0;
+ 		chat->count = -1;
+ 		chat->invalidateParticipants();
+@@ -1356,7 +1359,9 @@ not_null<PeerData*> Session::processChat(const MTPChat &data) {
+ 		channel->setName(qs(data.vtitle()), QString());
+ 
+ 		channel->setAccessHash(data.vaccess_hash().v);
+-		channel->setPhoto(MTP_chatPhotoEmpty());
++		if (!Tele::KeepsForbiddenChat(channel)) {
++			channel->setPhoto(MTP_chatPhotoEmpty());
++		}
+ 		channel->date = 0;
+ 		channel->setMembersCount(0);
+ 
+@@ -1794,6 +1799,9 @@ History *Session::historyLoaded(const PeerData *peer) {
+ }
+ 
+ void Session::deleteConversationLocally(not_null<PeerData*> peer) {
++	if (Tele::KeepConversation(peer)) {
++		return;
++	}
+ 	Tgw::DeleteChatStorage(_session, peer->id);
+ 	const auto markLeft = [&] {
+ 		if (const auto channel = peer->asMegagroup()) {
+@@ -1965,6 +1973,7 @@ void Session::setupChannelLeavingViewer() {
+ 	) | rpl::map([](const PeerUpdate &update) {
+ 		return update.peer->asChannel();
+ 	}) | rpl::on_next([=](not_null<ChannelData*> channel) {
++		Tele::KeptChannelAmInChanged(channel);
+ 		if (channel->amParticipant()) {
+ 			channel->clearInvitePeek();
+ 		}
+diff --git a/Telegram/SourceFiles/dialogs/ui/dialogs_layout.cpp b/Telegram/SourceFiles/dialogs/ui/dialogs_layout.cpp
+index b9fbbf0c39ebceaf70ab4d84f73d205021ba0625..0f03edccd9e26d6cc93e50689c2751fc71bf863a 100644
+--- a/Telegram/SourceFiles/dialogs/ui/dialogs_layout.cpp
++++ b/Telegram/SourceFiles/dialogs/ui/dialogs_layout.cpp
+@@ -39,6 +39,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_failed_sends.h"
+ #include "tele/tele_hidden_words.h"
+ #include "tele/tele_ignored.h"
++#include "tele/tele_kept_chats.h"
+ #include "tele/tele_list_previews.h"
+ #include "tele/tele_local_pins.h"
+ #include "ui/text/text_options.h"
+@@ -634,6 +635,14 @@ void PaintRow(
+ 				+ st::dialogsChatTypeSkip);
+ 		}
+ 	}
++	if (const auto skip = ::Tele::PaintKeptChatMark(
++			p,
++			entry,
++			rectForName.topLeft(),
++			context.active,
++			context.selected)) {
++		rectForName.setLeft(rectForName.left() + skip);
++	}
+ 	auto texttop = context.st->textTop;
+ 	if (::Tele::CompactListRow(*context.st)) {
+ 		rectForName.setWidth(PaintWideCounter(
+diff --git a/Telegram/SourceFiles/history/history.cpp b/Telegram/SourceFiles/history/history.cpp
+index e29da3745594bc66c9a5f81f33b8606dfd4f6a9b..b63beaacace41346cd926f3178ac27cd53a60759 100644
+--- a/Telegram/SourceFiles/history/history.cpp
++++ b/Telegram/SourceFiles/history/history.cpp
+@@ -83,6 +83,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "window/window_session_controller.h"
+ #include "tele/tele_communities.h"
+ #include "tele/tele_deleted.h"
++#include "tele/tele_kept_chats.h"
+ #include "tele/tele_local_drafts.h"
+ #include "tele/tele_options.h"
+ #include "tele/tele_read_log.h"
+@@ -3506,6 +3507,8 @@ bool History::trackUnreadMessages() const {
+ bool History::shouldBeInChatList() const {
+ 	if (peer->migrateTo() || !folderKnown()) {
+ 		return false;
++	} else if (Tele::IsKeptHistory(this)) {
++		return true;
+ 	} else if (const auto community = peer->asChannel()
+ 		; community && community->isCommunity()) {
+ 		return !(community->flags() & ChannelDataFlag::Forbidden)
+@@ -3570,6 +3573,7 @@ bool History::isServerSideUnread(not_null<const HistoryItem*> item) const {
+ void History::applyDialog(
+ 		Data::Folder *requestFolder,
+ 		const MTPDdialog &data) {
++	Tele::KeptDialogApplied(this, data.vtop_message().v);
+ 	const auto folderId = data.vfolder_id();
+ 	const auto folder = !folderId
+ 		? requestFolder
+diff --git a/Telegram/SourceFiles/history/history.h b/Telegram/SourceFiles/history/history.h
+index be798d2fbe955ff799f806ee9ca38adc1dd32e98..db04a67c580a8b2241390dcb0ad429f9ba28fbca 100644
+--- a/Telegram/SourceFiles/history/history.h
++++ b/Telegram/SourceFiles/history/history.h
+@@ -54,6 +54,8 @@ class Element;
+ namespace Tele {
+ void MoveSentToBottom(not_null<HistoryItem*> item);
+ void ReinsertDeleted(not_null<HistoryItem*> item);
++std::vector<not_null<HistoryItem*>> HistoryLoadedItems(
++	not_null<History*> history);
+ } // namespace Tele
+ 
+ enum class NewMessageType {
+@@ -591,6 +593,8 @@ private:
+ 	friend class Data::SponsoredMessages;
+ 	friend void Tele::MoveSentToBottom(not_null<HistoryItem*> item);
+ 	friend void Tele::ReinsertDeleted(not_null<HistoryItem*> item);
++	friend std::vector<not_null<HistoryItem*>> Tele::HistoryLoadedItems(
++		not_null<History*> history);
+ 	not_null<HistoryItem*> addNewInTheMiddle(
+ 		not_null<HistoryItem*> item,
+ 		int blockIndex,
+diff --git a/Telegram/SourceFiles/history/history_widget.cpp b/Telegram/SourceFiles/history/history_widget.cpp
+index a5437d37cf659b09f5c9a8fe16a0b9d193c93323..245dea48f0335f5393417d52042481e9eb8c44f8 100644
+--- a/Telegram/SourceFiles/history/history_widget.cpp
++++ b/Telegram/SourceFiles/history/history_widget.cpp
+@@ -195,6 +195,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_rich_quote.h"
+ #include "tele/tele_emoji_panel.h"
+ #include "tele/tele_inline_text.h"
++#include "tele/tele_kept_chats.h"
+ #include "tele/tele_send_order.h"
+ #include "tele/tele_silent.h"
+ #include "tele/tele_sticker_captions.h"
+@@ -5133,6 +5134,15 @@ void HistoryWidget::closeCurrent() {
+ }
+ 
+ void HistoryWidget::messagesFailed(const MTP::Error &error, int requestId) {
++	if (Tele::IsKeptChat(_peer)) {
++		messagesReceived(_peer, MTP_messages_messages(
++			MTP_vector<MTPMessage>(),
++			MTP_vector<MTPForumTopic>(),
++			MTP_vector<MTPChat>(),
++			MTP_vector<MTPUser>()
++		), requestId);
++		return;
++	}
+ 	if (error.type() == u"CHANNEL_PRIVATE"_q
+ 		&& _peer->isChannel()
+ 		&& _peer->asChannel()->invitePeekExpires()) {
+@@ -7336,12 +7346,17 @@ bool HistoryWidget::isReportMessages() const {
+ }
+ 
+ bool HistoryWidget::isBlocked() const {
+-	return _peer && _peer->isUser() && _peer->asUser()->isBlocked();
++	return _peer
++		&& _peer->isUser()
++		&& _peer->asUser()->isBlocked()
++		&& !Tele::IsKeptChat(_peer);
+ }
+ 
+ bool HistoryWidget::isJoinChannel() const {
+ 	if (const auto channel = _peer ? _peer->asChannel() : nullptr) {
+-		return !channel->amIn() && !channel->isMonoforum();
++		return !channel->amIn()
++			&& !channel->isMonoforum()
++			&& !Tele::IsKeptChat(channel);
+ 	}
+ 	return false;
+ }
+@@ -7352,6 +7367,7 @@ bool HistoryWidget::isChoosingTheme() const {
+ 
+ bool HistoryWidget::isMuteUnmute() const {
+ 	return _peer
++		&& !Tele::IsKeptChat(_peer)
+ 		&& ((_peer->isBroadcast() && !_peer->asChannel()->canPostMessages())
+ 			|| (_peer->isGigagroup() && !Data::CanSendAnything(_peer))
+ 			|| _peer->isRepliesChat()
+diff --git a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp b/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
+index 3338bb72f5b6af1ea64b35febd34a6d7ae3eb3f3..5e234f300d1e1727e92e7dbb984aad52d00bb332 100644
+--- a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
+@@ -132,6 +132,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_shortcuts.h"
+ #include "tele/tele_deleted_reply.h"
+ #include "tele/tele_field_resize.h"
++#include "tele/tele_kept_chats.h"
+ #include "tele/tele_silent.h"
+ #include "tele/tele_sticker_captions.h"
+ #include "tele/tele_options.h"
+@@ -1624,6 +1625,12 @@ void ChatWidget::setupComposeControls() {
+ 		const auto allWithoutPolls = Data::AllSendRestrictions()
+ 			& ~ChatRestriction::SendPolls;
+ 		const auto topic = resolvedTopic();
++		if (const auto kept = Tele::KeptThreadError(topic); !kept.isEmpty()) {
++			return Controls::WriteRestriction{
++				.text = kept,
++				.type = Controls::WriteRestrictionType::Rights,
++			};
++		}
+ 		const auto canSendAnything = topic
+ 			? Data::CanSendAnyOf(topic, allWithoutPolls)
+ 			: Data::CanSendAnyOf(_peer, allWithoutPolls);
+diff --git a/Telegram/SourceFiles/main/main_session.cpp b/Telegram/SourceFiles/main/main_session.cpp
+index 72fef03b83a7fe3ca268a917a0731cc7a8877659..834ff812b127c2c4d1eedc82c9f585b79333d639 100644
+--- a/Telegram/SourceFiles/main/main_session.cpp
++++ b/Telegram/SourceFiles/main/main_session.cpp
+@@ -69,6 +69,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "window/window_session_controller.h"
+ #include "tele/tele_bookmarks.h"
+ #include "tele/tele_communities.h"
++#include "tele/tele_kept_chats.h"
+ #include "tele/tele_kept_store.h"
+ #include "tele/tele_local_pins.h"
+ #include "tele/tele_mute.h"
+@@ -305,6 +306,7 @@ Session::Session(
+ 	Tele::SetupMute(this);
+ 	Tele::SetupMediaPastLimit(this);
+ 	Tele::SetupKeptStore(this);
++	Tele::SetupKeptChats(this);
+ }
+ 
+ void Session::appConfigRefreshed() {
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index f975b66b378190a06b3316a5d48d98f7b09a1e38..37737b512b09eabd0ec4b9e72ec8524a4b003d23 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3056,6 +3056,11 @@ void FillMessages(SectionBuilder &builder) {
+ 				::Tele::kOptionKeepDeletedOwn,
+ 				{ u"own"_q, u"yourself"_q },
+ 				::Tele::kOptionKeepDeleted);
++			AddOptionToggle(
++				builder,
++				::Tele::kOptionKeepDeletedChats,
++				{ u"chat"_q, u"topic"_q, u"removed"_q, u"banned"_q },
++				::Tele::kOptionKeepDeleted);
+ 			AddOptionToggle(
+ 				builder,
+ 				::Tele::kOptionKeepDeletedPersist,
+diff --git a/Telegram/SourceFiles/tele/tele_deleted.cpp b/Telegram/SourceFiles/tele/tele_deleted.cpp
+index 30f16b11fef497c1c197dad813a2257ab40b4b53..91a54022017040665d25f8e615ddeb18dbfc1862 100644
+--- a/Telegram/SourceFiles/tele/tele_deleted.cpp
++++ b/Telegram/SourceFiles/tele/tele_deleted.cpp
+@@ -18,6 +18,7 @@
+ #include "main/main_session.h"
+ #include "window/notifications_manager.h"
+ #include "tele/tele_drafts_section.h"
++#include "tele/tele_kept_chats.h"
+ #include "tele/tele_kept_store.h"
+ #include "tele/tele_options.h"
+ #include "tele/tele_shot_sharp.h"
+@@ -285,6 +286,9 @@ void Keep(std::vector<not_null<HistoryItem*>> &items, bool own) {
+ 	if (DeletedOutOfLists()) {
+ 		LeaveLists(kept);
+ 	}
++	if (!own) {
++		KeptChatsItemsDeleted(kept);
++	}
+ }
+ 
+ void Restore(not_null<History*> history) {
+diff --git a/Telegram/SourceFiles/tele/tele_kept_chats.cpp b/Telegram/SourceFiles/tele/tele_kept_chats.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..d09cbae4690330ed659d258ba20753640dba5037
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_kept_chats.cpp
+@@ -0,0 +1,1171 @@
++#include "tele/tele_kept_chats.h"
++
++#include "apiwrap.h"
++#include "core/application.h"
++#include "data/data_changes.h"
++#include "data/data_channel.h"
++#include "data/data_chat.h"
++#include "data/data_folder.h"
++#include "data/data_forum.h"
++#include "data/data_forum_topic.h"
++#include "data/data_histories.h"
++#include "data/data_replies_list.h"
++#include "data/data_session.h"
++#include "data/data_thread.h"
++#include "data/data_user.h"
++#include "dialogs/dialogs_entry.h"
++#include "dialogs/dialogs_main_list.h"
++#include "history/history.h"
++#include "history/history_item.h"
++#include "history/history_unread_things.h"
++#include "history/view/history_view_element.h"
++#include "main/main_session.h"
++#include "storage/serialize_peer.h"
++#include "tele/tele_changelog_chat.h"
++#include "tele/tele_deleted.h"
++#include "tele/tele_kept_store.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_menu_apply.h"
++#include "tele/tele_options.h"
++#include "ui/boxes/confirm_box.h"
++#include "ui/widgets/menu/menu_add_action_callback.h"
++#include "window/notifications_manager.h"
++#include "window/window_session_controller.h"
++#include "styles/style_chat.h"
++#include "styles/style_dialogs.h"
++#include "styles/style_layers.h"
++#include "styles/style_menu_icons.h"
++
++namespace Tele {
++namespace {
++
++constexpr auto kRecordVersion = qint32(1);
++
++struct SessionState {
++	base::flat_map<PeerId, bool> chats;
++	base::flat_map<FullMsgId, bool> topics;
++	base::flat_map<PeerId, std::vector<MsgId>> marked;
++	base::flat_map<PeerId, bool> releasedChats;
++	base::flat_map<FullMsgId, bool> releasedTopics;
++	base::flat_set<PeerId> leaving;
++	base::flat_set<FullMsgId> ownTopicDeletes;
++	base::flat_set<FullMsgId> purgingTopics;
++	base::flat_set<PeerId> checking;
++	base::flat_set<PeerId> restoredChats;
++	base::flat_set<FullMsgId> restoredTopics;
++};
++
++struct ChatRecord {
++	bool own = false;
++	int folderId = 0;
++	QByteArray peer;
++	std::vector<MsgId> marked;
++};
++
++struct TopicRecord {
++	bool own = false;
++	bool whole = false;
++	QString title;
++	int32 colorId = 0;
++	DocumentId iconId = 0;
++	PeerId creatorId = 0;
++	TimeId date = 0;
++	bool closed = false;
++};
++
++auto Purging = false;
++
++[[nodiscard]] base::flat_map<
++		not_null<Main::Session*>,
++		std::unique_ptr<SessionState>> &Sessions() {
++	static auto result = base::flat_map<
++		not_null<Main::Session*>,
++		std::unique_ptr<SessionState>>();
++	return result;
++}
++
++[[nodiscard]] SessionState *Find(not_null<Main::Session*> session) {
++	auto &sessions = Sessions();
++	const auto i = sessions.find(session);
++	return (i != end(sessions)) ? i->second.get() : nullptr;
++}
++
++[[nodiscard]] bool Supported(not_null<PeerData*> peer) {
++	if (peer->isSelf()
++		|| peer->isRepliesChat()
++		|| peer->isVerifyCodes()
++		|| peer->isMonoforum()
++		|| peer->migrateTo()
++		|| IsChangelogPeer(peer)) {
++		return false;
++	} else if (const auto channel = peer->asChannel()) {
++		return !channel->isCommunity();
++	}
++	return true;
++}
++
++[[nodiscard]] bool Accessible(not_null<PeerData*> peer) {
++	if (const auto chat = peer->asChat()) {
++		return chat->amIn();
++	} else if (const auto channel = peer->asChannel()) {
++		return channel->amIn();
++	}
++	return true;
++}
++
++[[nodiscard]] bool IsKeptTopicKey(
++		not_null<Main::Session*> session,
++		FullMsgId key) {
++	const auto state = Find(session);
++	return state && state->topics.contains(key);
++}
++
++[[nodiscard]] std::vector<not_null<HistoryItem*>> LoadedItems(
++		not_null<History*> history,
++		std::optional<MsgId> rootId) {
++	auto result = HistoryLoadedItems(history);
++	result.erase(ranges::remove_if(result, [&](not_null<HistoryItem*> item) {
++		return !item->isRegular()
++			|| IsKeptDeleted(item)
++			|| (rootId && item->topicRootId() != *rootId);
++	}), end(result));
++	return result;
++}
++
++[[nodiscard]] std::vector<MsgId> KeptIds(
++		const std::vector<not_null<HistoryItem*>> &items) {
++	auto result = std::vector<MsgId>();
++	result.reserve(items.size());
++	for (const auto &item : items) {
++		if (IsKeptDeleted(item)) {
++			result.push_back(item->id);
++		}
++	}
++	return result;
++}
++
++[[nodiscard]] std::vector<not_null<HistoryItem*>> KeptTopicItems(
++		not_null<History*> history,
++		MsgId rootId) {
++	auto result = KeptDeletedItems(history);
++	result.erase(ranges::remove_if(result, [&](not_null<HistoryItem*> item) {
++		return (item->topicRootId() != rootId);
++	}), end(result));
++	return result;
++}
++
++[[nodiscard]] HistoryItem *Newest(
++		const std::vector<not_null<HistoryItem*>> &items) {
++	auto result = (HistoryItem*)nullptr;
++	for (const auto &item : items) {
++		if (!result || result->id < item->id) {
++			result = item.get();
++		}
++	}
++	return result;
++}
++
++[[nodiscard]] bool AllLoadedKept(not_null<History*> history) {
++	for (const auto &block : history->blocks) {
++		for (const auto &view : block->messages) {
++			const auto item = view->data();
++			if (item->isRegular() && !IsKeptDeleted(item)) {
++				return false;
++			}
++		}
++	}
++	const auto last = history->lastMessage();
++	return !last || !last->isRegular() || IsKeptDeleted(last);
++}
++
++void ClearUnread(not_null<History*> history) {
++	history->setUnreadMark(false);
++	history->setUnreadCount(0);
++	history->unreadMentions().clear();
++	history->unreadReactions().clear();
++	history->unreadPollVotes().clear();
++	Core::App().notifications().clearFromHistory(history);
++}
++
++void ClearTopicUnread(not_null<Data::ForumTopic*> topic) {
++	const auto last = topic->lastMessage();
++	topic->replies()->setInboxReadTill(
++		(last && last->isRegular()) ? last->id : topic->rootId(),
++		std::make_optional(0));
++	topic->unreadMentions().clear();
++	topic->unreadReactions().clear();
++	Core::App().notifications().clearFromTopic(topic);
++}
++
++[[nodiscard]] QByteArray SerializeChat(
++		not_null<History*> history,
++		bool own,
++		const std::vector<MsgId> &marked) {
++	auto peer = QByteArray();
++	{
++		auto stream = QDataStream(&peer, QIODevice::WriteOnly);
++		stream.setVersion(QDataStream::Qt_5_1);
++		Serialize::writePeer(stream, history->peer);
++	}
++	const auto folder = history->folder();
++	auto result = QByteArray();
++	{
++		auto stream = QDataStream(&result, QIODevice::WriteOnly);
++		stream.setVersion(QDataStream::Qt_5_1);
++		stream
++			<< kRecordVersion
++			<< quint8(own ? 1 : 0)
++			<< qint32(folder ? folder->id() : 0)
++			<< peer
++			<< quint32(marked.size());
++		for (const auto &id : marked) {
++			stream << qint64(id.bare);
++		}
++	}
++	return result;
++}
++
++[[nodiscard]] std::optional<ChatRecord> ParseChat(const QByteArray &blob) {
++	auto stream = QDataStream(blob);
++	stream.setVersion(QDataStream::Qt_5_1);
++	auto version = qint32();
++	auto own = quint8();
++	auto folderId = qint32();
++	auto peer = QByteArray();
++	auto count = quint32();
++	stream >> version >> own >> folderId >> peer >> count;
++	if (stream.status() != QDataStream::Ok
++		|| version != kRecordVersion
++		|| count > quint32(blob.size())) {
++		return std::nullopt;
++	}
++	auto marked = std::vector<MsgId>();
++	marked.reserve(count);
++	for (auto i = quint32(); i != count; ++i) {
++		auto id = qint64();
++		stream >> id;
++		marked.push_back(MsgId(id));
++	}
++	if (stream.status() != QDataStream::Ok) {
++		return std::nullopt;
++	}
++	return ChatRecord{
++		.own = (own != 0),
++		.folderId = folderId,
++		.peer = peer,
++		.marked = std::move(marked),
++	};
++}
++
++[[nodiscard]] QByteArray SerializeTopic(
++		not_null<Data::ForumTopic*> topic,
++		bool own,
++		bool whole) {
++	auto result = QByteArray();
++	{
++		auto stream = QDataStream(&result, QIODevice::WriteOnly);
++		stream.setVersion(QDataStream::Qt_5_1);
++		stream
++			<< kRecordVersion
++			<< quint8(own ? 1 : 0)
++			<< quint8(whole ? 1 : 0)
++			<< topic->title()
++			<< qint32(topic->colorId())
++			<< quint64(topic->iconId())
++			<< quint64(SerializePeerId(topic->creatorId()))
++			<< qint32(topic->creationDate())
++			<< quint8(topic->closed() ? 1 : 0);
++	}
++	return result;
++}
++
++[[nodiscard]] std::optional<TopicRecord> ParseTopic(const QByteArray &blob) {
++	auto stream = QDataStream(blob);
++	stream.setVersion(QDataStream::Qt_5_1);
++	auto version = qint32();
++	auto own = quint8();
++	auto whole = quint8();
++	auto title = QString();
++	auto colorId = qint32();
++	auto iconId = quint64();
++	auto creatorId = quint64();
++	auto date = qint32();
++	auto closed = quint8();
++	stream
++		>> version
++		>> own
++		>> whole
++		>> title
++		>> colorId
++		>> iconId
++		>> creatorId
++		>> date
++		>> closed;
++	if (stream.status() != QDataStream::Ok || version != kRecordVersion) {
++		return std::nullopt;
++	}
++	return TopicRecord{
++		.own = (own != 0),
++		.whole = (whole != 0),
++		.title = title,
++		.colorId = colorId,
++		.iconId = DocumentId(iconId),
++		.creatorId = DeserializePeerId(creatorId),
++		.date = TimeId(date),
++		.closed = (closed != 0),
++	};
++}
++
++void ForgetWholeTopics(not_null<Main::Session*> session, PeerId peerId) {
++	for (const auto &record : KeptThreads(session)) {
++		if (record.id.peer != peerId || !record.id.msg) {
++			continue;
++		}
++		const auto parsed = ParseTopic(record.blob);
++		if (!parsed || parsed->whole) {
++			ForgetKeptThread(session, record.id);
++		}
++	}
++}
++
++void Refresh(not_null<History*> history) {
++	history->session().changes().peerUpdated(
++		history->peer,
++		Data::PeerUpdate::Flag::Rights);
++	history->updateChatListExistence();
++	history->updateChatListSortPosition();
++	if (history->inChatList()) {
++		history->updateChatListEntry();
++	}
++}
++
++bool MarkChat(not_null<History*> history, bool own) {
++	const auto session = &history->session();
++	const auto state = Find(session);
++	if (!state) {
++		return false;
++	}
++	const auto peer = history->peer;
++	state->chats[peer->id] = own;
++	const auto loaded = LoadedItems(history, std::nullopt);
++	auto items = loaded;
++	if (own) {
++		KeepOwnDeleted(items);
++	} else {
++		KeepDeleted(items);
++	}
++	if (!KeptDeletedCount(history)) {
++		state->chats.remove(peer->id);
++		return false;
++	}
++	auto &marked = state->marked[peer->id];
++	for (const auto &id : KeptIds(loaded)) {
++		marked.push_back(id);
++	}
++	if (history->isPinnedDialog(FilterId())) {
++		history->owner().setChatPinned(history, FilterId(), false);
++	}
++	ClearUnread(history);
++	StoreKeptThread(
++		session,
++		FullMsgId(peer->id, MsgId()),
++		SerializeChat(history, own, marked));
++	if (const auto forum = peer->forum()) {
++		forum->enumerateTopics([&](not_null<Data::ForumTopic*> topic) {
++			if (topic->creating()) {
++				return;
++			}
++			ClearTopicUnread(topic);
++			StoreKeptThread(
++				session,
++				FullMsgId(peer->id, topic->rootId()),
++				SerializeTopic(topic, own, true));
++		});
++	}
++	Refresh(history);
++	return true;
++}
++
++void ReleaseMarked(not_null<History*> history) {
++	const auto state = Find(&history->session());
++	const auto peer = history->peer;
++	const auto marked = state ? state->marked.take(peer->id) : std::nullopt;
++	if (!marked || peer->isUser()) {
++		return;
++	}
++	auto &owner = history->owner();
++	for (const auto &id : *marked) {
++		if (const auto item = owner.message(peer->id, id)) {
++			UnkeepDeleted(item);
++		}
++	}
++}
++
++void UnmarkChat(not_null<History*> history) {
++	const auto session = &history->session();
++	const auto state = Find(session);
++	const auto peer = history->peer;
++	if (!state || !state->chats.remove(peer->id)) {
++		return;
++	}
++	ForgetKeptThread(session, FullMsgId(peer->id, MsgId()));
++	ForgetWholeTopics(session, peer->id);
++	ReleaseMarked(history);
++	Refresh(history);
++}
++
++bool MarkTopic(not_null<Data::ForumTopic*> topic, bool own) {
++	const auto history = topic->history();
++	const auto session = &history->session();
++	const auto state = Find(session);
++	if (!state) {
++		return false;
++	}
++	const auto rootId = topic->rootId();
++	const auto key = FullMsgId(history->peer->id, rootId);
++	state->topics[key] = own;
++	auto items = LoadedItems(history, rootId);
++	if (own) {
++		KeepOwnDeleted(items);
++	} else {
++		KeepDeleted(items);
++	}
++	if (KeptTopicItems(history, rootId).empty()) {
++		state->topics.remove(key);
++		return false;
++	}
++	if (topic->isPinnedDialog(FilterId())) {
++		history->owner().setChatPinned(topic.get(), FilterId(), false);
++	}
++	ClearTopicUnread(topic);
++	StoreKeptThread(session, key, SerializeTopic(topic, own, false));
++	session->changes().peerUpdated(
++		history->peer,
++		Data::PeerUpdate::Flag::Rights);
++	if (topic->inChatList()) {
++		topic->updateChatListEntry();
++	}
++	return true;
++}
++
++void CheckVanished(not_null<History*> history) {
++	const auto session = &history->session();
++	const auto state = Find(session);
++	const auto peerId = history->peer->id;
++	if (!state || !state->checking.emplace(peerId).second) {
++		return;
++	}
++	const auto weak = base::make_weak(history.get());
++	const auto finish = [=] {
++		if (const auto now = Find(session)) {
++			now->checking.remove(peerId);
++		}
++	};
++	session->api().request(MTPmessages_GetPeerDialogs(
++		MTP_vector<MTPInputDialogPeer>(
++			1,
++			MTP_inputDialogPeer(history->peer->input()))
++	)).done([=](const MTPmessages_PeerDialogs &result) {
++		finish();
++		const auto strong = weak.get();
++		if (!strong
++			|| !KeepDeletedChats()
++			|| IsKeptHistory(strong)
++			|| !strong->folderKnown()
++			|| !AllLoadedKept(strong)) {
++			return;
++		}
++		auto exists = false;
++		for (const auto &dialog : result.data().vdialogs().v) {
++			dialog.match([&](const MTPDdialog &data) {
++				if (peerFromMTP(data.vpeer()) == peerId) {
++					exists = true;
++				}
++			}, [](const auto &) {
++			});
++		}
++		if (!exists) {
++			MarkChat(strong, false);
++		}
++	}).fail([=](const MTP::Error &error) {
++		finish();
++		const auto strong = weak.get();
++		const auto type = error.type();
++		if (strong
++			&& (type == u"PEER_ID_INVALID"_q || type == u"CHAT_ID_INVALID"_q)
++			&& KeepDeletedChats()
++			&& !IsKeptHistory(strong)
++			&& strong->folderKnown()
++			&& AllLoadedKept(strong)) {
++			MarkChat(strong, false);
++		}
++	}).send();
++}
++
++void RestoreTopics(not_null<Data::Forum*> forum) {
++	const auto history = forum->history();
++	const auto session = &history->session();
++	const auto state = Find(session);
++	if (!state || !KeepDeletedChats() || !KeepDeletedPersist()) {
++		return;
++	}
++	const auto peerId = history->peer->id;
++	const auto keptChat = IsKeptHistory(history);
++	for (const auto &record : KeptThreads(session)) {
++		if (record.id.peer != peerId
++			|| !record.id.msg
++			|| state->restoredTopics.contains(record.id)) {
++			continue;
++		}
++		const auto parsed = ParseTopic(record.blob);
++		if (!parsed) {
++			ForgetKeptThread(session, record.id);
++			continue;
++		} else if (parsed->whole && !keptChat) {
++			continue;
++		} else if (!keptChat && !forum->topicsList()->loaded()) {
++			continue;
++		}
++		state->restoredTopics.emplace(record.id);
++		if (state->topics.contains(record.id)) {
++			continue;
++		}
++		const auto rootId = record.id.msg;
++		if (forum->topicFor(rootId)) {
++			if (!parsed->whole) {
++				ForgetKeptThread(session, record.id);
++			}
++			continue;
++		}
++		const auto last = Newest(KeptTopicItems(history, rootId));
++		if (!last) {
++			ForgetKeptThread(session, record.id);
++			continue;
++		}
++		if (!parsed->whole) {
++			state->topics[record.id] = parsed->own;
++		}
++		const auto topic = forum->applyTopicAdded(
++			rootId,
++			parsed->title,
++			parsed->colorId,
++			parsed->iconId,
++			parsed->creatorId,
++			parsed->date,
++			false);
++		topic->setClosed(parsed->closed);
++		topic->applyMaybeLast(last);
++	}
++}
++
++void RestoreChat(
++		not_null<Main::Session*> session,
++		not_null<SessionState*> state,
++		const KeptThreadRecord &record,
++		const ChatRecord &parsed) {
++	auto &owner = session->data();
++	const auto peerId = record.id.peer;
++	if (const auto existing = owner.historyLoaded(peerId)
++		; existing && existing->inChatList()) {
++		if (IsKeptHistory(existing)) {
++			return;
++		} else if (Accessible(existing->peer)) {
++			ForgetKeptThread(session, record.id);
++		} else if (!IsKeptHistory(existing)) {
++			MarkChat(existing, parsed.own);
++		}
++		return;
++	}
++	const auto loaded = owner.peerLoaded(peerId);
++	const auto wasLoaded = loaded && loaded->isLoaded();
++	auto stream = QDataStream(parsed.peer);
++	stream.setVersion(QDataStream::Qt_5_1);
++	const auto peer = Serialize::readPeer(session, record.appVersion, stream);
++	if (!peer || peer->id != peerId || !Supported(peer)) {
++		ForgetKeptThread(session, record.id);
++		return;
++	}
++	if (!wasLoaded) {
++		if (const auto channel = peer->asChannel()) {
++			if (channel->amIn()) {
++				channel->setFlags(channel->flags() | ChannelDataFlag::Left);
++			}
++		} else if (const auto chat = peer->asChat()) {
++			if (chat->amIn()) {
++				chat->setFlags(chat->flags() | ChatDataFlag::Left);
++			}
++		}
++	}
++	const auto history = owner.history(peer);
++	state->chats[peerId] = parsed.own;
++	state->marked[peerId] = parsed.marked;
++	const auto last = Newest(KeptDeletedItems(history));
++	if (!last) {
++		state->chats.remove(peerId);
++		state->marked.remove(peerId);
++		ForgetKeptThread(session, record.id);
++		return;
++	}
++	history->applyDialogTopMessage(last->id);
++	history->applyDialogFields(
++		(parsed.folderId ? owner.folder(parsed.folderId).get() : nullptr),
++		0,
++		last->id,
++		last->id);
++	if (const auto forum = peer->forum()) {
++		RestoreTopics(forum);
++	}
++	Refresh(history);
++}
++
++void RestoreChats(not_null<Main::Session*> session) {
++	const auto state = Find(session);
++	if (!state || !KeepDeletedChats() || !KeepDeletedPersist()) {
++		return;
++	}
++	auto &owner = session->data();
++	if (!owner.chatsListLoaded()) {
++		return;
++	}
++	const auto archive = owner.folderLoaded(Data::Folder::kId);
++	const auto archiveReady = !archive || owner.chatsListLoaded(archive);
++	for (const auto &record : KeptThreads(session)) {
++		if (record.id.msg || state->restoredChats.contains(record.id.peer)) {
++			continue;
++		}
++		const auto parsed = ParseChat(record.blob);
++		if (!parsed) {
++			ForgetKeptThread(session, record.id);
++			continue;
++		} else if (parsed->folderId && !archiveReady) {
++			continue;
++		}
++		state->restoredChats.emplace(record.id.peer);
++		RestoreChat(session, state, record, *parsed);
++	}
++	auto forums = base::flat_set<PeerId>();
++	for (const auto &record : KeptThreads(session)) {
++		if (record.id.msg) {
++			forums.emplace(record.id.peer);
++		}
++	}
++	for (const auto &peerId : forums) {
++		const auto history = owner.historyLoaded(peerId);
++		const auto forum = history ? history->peer->forum() : nullptr;
++		if (forum && forum->topicsList()->loaded()) {
++			RestoreTopics(forum);
++		}
++	}
++}
++
++void Reacquire(not_null<Main::Session*> session) {
++	const auto state = Find(session);
++	if (!state) {
++		return;
++	}
++	auto &owner = session->data();
++	for (const auto &[peerId, own] : base::take(state->releasedChats)) {
++		const auto history = owner.historyLoaded(peerId);
++		if (!history) {
++			state->marked.remove(peerId);
++			continue;
++		}
++		const auto back = history->peer->isUser()
++			? !AllLoadedKept(history)
++			: Accessible(history->peer);
++		if (!back && KeptDeletedCount(history)) {
++			state->chats[peerId] = own;
++			Refresh(history);
++		} else {
++			ForgetKeptThread(session, FullMsgId(peerId, MsgId()));
++			ForgetWholeTopics(session, peerId);
++			ReleaseMarked(history);
++		}
++	}
++	for (const auto &[key, own] : base::take(state->releasedTopics)) {
++		const auto history = owner.historyLoaded(key.peer);
++		const auto forum = history ? history->peer->forum() : nullptr;
++		const auto topic = forum ? forum->topicFor(key.msg) : nullptr;
++		if (topic && !KeptTopicItems(history, key.msg).empty()) {
++			state->topics[key] = own;
++			if (topic->inChatList()) {
++				topic->updateChatListEntry();
++			}
++			session->changes().peerUpdated(
++				history->peer,
++				Data::PeerUpdate::Flag::Rights);
++		}
++	}
++	state->restoredChats.clear();
++	state->restoredTopics.clear();
++	RestoreChats(session);
++}
++
++void ReleaseAll(not_null<Main::Session*> session) {
++	const auto state = Find(session);
++	if (!state) {
++		return;
++	}
++	auto &owner = session->data();
++	const auto chats = base::take(state->chats);
++	const auto topics = base::take(state->topics);
++	for (const auto &[peerId, own] : chats) {
++		state->releasedChats[peerId] = own;
++	}
++	for (const auto &[key, own] : topics) {
++		state->releasedTopics[key] = own;
++	}
++	state->restoredChats.clear();
++	state->restoredTopics.clear();
++	for (const auto &[peerId, own] : chats) {
++		if (const auto history = owner.historyLoaded(peerId)) {
++			Refresh(history);
++		}
++	}
++	for (const auto &[key, own] : topics) {
++		if (const auto history = owner.historyLoaded(key.peer)) {
++			const auto forum = history->peer->forum();
++			const auto topic = forum ? forum->topicFor(key.msg) : nullptr;
++			if (topic && topic->inChatList()) {
++				topic->updateChatListEntry();
++			}
++			Refresh(history);
++		}
++	}
++}
++
++void PurgeTopic(not_null<Data::ForumTopic*> topic) {
++	const auto history = topic->history();
++	const auto session = &history->session();
++	const auto state = Find(session);
++	if (!state) {
++		return;
++	}
++	const auto forum = topic->forum();
++	const auto rootId = topic->rootId();
++	const auto key = FullMsgId(history->peer->id, rootId);
++	state->topics.remove(key);
++	ForgetKeptThread(session, key);
++	auto ids = MessageIdsList();
++	for (const auto &item : KeptTopicItems(history, rootId)) {
++		ids.push_back(item->fullId());
++	}
++	if (!ids.empty()) {
++		history->owner().histories().deleteMessages(ids, false);
++	}
++	state->purgingTopics.emplace(key);
++	forum->applyTopicDeleted(rootId);
++	state->purgingTopics.remove(key);
++	session->changes().peerUpdated(
++		history->peer,
++		Data::PeerUpdate::Flag::Rights);
++}
++
++void ConfirmDelete(
++		not_null<Window::SessionController*> controller,
++		QString text,
++		Fn<void()> done) {
++	controller->show(Ui::MakeConfirmBox({
++		.text = std::move(text),
++		.confirmed = [=](Fn<void()> &&close) {
++			close();
++			done();
++		},
++		.confirmText = Lower(u"Delete"_q),
++		.confirmStyle = &st::attentionBoxButton,
++	}));
++}
++
++} // namespace
++
++std::vector<not_null<HistoryItem*>> HistoryLoadedItems(
++		not_null<History*> history) {
++	auto result = std::vector<not_null<HistoryItem*>>();
++	result.reserve(history->_items.size());
++	for (const auto &item : history->_items) {
++		result.push_back(item.get());
++	}
++	return result;
++}
++
++void SetupKeptChats(not_null<Main::Session*> session) {
++	Sessions().emplace(session, std::make_unique<SessionState>());
++	session->lifetime().add([=] {
++		Sessions().remove(session);
++	});
++
++	session->data().chatsListLoadedEvents(
++	) | rpl::on_next([=](Data::Folder *) {
++		RestoreChats(session);
++	}, session->lifetime());
++
++	session->data().newItemAdded(
++	) | rpl::on_next([=](not_null<HistoryItem*> item) {
++		const auto history = item->history();
++		if (IsKeptHistory(history)
++			&& item->isRegular()
++			&& !IsKeptDeleted(item)
++			&& Accessible(history->peer)) {
++			UnmarkChat(history);
++		}
++	}, session->lifetime());
++
++	KeepDeletedChatsValue(
++	) | rpl::skip(1) | rpl::on_next([=](bool on) {
++		if (on) {
++			Reacquire(session);
++		} else {
++			ReleaseAll(session);
++		}
++	}, session->lifetime());
++}
++
++bool IsKeptChat(const PeerData *peer) {
++	if (!peer || Sessions().empty()) {
++		return false;
++	}
++	const auto state = Find(&peer->session());
++	return state && state->chats.contains(peer->id);
++}
++
++bool IsKeptHistory(not_null<const History*> history) {
++	return IsKeptChat(history->peer);
++}
++
++bool IsKeptThread(const Data::Thread *thread) {
++	if (!thread || Sessions().empty()) {
++		return false;
++	} else if (IsKeptHistory(thread->owningHistory())) {
++		return true;
++	} else if (const auto topic = thread->asTopic()) {
++		return IsKeptTopicKey(
++			&topic->session(),
++			FullMsgId(topic->peer()->id, topic->rootId()));
++	}
++	return false;
++}
++
++QString KeptChatError(const PeerData *peer) {
++	return IsKeptChat(peer)
++		? Lower(u"This chat was deleted."_q)
++		: QString();
++}
++
++QString KeptThreadError(const Data::Thread *thread) {
++	if (!IsKeptThread(thread)) {
++		return QString();
++	} else if (IsKeptHistory(thread->owningHistory())) {
++		return Lower(u"This chat was deleted."_q);
++	}
++	return Lower(u"This topic was deleted."_q);
++}
++
++bool KeepConversation(not_null<PeerData*> peer) {
++	if (Purging
++		|| !KeepDeletedChats()
++		|| !KeepDeletedOwn()
++		|| !Supported(peer)) {
++		return false;
++	}
++	const auto history = peer->owner().historyLoaded(peer);
++	if (!history) {
++		return false;
++	} else if (IsKeptHistory(history)) {
++		return true;
++	} else if (!history->inChatList()) {
++		return false;
++	}
++	return MarkChat(history, true);
++}
++
++bool DeleteKeptChat(not_null<PeerData*> peer) {
++	const auto history = peer->owner().historyLoaded(peer);
++	if (!history || !IsKeptHistory(history)) {
++		return false;
++	}
++	const auto session = &history->session();
++	const auto state = Find(session);
++	state->chats.remove(peer->id);
++	state->marked.remove(peer->id);
++	auto topics = std::vector<FullMsgId>();
++	for (const auto &[key, own] : state->topics) {
++		if (key.peer == peer->id) {
++			topics.push_back(key);
++		}
++	}
++	for (const auto &key : topics) {
++		state->topics.remove(key);
++	}
++	ForgetKeptPeer(session, peer->id);
++	ClearKeptDeleted(history);
++	Purging = true;
++	peer->owner().deleteConversationLocally(peer);
++	Purging = false;
++	session->changes().peerUpdated(peer, Data::PeerUpdate::Flag::Rights);
++	return true;
++}
++
++void NoteLeavingChannel(not_null<ChannelData*> channel) {
++	if (const auto state = Find(&channel->session())) {
++		if (channel->amIn()) {
++			state->leaving.emplace(channel->id);
++		}
++	}
++}
++
++void LeavingChannelFailed(not_null<ChannelData*> channel) {
++	if (const auto state = Find(&channel->session())) {
++		state->leaving.remove(channel->id);
++	}
++}
++
++void KeptDialogApplied(not_null<History*> history, MsgId topMessageId) {
++	if (!topMessageId
++		|| !IsKeptHistory(history)
++		|| !Accessible(history->peer)) {
++		return;
++	}
++	const auto item = history->owner().message(history->peer, topMessageId);
++	if (!item || !IsKeptDeleted(item)) {
++		UnmarkChat(history);
++	}
++}
++
++void KeptChannelAmInChanged(not_null<ChannelData*> channel) {
++	const auto state = Find(&channel->session());
++	if (!state) {
++		return;
++	}
++	const auto history = channel->owner().historyLoaded(channel);
++	if (channel->amParticipant()) {
++		state->leaving.remove(channel->id);
++		if (history && IsKeptHistory(history)) {
++			UnmarkChat(history);
++		}
++		return;
++	}
++	const auto own = state->leaving.remove(channel->id);
++	if (!KeepDeletedChats()
++		|| (own && !KeepDeletedOwn())
++		|| !history
++		|| !history->inChatList()
++		|| IsKeptHistory(history)
++		|| !Supported(channel)) {
++		return;
++	}
++	MarkChat(history, own);
++}
++
++bool KeepsForbiddenChat(not_null<PeerData*> peer) {
++	if (!KeepDeletedChats() || !Supported(peer)) {
++		return false;
++	}
++	const auto history = peer->owner().historyLoaded(peer);
++	if (!history) {
++		return false;
++	} else if (IsKeptHistory(history)) {
++		return true;
++	} else if (!history->inChatList()) {
++		return false;
++	}
++	const auto chat = peer->asChat();
++	if (chat && !(chat->flags() & ChatDataFlag::Forbidden)) {
++		const auto weak = base::make_weak(history);
++		crl::on_main(&peer->session(), [=] {
++			if (const auto strong = weak.get()) {
++				if (!IsKeptHistory(strong) && strong->inChatList()) {
++					CheckVanished(strong);
++				}
++			}
++		});
++	}
++	return true;
++}
++
++void KeptChatsItemsDeleted(const std::vector<not_null<HistoryItem*>> &items) {
++	if (items.empty() || Sessions().empty() || !KeepDeletedChats()) {
++		return;
++	}
++	auto histories = base::flat_set<not_null<History*>>();
++	for (const auto &item : items) {
++		const auto history = item->history();
++		if (IsKeptHistory(history)) {
++			continue;
++		}
++		const auto peer = history->peer;
++		if (const auto forum = peer->forum()) {
++			const auto rootId = item->topicRootId();
++			if (rootId == item->id
++				&& rootId != Data::ForumTopic::kGeneralId
++				&& !IsKeptTopicKey(
++					&history->session(),
++					FullMsgId(peer->id, rootId))) {
++				forum->requestTopic(rootId);
++			}
++		} else if (peer->isUser() || peer->isChat()) {
++			histories.emplace(history);
++		}
++	}
++	for (const auto &history : histories) {
++		if (history->inChatList()
++			&& Supported(history->peer)
++			&& AllLoadedKept(history)) {
++			CheckVanished(history);
++		}
++	}
++}
++
++void SetupKeptTopics(not_null<Data::Forum*> forum) {
++	forum->chatsListLoadedEvents(
++	) | rpl::on_next([=] {
++		RestoreTopics(forum);
++	}, forum->lifetime());
++}
++
++bool KeepDeletedTopic(not_null<Data::Forum*> forum, MsgId rootId) {
++	const auto session = &forum->session();
++	const auto state = Find(session);
++	if (!state) {
++		return false;
++	}
++	const auto key = FullMsgId(forum->peer()->id, rootId);
++	if (state->purgingTopics.remove(key)) {
++		return false;
++	}
++	const auto own = state->ownTopicDeletes.remove(key);
++	if (state->topics.contains(key)
++		|| IsKeptHistory(forum->history())) {
++		return true;
++	} else if (!KeepDeletedChats()
++		|| (own && !KeepDeletedOwn())
++		|| rootId == Data::ForumTopic::kGeneralId
++		|| !Supported(forum->peer())) {
++		return false;
++	}
++	const auto topic = forum->topicFor(rootId);
++	if (!topic || topic->creating()) {
++		return false;
++	}
++	return MarkTopic(topic, own);
++}
++
++bool HandleTopicDelete(not_null<Data::ForumTopic*> topic) {
++	if (!Find(&topic->session()) || !IsKeptThread(topic)) {
++		return false;
++	}
++	PurgeTopic(topic);
++	return true;
++}
++
++void NoteOwnTopicDelete(not_null<Data::Forum*> forum, MsgId rootId) {
++	const auto state = Find(&forum->session());
++	if (state && KeepDeletedChats()) {
++		state->ownTopicDeletes.emplace(FullMsgId(forum->peer()->id, rootId));
++	}
++}
++
++bool KeptTopicIds(
++		not_null<History*> history,
++		MsgId rootId,
++		std::vector<MsgId> &list) {
++	if (Sessions().empty()
++		|| !history->peer->isForum()
++		|| (!IsKeptHistory(history)
++			&& !IsKeptTopicKey(
++				&history->session(),
++				FullMsgId(history->peer->id, rootId)))) {
++		return false;
++	}
++	list.clear();
++	for (const auto &item : KeptTopicItems(history, rootId)) {
++		list.push_back(item->id);
++	}
++	ranges::sort(list, std::greater<>());
++	return true;
++}
++
++int PaintKeptChatMark(
++		QPainter &p,
++		not_null<const Dialogs::Entry*> entry,
++		QPoint position,
++		bool active,
++		bool selected) {
++	if (Sessions().empty()) {
++		return 0;
++	}
++	const auto history = entry->asHistory();
++	const auto topic = entry->asTopic();
++	if (!(history ? IsKeptHistory(history) : IsKeptThread(topic))) {
++		return 0;
++	}
++	const auto pen = p.pen();
++	p.setPen(active
++		? st::dialogsDateFgActive
++		: selected
++		? st::dialogsDateFgOver
++		: st::dialogsDateFg);
++	PaintDeletedIcon(
++		p,
++		position.x() + DeletedIconWidth(),
++		position.y()
++			+ (st::semiboldFont->height - st::msgDateFont->height) / 2);
++	p.setPen(pen);
++	return DeletedIconWidth() + st::dialogsChatTypeSkip;
++}
++
++void AddKeptChatActions(
++		not_null<Window::SessionController*> controller,
++		Data::Thread *thread,
++		const Ui::Menu::MenuCallback &addAction) {
++	if (!thread || Sessions().empty() || !IsKeptThread(thread)) {
++		return;
++	}
++	if (const auto topic = thread->asTopic()) {
++		if (topic->canDelete()) {
++			return;
++		}
++		const auto weak = base::make_weak(topic);
++		TagMenuAction(addAction({
++			.text = Lower(u"Delete topic"_q),
++			.handler = [=] {
++				ConfirmDelete(
++					controller,
++					Lower(u"Delete this topic and its kept messages "
++						"from this device?"_q),
++					[=] {
++						if (const auto strong = weak.get()) {
++							PurgeTopic(strong);
++						}
++					});
++			},
++			.icon = &st::menuIconDeleteAttention,
++			.isAttention = true,
++		}), u"kept_delete_topic"_q);
++		return;
++	}
++	const auto history = thread->asHistory();
++	const auto channel = history ? history->peer->asChannel() : nullptr;
++	if (!channel || channel->amIn()) {
++		return;
++	}
++	const auto weak = base::make_weak(history);
++	TagMenuAction(addAction({
++		.text = Lower(u"Delete chat"_q),
++		.handler = [=] {
++			ConfirmDelete(
++				controller,
++				Lower(u"Delete this chat and its kept messages "
++					"from this device?"_q),
++				[=] {
++					if (const auto strong = weak.get()) {
++						[[maybe_unused]] const auto deleted = DeleteKeptChat(
++							strong->peer);
++					}
++				});
++		},
++		.icon = &st::menuIconDeleteAttention,
++		.isAttention = true,
++	}), u"kept_delete_chat"_q);
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_kept_chats.h b/Telegram/SourceFiles/tele/tele_kept_chats.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..ca98bc9981b75152ee585819c3e583ebdbaecf5a
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_kept_chats.h
+@@ -0,0 +1,77 @@
++#pragma once
++
++#include "data/data_msg_id.h"
++
++class History;
++class HistoryItem;
++class PeerData;
++class ChannelData;
++
++namespace Data {
++class Forum;
++class ForumTopic;
++class Thread;
++} // namespace Data
++
++namespace Dialogs {
++class Entry;
++} // namespace Dialogs
++
++namespace Main {
++class Session;
++} // namespace Main
++
++namespace Ui::Menu {
++struct MenuCallback;
++} // namespace Ui::Menu
++
++namespace Window {
++class SessionController;
++} // namespace Window
++
++namespace Tele {
++
++std::vector<not_null<HistoryItem*>> HistoryLoadedItems(
++	not_null<History*> history);
++
++void SetupKeptChats(not_null<Main::Session*> session);
++
++[[nodiscard]] bool IsKeptChat(const PeerData *peer);
++[[nodiscard]] bool IsKeptHistory(not_null<const History*> history);
++[[nodiscard]] bool IsKeptThread(const Data::Thread *thread);
++[[nodiscard]] QString KeptChatError(const PeerData *peer);
++[[nodiscard]] QString KeptThreadError(const Data::Thread *thread);
++
++[[nodiscard]] bool KeepConversation(not_null<PeerData*> peer);
++[[nodiscard]] bool DeleteKeptChat(not_null<PeerData*> peer);
++void NoteLeavingChannel(not_null<ChannelData*> channel);
++void LeavingChannelFailed(not_null<ChannelData*> channel);
++void KeptDialogApplied(not_null<History*> history, MsgId topMessageId);
++void KeptChannelAmInChanged(not_null<ChannelData*> channel);
++[[nodiscard]] bool KeepsForbiddenChat(not_null<PeerData*> peer);
++void KeptChatsItemsDeleted(const std::vector<not_null<HistoryItem*>> &items);
++
++void SetupKeptTopics(not_null<Data::Forum*> forum);
++[[nodiscard]] bool KeepDeletedTopic(
++	not_null<Data::Forum*> forum,
++	MsgId rootId);
++[[nodiscard]] bool HandleTopicDelete(not_null<Data::ForumTopic*> topic);
++void NoteOwnTopicDelete(not_null<Data::Forum*> forum, MsgId rootId);
++[[nodiscard]] bool KeptTopicIds(
++	not_null<History*> history,
++	MsgId rootId,
++	std::vector<MsgId> &list);
++
++int PaintKeptChatMark(
++	QPainter &p,
++	not_null<const Dialogs::Entry*> entry,
++	QPoint position,
++	bool active,
++	bool selected);
++
++void AddKeptChatActions(
++	not_null<Window::SessionController*> controller,
++	Data::Thread *thread,
++	const Ui::Menu::MenuCallback &addAction);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_kept_store.cpp b/Telegram/SourceFiles/tele/tele_kept_store.cpp
+index c7a08bb8bcfbd9d3e0c79e536b90d0b16de93e72..60f9ad67c63d540b683c880eb897adc4cd7b20cf 100644
+--- a/Telegram/SourceFiles/tele/tele_kept_store.cpp
++++ b/Telegram/SourceFiles/tele/tele_kept_store.cpp
+@@ -59,6 +59,13 @@ constexpr auto kDay = TimeId(86400);
+ enum class EntryKind : quint8 {
+ 	Deleted = 1,
+ 	Edits = 2,
++	Thread = 3,
++};
++
++constexpr auto kAllKinds = std::array{
++	EntryKind::Deleted,
++	EntryKind::Edits,
++	EntryKind::Thread,
+ };
+ 
+ enum class Op : quint8 {
+@@ -820,6 +827,11 @@ public:
+ 	[[nodiscard]] std::optional<KeptEditRecord> restoreEdits(
+ 		not_null<const HistoryItem*> item);
+ 
++	void storeThread(FullMsgId id, QByteArray blob);
++	void forgetThread(FullMsgId id);
++	void forgetPeer(PeerId peer);
++	[[nodiscard]] std::vector<KeptThreadRecord> threads();
++
+ 	[[nodiscard]] rpl::producer<int64> sizeValue() const;
+ 	void clear();
+ 	void writeFailed();
+@@ -856,6 +868,7 @@ private:
+ 	const not_null<Main::Session*> _session;
+ 	Entries _deleted;
+ 	Entries _edits;
++	Entries _threads;
+ 	base::flat_set<PeerId> _restored;
+ 	QByteArray _pending;
+ 	std::vector<QString> _drop;
+@@ -941,7 +954,11 @@ QString Store::tempFolder() const {
+ }
+ 
+ Entries &Store::list(EntryKind kind) {
+-	return (kind == EntryKind::Deleted) ? _deleted : _edits;
++	return (kind == EntryKind::Deleted)
++		? _deleted
++		: (kind == EntryKind::Edits)
++		? _edits
++		: _threads;
+ }
+ 
+ bool Store::ensureLoaded() {
+@@ -1067,7 +1084,8 @@ bool Store::apply(QDataStream &stream) {
+ 		stream >> op >> kind >> peer >> msg;
+ 		if (stream.status() != QDataStream::Ok
+ 			|| (kind != quint8(EntryKind::Deleted)
+-				&& kind != quint8(EntryKind::Edits))) {
++				&& kind != quint8(EntryKind::Edits)
++				&& kind != quint8(EntryKind::Thread))) {
+ 			return false;
+ 		}
+ 		const auto id = FullMsgId(DeserializePeerId(peer), MsgId(msg));
+@@ -1092,7 +1110,8 @@ bool Store::apply(QDataStream &stream) {
+ 			entry.own = (own != 0);
+ 			entry.appVersion = appVersion;
+ 			entry.mediaSize = mediaSize;
+-			if (id.peer && id.msg) {
++			if (id.peer
++				&& (id.msg || kind == quint8(EntryKind::Thread))) {
+ 				set(EntryKind(kind), id, std::move(entry));
+ 			}
+ 		} else if (op == quint8(Op::Remove)) {
+@@ -1180,8 +1199,8 @@ void Store::write() {
+ 
+ void Store::compact(const MTP::AuthKeyPtr &key) {
+ 	auto entries = std::vector<Stored>();
+-	entries.reserve(_deleted.size() + _edits.size());
+-	for (const auto kind : { EntryKind::Deleted, EntryKind::Edits }) {
++	entries.reserve(_deleted.size() + _edits.size() + _threads.size());
++	for (const auto kind : kAllKinds) {
+ 		for (const auto &[id, entry] : list(kind)) {
+ 			entries.push_back({ kind, id, entry });
+ 		}
+@@ -1223,7 +1242,7 @@ void Store::prune() {
+ 	auto removed = false;
+ 	if (const auto retention = Retention()) {
+ 		const auto now = base::unixtime::now();
+-		for (const auto kind : { EntryKind::Deleted, EntryKind::Edits }) {
++		for (const auto kind : kAllKinds) {
+ 			auto &entries = list(kind);
+ 			for (auto i = begin(entries); i != end(entries);) {
+ 				if (i->second.stamp + retention < now) {
+@@ -1237,8 +1256,8 @@ void Store::prune() {
+ 	}
+ 	if (_bytes > kSizeLimit) {
+ 		auto order = std::vector<std::tuple<TimeId, EntryKind, FullMsgId>>();
+-		order.reserve(_deleted.size() + _edits.size());
+-		for (const auto kind : { EntryKind::Deleted, EntryKind::Edits }) {
++		order.reserve(_deleted.size() + _edits.size() + _threads.size());
++		for (const auto kind : kAllKinds) {
+ 			for (const auto &[id, entry] : list(kind)) {
+ 				order.emplace_back(entry.stamp, kind, id);
+ 			}
+@@ -1533,6 +1552,62 @@ std::optional<KeptEditRecord> Store::restoreEdits(
+ 	return result;
+ }
+ 
++void Store::storeThread(FullMsgId id, QByteArray blob) {
++	if (!KeepDeletedPersist() || !ensureLoaded()) {
++		return;
++	}
++	put(EntryKind::Thread, id, Entry{
++		.stamp = base::unixtime::now(),
++		.blob = std::move(blob),
++	});
++	changed();
++}
++
++void Store::forgetThread(FullMsgId id) {
++	if (_closing || !_loaded) {
++		return;
++	}
++	const auto i = _threads.find(id);
++	if (i != end(_threads)) {
++		erase(EntryKind::Thread, i);
++		changed();
++	}
++}
++
++void Store::forgetPeer(PeerId peer) {
++	if (_closing || !_loaded) {
++		return;
++	}
++	auto removed = false;
++	for (const auto kind : { EntryKind::Deleted, EntryKind::Thread }) {
++		auto &entries = list(kind);
++		auto i = entries.lower_bound(FullMsgId(peer, MsgId()));
++		while (i != end(entries) && i->first.peer == peer) {
++			i = erase(kind, i);
++			removed = true;
++		}
++	}
++	if (removed) {
++		changed();
++	}
++}
++
++std::vector<KeptThreadRecord> Store::threads() {
++	if (!KeepDeletedPersist() || !ensureLoaded()) {
++		return {};
++	}
++	auto result = std::vector<KeptThreadRecord>();
++	result.reserve(_threads.size());
++	for (const auto &[id, entry] : _threads) {
++		result.push_back({
++			.id = id,
++			.blob = entry.blob,
++			.appVersion = entry.appVersion,
++		});
++	}
++	return result;
++}
++
+ rpl::producer<int64> Store::sizeValue() const {
+ 	return _size.value();
+ }
+@@ -1541,6 +1616,7 @@ void Store::clear() {
+ 	_writeTimer.cancel();
+ 	_deleted.clear();
+ 	_edits.clear();
++	_threads.clear();
+ 	_pending = QByteArray();
+ 	_drop.clear();
+ 	_bytes = 0;
+@@ -1703,6 +1779,33 @@ std::optional<KeptEditRecord> RestoreEditVersions(
+ 	return store ? store->restoreEdits(item) : std::nullopt;
+ }
+ 
++void StoreKeptThread(
++		not_null<Main::Session*> session,
++		FullMsgId id,
++		QByteArray blob) {
++	if (const auto store = Store::Find(session)) {
++		store->storeThread(id, std::move(blob));
++	}
++}
++
++void ForgetKeptThread(not_null<Main::Session*> session, FullMsgId id) {
++	if (const auto store = Store::Find(session)) {
++		store->forgetThread(id);
++	}
++}
++
++void ForgetKeptPeer(not_null<Main::Session*> session, PeerId peer) {
++	if (const auto store = Store::Find(session)) {
++		store->forgetPeer(peer);
++	}
++}
++
++std::vector<KeptThreadRecord> KeptThreads(
++		not_null<Main::Session*> session) {
++	const auto store = Store::Find(session);
++	return store ? store->threads() : std::vector<KeptThreadRecord>();
++}
++
+ rpl::producer<int64> SavedHistorySizeValue(
+ 		not_null<Main::Session*> session) {
+ 	const auto store = Store::Find(session);
+diff --git a/Telegram/SourceFiles/tele/tele_kept_store.h b/Telegram/SourceFiles/tele/tele_kept_store.h
+index 34ff19c7ea66c508ad80b508e5f353d83eb2c2e3..0cf226459bf98c0941f0f51d5f4ebeb26b750beb 100644
+--- a/Telegram/SourceFiles/tele/tele_kept_store.h
++++ b/Telegram/SourceFiles/tele/tele_kept_store.h
+@@ -1,5 +1,7 @@
+ #pragma once
+ 
++#include "data/data_msg_id.h"
++
+ class History;
+ class HistoryItem;
+ 
+@@ -21,6 +23,12 @@ struct KeptEditRecord {
+ 	bool original = false;
+ };
+ 
++struct KeptThreadRecord {
++	FullMsgId id;
++	QByteArray blob;
++	qint32 appVersion = 0;
++};
++
+ void SetupKeptStore(not_null<Main::Session*> session);
+ 
+ void StoreKeptDeleted(not_null<HistoryItem*> item, bool own);
+@@ -36,6 +44,15 @@ void ForgetEditVersions(not_null<const HistoryItem*> item);
+ [[nodiscard]] std::optional<KeptEditRecord> RestoreEditVersions(
+ 	not_null<const HistoryItem*> item);
+ 
++void StoreKeptThread(
++	not_null<Main::Session*> session,
++	FullMsgId id,
++	QByteArray blob);
++void ForgetKeptThread(not_null<Main::Session*> session, FullMsgId id);
++void ForgetKeptPeer(not_null<Main::Session*> session, PeerId peer);
++[[nodiscard]] std::vector<KeptThreadRecord> KeptThreads(
++	not_null<Main::Session*> session);
++
+ [[nodiscard]] rpl::producer<int64> SavedHistorySizeValue(
+ 	not_null<Main::Session*> session);
+ void ClearSavedHistory(not_null<Main::Session*> session);
+diff --git a/Telegram/SourceFiles/tele/tele_menu_registry.cpp b/Telegram/SourceFiles/tele/tele_menu_registry.cpp
+index 0f8f5b3eb4a4f8628529000471b2dee3ebe214b8..ceb5019d809d2aac2083d137f6276dccfc3db76c 100644
+--- a/Telegram/SourceFiles/tele/tele_menu_registry.cpp
++++ b/Telegram/SourceFiles/tele/tele_menu_registry.cpp
+@@ -247,6 +247,24 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 	};
+ }
+ 
++[[nodiscard]] MenuItemInfo KeptDeleteChatItem() {
++	return Tagged(
++		u"kept_delete_chat"_q,
++		[] { return Lower(u"Delete kept chat"_q); },
++		&st::menuIconDeleteAttention,
++		kChats,
++		kOptionKeepDeletedChats);
++}
++
++[[nodiscard]] MenuItemInfo KeptDeleteTopicItem() {
++	return Tagged(
++		u"kept_delete_topic"_q,
++		[] { return Lower(u"Delete kept topic"_q); },
++		&st::menuIconDeleteAttention,
++		kTopic,
++		kOptionKeepDeletedChats);
++}
++
+ [[nodiscard]] MenuItemInfo ViewTlItem(uint32 contexts = 0) {
+ 	return {
+ 		.key = u"view_as_tl"_q,
+@@ -931,6 +949,7 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 			.contexts = kUsers | kChats },
+ 		{ .key = u"leave"_q, .phrases = LeavePhrases(),
+ 			.contexts = kChats },
++		KeptDeleteChatItem(),
+ 		{ .key = u"manage_topic"_q, .phrases = ManageTopicPhrases(),
+ 			.contexts = kTopic },
+ 		{ .key = u"close_topic"_q, .phrases = TopicClosePhrases(),
+@@ -939,18 +958,20 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 			P([](int) { return tr::lng_forum_topic_delete(tr::now); },
+ 				st::menuIconDeleteAttention),
+ 		}, .contexts = kTopic },
++		KeptDeleteTopicItem(),
+ 		ViewTlItem(),
+ 		InspectorItem(),
+ 	};
+ 	result.defaults = u""
+ 		"mute,silent,online_notify,peek_last_seen,ghost,|,"
+-		"info,create_topic,view_as_topics,jump_first,bookmarks,deleted,"
+-		"pinned_bar,discussion,direct_messages,translate,|,"
++		"info,create_topic,view_as_topics,jump_first,bookmarks,"
++		"deleted,pinned_bar,discussion,direct_messages,translate,|,"
+ 		"[For me#forme:alias,local_name,hidden_words,background,"
+ 		"download_folder],|,"
+ 		"manage,manage_topic,boost,story_archive,create_poll,create_todo,"
+ 		"theme,export,no_forwards,support_info,close_topic,|,"
+-		"report,clear_history,delete_chat,leave,delete_topic,|,"
++		"report,clear_history,delete_chat,leave,kept_delete_chat,"
++		"delete_topic,kept_delete_topic,|,"
+ 		"[Tools#tools:view_as_tl,mtp_inspector]"_q;
+ 	result.upstream = u""
+ 		"mute,|,"
+@@ -960,20 +981,23 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 		"view_as_topics,manage,story_archive,support_info,boost,"
+ 		"create_poll,create_todo,theme,background,download_folder,"
+ 		"no_forwards,discussion,direct_messages,export,deleted,translate,"
+-		"report,clear_history,delete_chat,leave,close_topic,delete_topic,"
++		"report,clear_history,delete_chat,leave,kept_delete_chat,"
++		"close_topic,delete_topic,kept_delete_topic,"
+ 		"view_as_tl,mtp_inspector"_q;
+ 	result.minimal = u""
+ 		"mute,|,"
+ 		"info,manage,manage_topic,|,"
+-		"clear_history,delete_chat,leave,delete_topic"_q;
++		"clear_history,delete_chat,leave,kept_delete_chat,delete_topic,"
++		"kept_delete_topic"_q;
+ 	result.power = u""
+ 		"mute,silent,online_notify,peek_last_seen,ghost,|,"
+-		"info,create_topic,view_as_topics,jump_first,bookmarks,deleted,"
+-		"pinned_bar,discussion,direct_messages,translate,|,"
++		"info,create_topic,view_as_topics,jump_first,bookmarks,"
++		"deleted,pinned_bar,discussion,direct_messages,translate,|,"
+ 		"alias,local_name,hidden_words,background,download_folder,|,"
+ 		"manage,manage_topic,boost,story_archive,create_poll,create_todo,"
+ 		"theme,export,no_forwards,support_info,close_topic,|,"
+-		"report,clear_history,delete_chat,leave,delete_topic,|,"
++		"report,clear_history,delete_chat,leave,kept_delete_chat,"
++		"delete_topic,kept_delete_topic,|,"
+ 		"view_as_tl,mtp_inspector"_q;
+ 	return result;
+ }
+@@ -1043,6 +1067,8 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 			P([](int) { return tr::lng_forum_topic_delete(tr::now); },
+ 				st::menuIconDeleteAttention),
+ 		}, .contexts = kTopic },
++		KeptDeleteChatItem(),
++		KeptDeleteTopicItem(),
+ 		ViewTlItem(),
+ 		InspectorItem(),
+ 	};
+@@ -1050,21 +1076,24 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 		"new_window,|,"
+ 		"ungroup,hide_promotion,archive,pin,info,mute,mark_read,"
+ 		"close_topic,add_to_folder,block,ban,clear_history,delete_chat,"
+-		"leave,delete_topic,view_as_tl,mtp_inspector"_q;
++		"leave,delete_topic,kept_delete_chat,kept_delete_topic,view_as_tl,"
++		"mtp_inspector"_q;
+ 	result.defaults = u""
+ 		"new_window,|,"
+ 		"ungroup,hide_promotion,archive,pin,info,mute,mark_read,"
+ 		"close_topic,add_to_folder,block,ban,clear_history,delete_chat,"
+-		"leave,delete_topic,|,"
++		"leave,kept_delete_chat,delete_topic,kept_delete_topic,|,"
+ 		"[Tools#tools:view_as_tl,mtp_inspector]"_q;
+ 	result.minimal = u""
+ 		"pin,mute,mark_read,|,"
+-		"archive,delete_chat,leave,delete_topic"_q;
++		"archive,delete_chat,leave,kept_delete_chat,delete_topic,"
++		"kept_delete_topic"_q;
+ 	result.power = u""
+ 		"new_window,|,"
+ 		"pin,mark_read,mute,archive,add_to_folder,info,|,"
+ 		"ungroup,hide_promotion,close_topic,|,"
+-		"block,ban,clear_history,delete_chat,leave,delete_topic,|,"
++		"block,ban,clear_history,delete_chat,leave,kept_delete_chat,"
++		"delete_topic,kept_delete_topic,|,"
+ 		"view_as_tl,mtp_inspector"_q;
+ 	return result;
+ }
+@@ -1245,8 +1274,8 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 	};
+ 	result.defaults = u""
+ 		"ttl,|,"
+-		"add_contact,share_contact,edit_contact,send_gift,bot_to_group,"
+-		"add_members,|,"
++		"add_contact,share_contact,edit_contact,send_gift,"
++		"bot_to_group,add_members,|,"
+ 		"online_notify,peek_last_seen,pinned_bar,[For me#forme:alias,"
+ 		"local_name,"
+ 		"hidden_words,background,download_folder],|,"
+@@ -1257,7 +1286,8 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 		"[Tools#tools:view_as_tl,mtp_inspector]"_q;
+ 	result.upstream = u""
+ 		"ttl,|,"
+-		"support_info,add_contact,share_contact,edit_contact,alias,"
++		"support_info,add_contact,share_contact,edit_contact,"
++		"alias,"
+ 		"local_name,hidden_words,background,download_folder,"
+ 		"online_notify,peek_last_seen,pinned_bar,bot_to_group,add_members,"
+ 		"send_gift,"
+@@ -1271,8 +1301,8 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 		"block,leave,delete_contact,delete_topic"_q;
+ 	result.power = u""
+ 		"ttl,|,"
+-		"add_contact,share_contact,edit_contact,send_gift,bot_to_group,"
+-		"add_members,|,"
++		"add_contact,share_contact,edit_contact,send_gift,"
++		"bot_to_group,add_members,|,"
+ 		"online_notify,peek_last_seen,pinned_bar,alias,local_name,"
+ 		"hidden_words,"
+ 		"background,download_folder,|,"
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index f3521830aa879acb46d6947b41f94c74e182723d..bc719e5ae5f67edf9ac0da06385a219e08bf79e7 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -102,6 +102,7 @@ const char kOptionKeepDeleted[] = "tele-keep-deleted";
+ const char kOptionKeepDeletedBots[] = "tele-keep-deleted-bots";
+ const char kOptionKeepDeletedSaved[] = "tele-keep-deleted-saved";
+ const char kOptionKeepDeletedOwn[] = "tele-keep-deleted-own";
++const char kOptionKeepDeletedChats[] = "tele-keep-deleted-chats";
+ const char kOptionKeepDeletedPersist[] = "tele-keep-deleted-persist";
+ const char kOptionDeletedIcon[] = "tele-deleted-icon";
+ const char kOptionDeletedOutOfLists[] = "tele-deleted-out-of-lists";
+@@ -836,6 +837,12 @@ base::options::toggle KeepDeletedOwnOption({
+ 	.defaultValue = true,
+ });
+ 
++base::options::toggle KeepDeletedChatsOption({
++	.id = kOptionKeepDeletedChats,
++	.name = "Deleted chats and topics",
++	.description = "They stay in the list until you delete them again.",
++});
++
+ base::options::toggle KeepDeletedPersistOption({
+ 	.id = kOptionKeepDeletedPersist,
+ 	.name = "Keep after restart",
+@@ -2444,6 +2451,21 @@ bool KeepDeletedOwn() {
+ 	return KeepDeletedOwnOption.value();
+ }
+ 
++bool KeepDeletedChats() {
++	return KeepDeletedOption.value() && KeepDeletedChatsOption.value();
++}
++
++rpl::producer<bool> KeepDeletedChatsValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(rpl::merge(
++		KeepDeletedOption.changes(),
++		KeepDeletedChatsOption.changes()
++	)) | rpl::map([] {
++		return KeepDeletedChats();
++	}) | rpl::distinct_until_changed();
++}
++
+ bool KeepDeletedPersist() {
+ 	return KeepDeletedOption.value() && KeepDeletedPersistOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 9d87b39ac2340511c4568368627faac78f89cfd9..20cc667c2e721df0e04f99f4ff00eb66ee13e482 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -97,6 +97,7 @@ extern const char kOptionKeepDeleted[];
+ extern const char kOptionKeepDeletedBots[];
+ extern const char kOptionKeepDeletedSaved[];
+ extern const char kOptionKeepDeletedOwn[];
++extern const char kOptionKeepDeletedChats[];
+ extern const char kOptionKeepDeletedPersist[];
+ extern const char kOptionDeletedIcon[];
+ extern const char kOptionDeletedOutOfLists[];
+@@ -380,6 +381,8 @@ void SetHiddenWords(const QString &value);
+ [[nodiscard]] bool KeepDeletedBots();
+ [[nodiscard]] bool KeepDeletedSaved();
+ [[nodiscard]] bool KeepDeletedOwn();
++[[nodiscard]] bool KeepDeletedChats();
++[[nodiscard]] rpl::producer<bool> KeepDeletedChatsValue();
+ [[nodiscard]] bool KeepDeletedPersist();
+ [[nodiscard]] rpl::producer<bool> KeepDeletedPersistValue();
+ [[nodiscard]] bool DeletedTrashIcon();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index fd9ee9b8255dfe202c6b4bc38b0c54828a67d847..013ab07fd7b3d52cc6ab81aea06859a543a1b1d4 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -188,6 +188,7 @@ struct Spec {
+ 		Toggle(kOptionKeepDeletedBots),
+ 		Toggle(kOptionKeepDeletedSaved),
+ 		Toggle(kOptionKeepDeletedOwn),
++		Toggle(kOptionKeepDeletedChats),
+ 		Toggle(kOptionKeepDeletedPersist),
+ 		Toggle(kOptionDeletedIcon),
+ 		Toggle(kOptionDeletedOutOfLists),
+diff --git a/Telegram/SourceFiles/window/window_peer_menu.cpp b/Telegram/SourceFiles/window/window_peer_menu.cpp
+index 65b6e6761e551b1fa5d2c2b0a6379789bf232304..eda1e8fe5ce82836f041ffcd244ff5f46c08c62b 100644
+--- a/Telegram/SourceFiles/window/window_peer_menu.cpp
++++ b/Telegram/SourceFiles/window/window_peer_menu.cpp
+@@ -137,6 +137,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_changelog_chat.h"
+ #include "tele/tele_chat_backgrounds.h"
+ #include "tele/tele_deleted_section.h"
++#include "tele/tele_kept_chats.h"
+ #include "tele/tele_download_folders.h"
+ #include "tele/tele_ghost.h"
+ #include "tele/tele_hidden_words.h"
+@@ -2002,6 +2003,7 @@ void Filler::fillContextMenuActions() {
+ 	addDeleteChat();
+ 	addLeaveChat();
+ 	addDeleteTopic();
++	Tele::AddKeptChatActions(_controller, _thread, _addAction);
+ }
+ 
+ void Filler::fillSearchResultMenuActions() {
+@@ -2055,6 +2057,7 @@ void Filler::fillHistoryActions() {
+ 	addClearHistory();
+ 	addDeleteChat();
+ 	addLeaveChat();
++	Tele::AddKeptChatActions(_controller, _thread, _addAction);
+ }
+ 
+ void Filler::fillProfileActions() {
+@@ -2111,6 +2114,7 @@ void Filler::fillRepliesActions() {
+ 	addCreateTodoList();
+ 	addToggleTopicClosed();
+ 	addDeleteTopic();
++	Tele::AddKeptChatActions(_controller, _thread, _addAction);
+ }
+ 
+ void Filler::fillScheduledActions() {
+@@ -2419,6 +2423,7 @@ void PeerMenuDeleteTopic(
+ 		if (offset > 0) {
+ 			PeerMenuDeleteTopic(navigation, peer, rootId);
+ 		} else if (const auto forum = peer->forum()) {
++			Tele::NoteOwnTopicDelete(forum, rootId);
+ 			forum->applyTopicDeleted(rootId);
+ 		}
+ 	}).send();
+@@ -2427,6 +2432,9 @@ void PeerMenuDeleteTopic(
+ void PeerMenuDeleteTopic(
+ 		not_null<Window::SessionNavigation*> navigation,
+ 		not_null<Data::ForumTopic*> topic) {
++	if (Tele::HandleTopicDelete(topic)) {
++		return;
++	}
+ 	PeerMenuDeleteTopic(navigation, topic->peer(), topic->rootId());
+ }
+ 

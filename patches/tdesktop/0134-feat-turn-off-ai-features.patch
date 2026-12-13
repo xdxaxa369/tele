@@ -1,0 +1,520 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 30 Sep 2026 03:23:12 +0300
+Subject: [PATCH] feat: turn off ai features
+
+---
+ Telegram/CMakeLists.txt                       |  2 ++
+ .../SourceFiles/api/api_compose_with_ai.cpp   |  4 ++++
+ Telegram/SourceFiles/api/api_transcribes.cpp  |  5 +++--
+ .../boxes/peers/bot_info_language_button.cpp  | 10 ++++++----
+ .../boxes/peers/edit_bot_info_box.cpp         |  5 ++++-
+ .../boxes/peers/edit_bot_info_box_content.cpp |  3 ++-
+ .../boxes/peers/edit_bot_info_box_content.h   |  1 +
+ .../SourceFiles/core/local_url_handlers.cpp   |  3 +++
+ .../data/data_ai_compose_tones.cpp            |  5 ++++-
+ .../history_view_compose_ai_rewrite.cpp       |  4 +++-
+ .../history/view/history_view_message.cpp     |  2 ++
+ .../view/history_view_translate_bar.cpp       |  6 ++++++
+ .../SourceFiles/iv/editor/iv_editor_box.cpp   |  4 +++-
+ Telegram/SourceFiles/main/main_session.cpp    |  2 ++
+ .../SourceFiles/settings/settings_tele.cpp    |  4 ++++
+ .../SourceFiles/speech/speech_catalog.cpp     |  6 ++++--
+ Telegram/SourceFiles/tele/tele_no_ai.cpp      | 19 +++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_no_ai.h        | 11 +++++++++++
+ Telegram/SourceFiles/tele/tele_options.cpp    | 14 ++++++++++++++
+ Telegram/SourceFiles/tele/tele_options.h      |  3 +++
+ .../SourceFiles/tele/tele_settings_io.cpp     |  1 +
+ .../ui/controls/compose_ai_button_factory.cpp |  2 ++
+ 22 files changed, 103 insertions(+), 13 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_no_ai.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_no_ai.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index c177b25a0ca2ce3be748b14de32339c83e565146..bfb520e917b3fc64b1c1820e0d63f0815386c1f7 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3086,6 +3086,8 @@ PRIVATE
+     tele/tele_mtp_log.h
+     tele/tele_new_settings.cpp
+     tele/tele_new_settings.h
++    tele/tele_no_ai.cpp
++    tele/tele_no_ai.h
+     tele/tele_jump_to_first.cpp
+     tele/tele_jump_to_first.h
+     tele/tele_link_previews.cpp
+diff --git a/Telegram/SourceFiles/api/api_compose_with_ai.cpp b/Telegram/SourceFiles/api/api_compose_with_ai.cpp
+index ef42f1db343248b41f603e5a4a7489637023804f..de66742f1a5b45dcbf8eb45fcebf251083dd247a 100644
+--- a/Telegram/SourceFiles/api/api_compose_with_ai.cpp
++++ b/Telegram/SourceFiles/api/api_compose_with_ai.cpp
+@@ -17,6 +17,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "main/main_session.h"
+ #include "ui/layers/show.h"
+ #include "ui/widgets/fields/input_field.h"
++#include "tele/tele_options.h"
+ 
+ namespace Api {
+ namespace {
+@@ -231,6 +232,9 @@ void TriggerAiApplyInPlace(
+ 		not_null<Ui::InputField*> field,
+ 		TextWithEntities fullFieldText,
+ 		Fn<void(TextWithTags textWithTags, int cursor)> applyToField) {
++	if (Tele::NoAi()) {
++		return;
++	}
+ 	const auto slug = AiApplyBoundSlug();
+ 	if (slug.isEmpty()) {
+ 		show->showToast(tr::lng_ai_compose_apply_unbound(tr::now));
+diff --git a/Telegram/SourceFiles/api/api_transcribes.cpp b/Telegram/SourceFiles/api/api_transcribes.cpp
+index 159bbafaa24fe82af6ab67799700729924069edf..92f6992dce9ef92fbbbd45d24d1a7d9996cf229c 100644
+--- a/Telegram/SourceFiles/api/api_transcribes.cpp
++++ b/Telegram/SourceFiles/api/api_transcribes.cpp
+@@ -27,6 +27,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "spellcheck/spellcheck_types.h"
+ #include "ui/layers/generic_box.h"
+ #include "window/window_session_controller.h"
++#include "tele/tele_options.h"
+ 
+ namespace Api {
+ namespace {
+@@ -409,7 +410,7 @@ void Transcribes::requestResize(FullMsgId id) {
+ }
+ 
+ void Transcribes::summarize(not_null<HistoryItem*> item) {
+-	if (!item->isHistoryEntry() || item->isLocal()) {
++	if (!item->isHistoryEntry() || item->isLocal() || Tele::NoAi()) {
+ 		return;
+ 	}
+ 
+@@ -464,7 +465,7 @@ void Transcribes::summarize(not_null<HistoryItem*> item) {
+ 
+ void Transcribes::checkSummaryToTranslate(FullMsgId id) {
+ 	const auto i = _summaries.find(id);
+-	if (i == _summaries.end() || i->second.result.empty()) {
++	if (i == _summaries.end() || i->second.result.empty() || Tele::NoAi()) {
+ 		return;
+ 	}
+ 	const auto item = _session->data().message(id);
+diff --git a/Telegram/SourceFiles/boxes/peers/bot_info_language_button.cpp b/Telegram/SourceFiles/boxes/peers/bot_info_language_button.cpp
+index 0c36b40ea58da55a508e033a1d663ca028c8af84..67828b86dc58bbe3e1d4a1980ed7a5040a6d80b6 100644
+--- a/Telegram/SourceFiles/boxes/peers/bot_info_language_button.cpp
++++ b/Telegram/SourceFiles/boxes/peers/bot_info_language_button.cpp
+@@ -262,10 +262,12 @@ void FillBotInfoLanguageMenu(
+ 			state->loadingAction->setEnabled(false);
+ 		}
+ 		menu->addSeparator();
+-		menu->addAction(
+-			tr::lng_bot_languages_translate(tr::now),
+-			translate,
+-			&st::menuIconTranslate);
++		if (translate) {
++			menu->addAction(
++				tr::lng_bot_languages_translate(tr::now),
++				translate,
++				&st::menuIconTranslate);
++		}
+ 		menu->addAction(
+ 			tr::lng_bot_languages_add(tr::now),
+ 			add,
+diff --git a/Telegram/SourceFiles/boxes/peers/edit_bot_info_box.cpp b/Telegram/SourceFiles/boxes/peers/edit_bot_info_box.cpp
+index 7b4be37434e399e0169577f52569455fa4ec3660..7ff1badb8c3add8a742efda248eed68e5496a3fc 100644
+--- a/Telegram/SourceFiles/boxes/peers/edit_bot_info_box.cpp
++++ b/Telegram/SourceFiles/boxes/peers/edit_bot_info_box.cpp
+@@ -21,6 +21,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "history/view/controls/history_view_compose_ai_button.h"
+ #include "lang/lang_keys.h"
+ #include "main/main_session.h"
++#include "tele/tele_options.h"
+ #include "ui/controls/compose_ai_button_factory.h"
+ #include "ui/layers/generic_box.h"
+ #include "ui/widgets/fields/input_field.h"
+@@ -88,7 +89,8 @@ void EditBotInfoBox(
+ 			Fn<QString()> source) {
+ 		AddAiButton(box, bot, field, std::move(source));
+ 	});
+-	const auto hideAi = base::options::value<bool>(Ui::kOptionHideAiButton);
++	const auto hideAi = base::options::value<bool>(Ui::kOptionHideAiButton)
++		|| Tele::NoAi();
+ 	EditBotInfoBoxContent(box, {
+ 		.localization = bot->session().api().botInfoLocalizations().get(bot),
+ 		.username = bot->username(),
+@@ -104,6 +106,7 @@ void EditBotInfoBox(
+ 			(*emoji)->attach(field);
+ 		},
+ 		.addAiButton = hideAi ? AddAi() : addAiButton,
++		.noTranslate = Tele::NoAi(),
+ 		.chooseImportFile = [=](Fn<void(QByteArray, QString)> done) {
+ 			FileDialog::GetOpenPath(
+ 				box.get(),
+diff --git a/Telegram/SourceFiles/boxes/peers/edit_bot_info_box_content.cpp b/Telegram/SourceFiles/boxes/peers/edit_bot_info_box_content.cpp
+index 94977b99ed9e0334a88c4df373eb185b2e932f4d..2e5f4c5629e78ca4ad32a7f3258e519f0e66816e 100644
+--- a/Telegram/SourceFiles/boxes/peers/edit_bot_info_box_content.cpp
++++ b/Telegram/SourceFiles/boxes/peers/edit_bot_info_box_content.cpp
+@@ -114,6 +114,7 @@ void EditBotInfoBoxContent(
+ 	const auto introPreview = args.introPreview;
+ 	const auto addEmojiButton = args.addEmojiButton;
+ 	const auto addAiButton = args.addAiButton;
++	const auto noTranslate = args.noTranslate;
+ 	const auto chooseImportFile = args.chooseImportFile;
+ 	const auto chooseExportFile = args.chooseExportFile;
+ 	const auto draft = &localization->draft();
+@@ -450,7 +451,7 @@ void EditBotInfoBoxContent(
+ 			}),
+ 			.choose = choose,
+ 			.add = addLanguage,
+-			.translate = translateTo,
++			.translate = noTranslate ? Fn<void()>() : translateTo,
+ 		});
+ 		popup(button);
+ 	};
+diff --git a/Telegram/SourceFiles/boxes/peers/edit_bot_info_box_content.h b/Telegram/SourceFiles/boxes/peers/edit_bot_info_box_content.h
+index 6e8943e6e270b05ddef45e85f6c0400f5a9f9dad..b253be95702b12ee5ed7f7e6a63dcb3199409767 100644
+--- a/Telegram/SourceFiles/boxes/peers/edit_bot_info_box_content.h
++++ b/Telegram/SourceFiles/boxes/peers/edit_bot_info_box_content.h
+@@ -29,6 +29,7 @@ struct EditBotInfoBoxArgs {
+ 	Fn<void(
+ 		not_null<Ui::InputField*> field,
+ 		Fn<QString()> source)> addAiButton;
++	bool noTranslate = false;
+ 	Fn<void(
+ 		Fn<void(QByteArray content, QString path)> done)> chooseImportFile;
+ 	Fn<void(QString name, Fn<void(QString path)> done)> chooseExportFile;
+diff --git a/Telegram/SourceFiles/core/local_url_handlers.cpp b/Telegram/SourceFiles/core/local_url_handlers.cpp
+index 66ac1047739ebdf5d1c6d118d1e1432b0edca64c..7c31b483dd04423d04f0da2ec8c9c65d0c075d27 100644
+--- a/Telegram/SourceFiles/core/local_url_handlers.cpp
++++ b/Telegram/SourceFiles/core/local_url_handlers.cpp
+@@ -76,6 +76,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "wallet/wallet_panel.h"
+ #include "wallet/wallet_ton_connect_link.h"
+ #include "apiwrap.h"
++#include "tele/tele_options.h"
+ 
+ #include "styles/style_chat_helpers.h"
+ 
+@@ -281,6 +282,8 @@ bool ShowAiStyle(
+ 		const QVariant &context) {
+ 	if (!controller) {
+ 		return false;
++	} else if (Tele::NoAi()) {
++		return true;
+ 	}
+ 	const auto slug = match->captured(1);
+ 	Core::App().hideMediaView();
+diff --git a/Telegram/SourceFiles/data/data_ai_compose_tones.cpp b/Telegram/SourceFiles/data/data_ai_compose_tones.cpp
+index 77eb29bc0b6c9256f0c7bd9982f8c7dc68a3500b..21c957a6facee25d9e25fc7f155784233afd0a91 100644
+--- a/Telegram/SourceFiles/data/data_ai_compose_tones.cpp
++++ b/Telegram/SourceFiles/data/data_ai_compose_tones.cpp
+@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "apiwrap.h"
+ #include "data/data_session.h"
+ #include "main/main_session.h"
++#include "tele/tele_options.h"
+ 
+ namespace Data {
+ namespace {
+@@ -31,7 +32,9 @@ void AiComposeTones::refresh() {
+ }
+ 
+ void AiComposeTones::refreshWithHash(uint64 hash) {
+-	if (_refreshRequestId) {
++	if (Tele::NoAi()) {
++		return;
++	} else if (_refreshRequestId) {
+ 		if (hash == 0) {
+ 			_pendingRefresh = PendingRefresh::Full;
+ 		} else if (_pendingRefresh == PendingRefresh::None) {
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_compose_ai_rewrite.cpp b/Telegram/SourceFiles/history/view/controls/history_view_compose_ai_rewrite.cpp
+index 5f2fee89d4d6f4b5d54d23a4fbcdac8269415bb3..9984bacb3ed42252f00195cbfa4f1eaf432bd790 100644
+--- a/Telegram/SourceFiles/history/view/controls/history_view_compose_ai_rewrite.cpp
++++ b/Telegram/SourceFiles/history/view/controls/history_view_compose_ai_rewrite.cpp
+@@ -19,6 +19,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "main/session/session_show.h"
+ #include "main/main_session.h"
+ #include "mtproto/mtproto_response.h"
++#include "tele/tele_options.h"
+ #include "ui/controls/compose_ai_button_factory.h"
+ #include "ui/controls/send_button.h"
+ #include "ui/effects/field_rewrite_animation.h"
+@@ -85,7 +86,7 @@ void ComposeAiRewrite::setPeer(PeerData *peer) {
+ 	) | rpl::on_next([=](
+ 			const std::optional<Data::AiComposeStyle> &style,
+ 			bool premium) {
+-		_styled = premium && style.has_value();
++		_styled = premium && style.has_value() && !Tele::NoAi();
+ 		refresh();
+ 	}, _styleLifetime);
+ }
+@@ -111,6 +112,7 @@ bool ComposeAiRewrite::intercept(ComposeAiRewriteRequest &&request) {
+ 	} else if (cancelActive()) {
+ 		return true;
+ 	} else if (!_peer
++		|| Tele::NoAi()
+ 		|| !_session->premium()
+ 		|| !_eligible()
+ 		|| !RewritableText(request.text.text)) {
+diff --git a/Telegram/SourceFiles/history/view/history_view_message.cpp b/Telegram/SourceFiles/history/view/history_view_message.cpp
+index 65854686f33a0f6d1ff513b06a88ec90158f43ec..a3464bd4f4894c60587da6fa11ab810498c3e50a 100644
+--- a/Telegram/SourceFiles/history/view/history_view_message.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_message.cpp
+@@ -70,6 +70,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_deleted.h"
+ #include "tele/tele_deleted_reply.h"
+ #include "tele/tele_ignored.h"
++#include "tele/tele_options.h"
+ #include "tele/tele_protected.h"
+ #include "tele/tele_shot.h"
+ #include "tele/tele_shot_sharp.h"
+@@ -7501,6 +7502,7 @@ void Message::ensureSummarizeButton() const {
+ 	if (data()->canBeSummarized()
+ 		&& (context() != Context::MediaEditor)
+ 		&& !unavailableReasonShown()
++		&& !Tele::NoAi()
+ 		/*&& item->originalText().text.size() >= kSummarizeThreshold*/) {
+ 		if (!_summarize) {
+ 			_summarize
+diff --git a/Telegram/SourceFiles/history/view/history_view_translate_bar.cpp b/Telegram/SourceFiles/history/view/history_view_translate_bar.cpp
+index c799abafa4a1ef6a4d4fd9dc9cb3671e789eeb7f..00007cb86c875ddbcf5ec983dad1050031cc7466 100644
+--- a/Telegram/SourceFiles/history/view/history_view_translate_bar.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_translate_bar.cpp
+@@ -33,6 +33,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/widgets/shadow.h"
+ #include "ui/painter.h"
+ #include "window/window_session_controller.h"
++#include "tele/tele_options.h"
+ 
+ #include "styles/style_chat.h"
+ #include "styles/style_menu_icons.h"
+@@ -472,6 +473,11 @@ void TranslateBar::showMenu(base::unique_qptr<Ui::PopupMenu> menu) {
+ 		tr::lng_translate_menu_hide(tr::now),
+ 		hideBar,
+ 		&st::menuIconCancel);
++	if (Tele::NoAi()) {
++		_menu->popup(_wrap.mapToGlobal(
++			QPoint(_wrap.width(), 0) + st::historyTranslateMenuPosition));
++		return;
++	}
+ 	_menu->addSeparator();
+ 
+ 	const auto cocoon = ChatHelpers::GenerateLocalTgsSticker(
+diff --git a/Telegram/SourceFiles/iv/editor/iv_editor_box.cpp b/Telegram/SourceFiles/iv/editor/iv_editor_box.cpp
+index 32e7d69c58fb672500617c6ed12181137942b2cc..4b39860c3df50193c77acbf7968e09ffba731415 100644
+--- a/Telegram/SourceFiles/iv/editor/iv_editor_box.cpp
++++ b/Telegram/SourceFiles/iv/editor/iv_editor_box.cpp
+@@ -74,6 +74,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include <memory>
+ #include <vector>
+ 
++#include "tele/tele_options.h"
+ #include "styles/style_basic.h"
+ #include "styles/style_chat_helpers.h"
+ #include "styles/style_iv.h"
+@@ -1805,7 +1806,8 @@ void WindowHost::Impl::setupWindow(ShowWindowDescriptor &&descriptor) {
+ 			}
+ 		});
+ 	}
+-	if (!base::options::value<bool>(Ui::kOptionHideAiButton)) {
++	if (!base::options::value<bool>(Ui::kOptionHideAiButton)
++		&& !Tele::NoAi()) {
+ 		const auto session = descriptor.session;
+ 		_aiPill = object_ptr<ToolbarPill>(
+ 			_bottom.data(),
+diff --git a/Telegram/SourceFiles/main/main_session.cpp b/Telegram/SourceFiles/main/main_session.cpp
+index 79a65f5ba81a421164bc7575253c9049138b6a5c..58216e66864e8e4c7d5bdfb8d37f12f22c446d39 100644
+--- a/Telegram/SourceFiles/main/main_session.cpp
++++ b/Telegram/SourceFiles/main/main_session.cpp
+@@ -70,6 +70,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_bookmarks.h"
+ #include "tele/tele_communities.h"
+ #include "tele/tele_local_pins.h"
++#include "tele/tele_no_ai.h"
+ #include "tele/tele_protected.h"
+ #include "tele/tele_punctual_scheduled.h"
+ 
+@@ -290,6 +291,7 @@ Session::Session(
+ 	Tele::SetupCommunities(this);
+ 	Tele::SetupLocalPins(this);
+ 	Tele::SetupBookmarks(this);
++	Tele::SetupNoAi(this);
+ }
+ 
+ void Session::appConfigRefreshed() {
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 9b2ab3efbc11284c697e6845694ac843af33bdbe..ac90be425333efe23ea5270d0ce86be6fedc5c5f 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -1909,6 +1909,10 @@ void FillInterface(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionHideReactionsButton,
+ 		{ u"unread"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionNoAi,
++		{ u"cocoon"_q, u"summary"_q, u"compose"_q, u"style"_q });
+ 	AddOptionToggle(
+ 		builder,
+ 		::Tele::kOptionEmojiPanelClick,
+diff --git a/Telegram/SourceFiles/speech/speech_catalog.cpp b/Telegram/SourceFiles/speech/speech_catalog.cpp
+index cad48768c5a1664d317d048c03c519575a17c6e5..cede5541863dc868dcfda6a16477a96257ef2953 100644
+--- a/Telegram/SourceFiles/speech/speech_catalog.cpp
++++ b/Telegram/SourceFiles/speech/speech_catalog.cpp
+@@ -22,6 +22,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "speech/speech_native.h"
+ #include "speech/speech_store.h"
+ #include "spellcheck/spellcheck_types.h"
++#include "tele/tele_options.h"
+ #include "ui/boxes/choose_language_box.h"
+ 
+ #include <QtCore/QDataStream>
+@@ -221,7 +222,7 @@ Store &Catalog::store() const {
+ }
+ 
+ bool Catalog::supported(not_null<Main::Session*> session) const {
+-	if (!_source || _empty) {
++	if (!_source || _empty || Tele::NoAi()) {
+ 		return false;
+ 	}
+ 	const auto gate = session->appConfig().speechToText();
+@@ -254,7 +255,8 @@ rpl::producer<bool> Catalog::supportedValue(
+ 		rpl::merge(
+ 			strong->appConfig().refreshed(),
+ 			Data::AmPremiumValue(strong) | rpl::to_empty,
+-			_updates.events()
++			_updates.events(),
++			Tele::NoAiChanges()
+ 		) | rpl::on_next([=] {
+ 			if (state->started) {
+ 				consumer.put_next(supported(strong));
+diff --git a/Telegram/SourceFiles/tele/tele_no_ai.cpp b/Telegram/SourceFiles/tele/tele_no_ai.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..99586034e26c8819db11452fbc3073b59de858c8
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_no_ai.cpp
+@@ -0,0 +1,19 @@
++#include "tele/tele_no_ai.h"
++
++#include "data/data_ai_compose_tones.h"
++#include "data/data_session.h"
++#include "main/main_session.h"
++#include "tele/tele_options.h"
++
++namespace Tele {
++
++void SetupNoAi(not_null<Main::Session*> session) {
++	NoAiChanges(
++	) | rpl::filter([] {
++		return !NoAi();
++	}) | rpl::on_next([=] {
++		session->data().aiComposeTones().refresh();
++	}, session->lifetime());
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_no_ai.h b/Telegram/SourceFiles/tele/tele_no_ai.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..a23b63dbb2245f0c65006cfdda7c494fc8340158
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_no_ai.h
+@@ -0,0 +1,11 @@
++#pragma once
++
++namespace Main {
++class Session;
++} // namespace Main
++
++namespace Tele {
++
++void SetupNoAi(not_null<Main::Session*> session);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 0fb9700254e174d86e9c45e886fd6f3e640c3296..af640eb3b0f293740271db46bdefe9ff7b38911b 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -47,6 +47,7 @@ const char kOptionChatListNoReorderAnimation[] = "tele-chat-list-no-reorder-anim
+ const char kOptionStaticUserpicsChats[] = "tele-static-userpics-chats";
+ const char kOptionHideMentionsButton[] = "tele-hide-mentions-button";
+ const char kOptionHideReactionsButton[] = "tele-hide-reactions-button";
++const char kOptionNoAi[] = "tele-no-ai";
+ const char kOptionEmojiPanelClick[] = "tele-emoji-panel-click";
+ const char kOptionAttachMenuClick[] = "tele-attach-menu-click";
+ const char kOptionPinSets[] = "tele-pin-sets";
+@@ -387,6 +388,11 @@ base::options::toggle HideReactionsButtonOption({
+ 	.name = "Hide unread reaction markers",
+ });
+ 
++base::options::toggle NoAiOption({
++	.id = kOptionNoAi,
++	.name = "Turn off AI features",
++});
++
+ base::options::toggle EmojiPanelClickOption({
+ 	.id = kOptionEmojiPanelClick,
+ 	.name = "Open the emoji panel by click only",
+@@ -1149,6 +1155,14 @@ rpl::producer<> HideReactionsButtonChanges() {
+ 	return HideReactionsButtonOption.changes();
+ }
+ 
++bool NoAi() {
++	return NoAiOption.value();
++}
++
++rpl::producer<> NoAiChanges() {
++	return NoAiOption.changes();
++}
++
+ bool EmojiPanelClick() {
+ 	return EmojiPanelClickOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 76fc6c081dcabd19b9df7b4d786140d808cb59bb..99a02ac9a6b206f2f801d267ecf1df47e871b1c4 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -43,6 +43,7 @@ extern const char kOptionGhostInMenu[];
+ extern const char kOptionStaticUserpicsChats[];
+ extern const char kOptionHideMentionsButton[];
+ extern const char kOptionHideReactionsButton[];
++extern const char kOptionNoAi[];
+ extern const char kOptionEmojiPanelClick[];
+ extern const char kOptionAttachMenuClick[];
+ extern const char kOptionPinSets[];
+@@ -181,6 +182,8 @@ void SetLinkPreviews(const QString &value);
+ [[nodiscard]] rpl::producer<> HideMentionsButtonChanges();
+ [[nodiscard]] bool HideReactionsButton();
+ [[nodiscard]] rpl::producer<> HideReactionsButtonChanges();
++[[nodiscard]] bool NoAi();
++[[nodiscard]] rpl::producer<> NoAiChanges();
+ [[nodiscard]] bool EmojiPanelClick();
+ [[nodiscard]] bool AttachMenuClick();
+ [[nodiscard]] bool PinSets();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 8505fe4f33a42e86387843dcd06b8c622d14f4da..5c959ff8aad2b32ab28a46f6a5239c7a89446d74 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -124,6 +124,7 @@ struct Spec {
+ 		Toggle(kOptionStaticUserpicsChats),
+ 		Toggle(kOptionHideMentionsButton),
+ 		Toggle(kOptionHideReactionsButton),
++		Toggle(kOptionNoAi),
+ 		Toggle(kOptionEmojiPanelClick),
+ 		Toggle(kOptionAttachMenuClick),
+ 		Toggle(kOptionPinSets),
+diff --git a/Telegram/SourceFiles/ui/controls/compose_ai_button_factory.cpp b/Telegram/SourceFiles/ui/controls/compose_ai_button_factory.cpp
+index 9aa167a7055ce86a803c8cf5b342e3c46880f3ca..82b195872bb3c0e4430ad75b2210e9fca124f36b 100644
+--- a/Telegram/SourceFiles/ui/controls/compose_ai_button_factory.cpp
++++ b/Telegram/SourceFiles/ui/controls/compose_ai_button_factory.cpp
+@@ -21,6 +21,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/text/text.h"
+ #include "ui/text/text_entity.h"
+ #include "ui/widgets/fields/input_field.h"
++#include "tele/tele_options.h"
+ 
+ #include "styles/style_chat_helpers.h"
+ 
+@@ -38,6 +39,7 @@ bool CanComposeWithAi(
+ 		not_null<Main::Session*> session,
+ 		not_null<Ui::InputField*> field) {
+ 	if (HideAiButtonOption.value()
++		|| Tele::NoAi()
+ 		|| session->data().aiComposeTones().list().empty()) {
+ 		return false;
+ 	}

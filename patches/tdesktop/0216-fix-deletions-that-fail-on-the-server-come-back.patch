@@ -1,0 +1,231 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 4 Oct 2026 11:58:25 +0300
+Subject: [PATCH] fix: deletions that fail on the server come back
+
+---
+ Telegram/CMakeLists.txt                       |  2 +
+ Telegram/SourceFiles/data/data_histories.cpp  |  9 +-
+ Telegram/SourceFiles/history/history.h        |  2 +
+ .../SourceFiles/tele/tele_delete_fail.cpp     | 88 +++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_delete_fail.h  | 14 +++
+ Telegram/SourceFiles/tele/tele_deleted.cpp    |  8 ++
+ Telegram/SourceFiles/tele/tele_deleted.h      |  1 +
+ 7 files changed, 122 insertions(+), 2 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_delete_fail.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_delete_fail.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 16930e4a3ec22c821314f116695f5a82e3da1f9f..583c5038e6e16c7d90a2b5e45bb316c42e7b702f 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3050,6 +3050,8 @@ PRIVATE
+     tele/tele_drafts_rich.h
+     tele/tele_drafts_section.cpp
+     tele/tele_drafts_section.h
++    tele/tele_delete_fail.cpp
++    tele/tele_delete_fail.h
+     tele/tele_deleted.cpp
+     tele/tele_deleted.h
+     tele/tele_deleted_reply.cpp
+diff --git a/Telegram/SourceFiles/data/data_histories.cpp b/Telegram/SourceFiles/data/data_histories.cpp
+index f4f4960b6aa8e214defe20d53e1f689a785bcfb2..064689b29923d34518732493d2a4c06e114215ca 100644
+--- a/Telegram/SourceFiles/data/data_histories.cpp
++++ b/Telegram/SourceFiles/data/data_histories.cpp
+@@ -36,6 +36,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "main/main_session.h"
+ #include "window/notifications_manager.h"
+ #include "tele/tele_changelog_chat.h"
++#include "tele/tele_delete_fail.h"
+ #include "tele/tele_deleted.h"
+ #include "tele/tele_ghost.h"
+ #include "tele/tele_send_order.h"
+@@ -847,17 +848,21 @@ void Histories::deleteMessages(
+ 			finish();
+ 			history->requestChatListMessage();
+ 		};
++		const auto fail = [=](const MTP::Error &error) {
++			finish();
++			Tele::DeleteFailed(history, ids, error.type());
++		};
+ 		if (const auto channel = history->peer->asChannel()) {
+ 			return session().api().request(MTPchannels_DeleteMessages(
+ 				channel->inputChannel(),
+ 				MTP_vector<MTPint>(ids)
+-			)).done(done).fail(finish).send();
++			)).done(done).fail(fail).send();
+ 		} else {
+ 			using Flag = MTPmessages_DeleteMessages::Flag;
+ 			return session().api().request(MTPmessages_DeleteMessages(
+ 				MTP_flags(revoke ? Flag::f_revoke : Flag(0)),
+ 				MTP_vector<MTPint>(ids)
+-			)).done(done).fail(finish).send();
++			)).done(done).fail(fail).send();
+ 		}
+ 	});
+ }
+diff --git a/Telegram/SourceFiles/history/history.h b/Telegram/SourceFiles/history/history.h
+index 07a318f224c87e62e7f08b66e6e7228ea43d50b4..be798d2fbe955ff799f806ee9ca38adc1dd32e98 100644
+--- a/Telegram/SourceFiles/history/history.h
++++ b/Telegram/SourceFiles/history/history.h
+@@ -53,6 +53,7 @@ class Element;
+ 
+ namespace Tele {
+ void MoveSentToBottom(not_null<HistoryItem*> item);
++void ReinsertDeleted(not_null<HistoryItem*> item);
+ } // namespace Tele
+ 
+ enum class NewMessageType {
+@@ -589,6 +590,7 @@ private:
+ 
+ 	friend class Data::SponsoredMessages;
+ 	friend void Tele::MoveSentToBottom(not_null<HistoryItem*> item);
++	friend void Tele::ReinsertDeleted(not_null<HistoryItem*> item);
+ 	not_null<HistoryItem*> addNewInTheMiddle(
+ 		not_null<HistoryItem*> item,
+ 		int blockIndex,
+diff --git a/Telegram/SourceFiles/tele/tele_delete_fail.cpp b/Telegram/SourceFiles/tele/tele_delete_fail.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..b97d1627e50ea6dcfad70ca017725ee930c32943
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_delete_fail.cpp
+@@ -0,0 +1,88 @@
++#include "tele/tele_delete_fail.h"
++
++#include "apiwrap.h"
++#include "data/data_changes.h"
++#include "data/data_groups.h"
++#include "data/data_session.h"
++#include "history/history.h"
++#include "history/history_item.h"
++#include "history/view/history_view_element.h"
++#include "main/main_session.h"
++#include "tele/tele_deleted.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_notices.h"
++#include "window/window_session_controller.h"
++
++namespace Tele {
++
++void ReinsertDeleted(not_null<HistoryItem*> item) {
++	const auto history = item->history();
++	if (item->mainView()
++		|| !item->isRegular()
++		|| !item->isHistoryEntry()
++		|| history->isEmpty()
++		|| history->isBuildingFrontBlock()) {
++		return;
++	}
++	HistoryView::Element *before = nullptr;
++	HistoryView::Element *after = nullptr;
++	for (const auto &block : history->blocks) {
++		for (const auto &view : block->messages) {
++			const auto data = view->data();
++			if (!data->isRegular()) {
++				continue;
++			} else if (data->id > item->id) {
++				before = view.get();
++				break;
++			}
++			after = view.get();
++		}
++		if (before) {
++			break;
++		}
++	}
++	if (before && (after || history->loadedAtTop())) {
++		history->addNewInTheMiddle(
++			item,
++			before->block()->indexInHistory(),
++			before->indexInBlock());
++	} else if (!before && after && history->loadedAtBottom()) {
++		history->addNewInTheMiddle(
++			item,
++			after->block()->indexInHistory(),
++			after->indexInBlock() + 1);
++	} else {
++		return;
++	}
++	history->owner().groups().refreshMessage(item, true);
++	history->owner().notifyHistoryChangeDelayed(history);
++	history->session().changes().messageUpdated(
++		item,
++		Data::MessageUpdate::Flag::NewMaybeAdded);
++}
++
++void DeleteFailed(
++		not_null<History*> history,
++		const QVector<MTPint> &ids,
++		const QString &error) {
++	const auto session = &history->session();
++	const auto peer = history->peer;
++	for (const auto &id : ids) {
++		const auto msgId = MsgId(id.v);
++		if (const auto item = session->data().message(peer->id, msgId)) {
++			UnkeepDeleted(item);
++		}
++		session->api().requestMessageData(peer, msgId, [=] {
++			if (const auto item = session->data().message(peer->id, msgId)) {
++				ReinsertDeleted(item);
++			}
++		});
++	}
++	if (const auto window = session->tryResolveWindow(peer)) {
++		ShowTeleToast(
++			window,
++			Lower(u"Couldn't delete messages: "_q) + error);
++	}
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_delete_fail.h b/Telegram/SourceFiles/tele/tele_delete_fail.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..206b55e33f3d436f34fc22685263d919611c449e
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_delete_fail.h
+@@ -0,0 +1,14 @@
++#pragma once
++
++class History;
++class HistoryItem;
++
++namespace Tele {
++
++void DeleteFailed(
++	not_null<History*> history,
++	const QVector<MTPint> &ids,
++	const QString &error);
++void ReinsertDeleted(not_null<HistoryItem*> item);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_deleted.cpp b/Telegram/SourceFiles/tele/tele_deleted.cpp
+index 1fec3ee9e842efa38a49bb9d91e71797b69505cf..1f85a817c37718e0097a6a8e1bedaa0d9e224913 100644
+--- a/Telegram/SourceFiles/tele/tele_deleted.cpp
++++ b/Telegram/SourceFiles/tele/tele_deleted.cpp
+@@ -223,6 +223,14 @@ void KeepOwnDeleted(std::vector<not_null<HistoryItem*>> &items) {
+ 	Keep(items, true);
+ }
+ 
++void UnkeepDeleted(not_null<HistoryItem*> item) {
++	if (!IsKeptDeleted(item)) {
++		return;
++	}
++	Forget(&item->history()->session(), item);
++	item->history()->owner().requestItemViewRefresh(item);
++}
++
+ bool IsKeptDeleted(not_null<const HistoryItem*> item) {
+ 	if (Get().sessions.empty()) {
+ 		return false;
+diff --git a/Telegram/SourceFiles/tele/tele_deleted.h b/Telegram/SourceFiles/tele/tele_deleted.h
+index 07b6c00ea326f3340f73bd9e1e5a521d31e630f8..90f6cb74c6370486ab7cef787ba6fd1410af4c31 100644
+--- a/Telegram/SourceFiles/tele/tele_deleted.h
++++ b/Telegram/SourceFiles/tele/tele_deleted.h
+@@ -15,6 +15,7 @@ namespace Tele {
+ 
+ void KeepDeleted(std::vector<not_null<HistoryItem*>> &items);
+ void KeepOwnDeleted(std::vector<not_null<HistoryItem*>> &items);
++void UnkeepDeleted(not_null<HistoryItem*> item);
+ [[nodiscard]] bool IsKeptDeleted(not_null<const HistoryItem*> item);
+ [[nodiscard]] bool DeletedIconShown(not_null<const HistoryItem*> item);
+ [[nodiscard]] int DeletedIconWidth();

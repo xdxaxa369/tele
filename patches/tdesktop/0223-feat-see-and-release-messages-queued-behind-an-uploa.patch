@@ -1,0 +1,344 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 4 Oct 2026 12:11:47 +0300
+Subject: [PATCH] feat: see and release messages queued behind an upload
+
+---
+ .../history/history_inner_widget.cpp          |   4 +
+ .../view/history_view_context_menu.cpp        |   2 +
+ .../history/view/history_view_element.cpp     |   4 +
+ Telegram/SourceFiles/main/main_session.cpp    |   3 +-
+ Telegram/SourceFiles/tele/tele_send_order.cpp | 152 +++++++++++++++++-
+ Telegram/SourceFiles/tele/tele_send_order.h   |  14 ++
+ 6 files changed, 172 insertions(+), 7 deletions(-)
+
+diff --git a/Telegram/SourceFiles/history/history_inner_widget.cpp b/Telegram/SourceFiles/history/history_inner_widget.cpp
+index 3145d1d57d42b732cc0d4c102c343b7d46ede979..0f051f6fb56672a1f1641478559b0caa2790ab91 100644
+--- a/Telegram/SourceFiles/history/history_inner_widget.cpp
++++ b/Telegram/SourceFiles/history/history_inner_widget.cpp
+@@ -150,6 +150,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_rich_quote.h"
+ #include "tele/tele_rmb_beside_bubble.h"
+ #include "tele/tele_select_service.h"
++#include "tele/tele_send_order.h"
+ 
+ #include "styles/style_chat.h"
+ #include "styles/style_menu_icons.h"
+@@ -4014,6 +4015,9 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
+ 		_menu.get(),
+ 		controller,
+ 		(isUponSelected != -2) ? _dragStateItem : nullptr);
++	Tele::AddSendHeldNowAction(
++		_menu.get(),
++		(isUponSelected != -2) ? _dragStateItem : nullptr);
+ 	Tele::InsertMessageTools(
+ 		_menu.get(),
+ 		controller->uiShow(),
+diff --git a/Telegram/SourceFiles/history/view/history_view_context_menu.cpp b/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
+index 02e91a21120720474325937dafd8dc42100b94ce..449f5c5617edbcce1f97a8e4cb08fa22d83c5baa 100644
+--- a/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
+@@ -133,6 +133,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_protected.h"
+ #include "tele/tele_read_log.h"
+ #include "tele/tele_rich_quote.h"
++#include "tele/tele_send_order.h"
+ 
+ #include "styles/style_chat.h"
+ #include "styles/style_chat_helpers.h"
+@@ -2132,6 +2133,7 @@ base::unique_qptr<Ui::PopupMenu> FillContextMenu(
+ 	Tele::AddShotAction(result.get(), list, request);
+ 	Tele::AddRetryFailedActions(result.get(), item);
+ 	Tele::AddResendAsGifAction(result.get(), list->controller(), item);
++	Tele::AddSendHeldNowAction(result.get(), item);
+ 	Tele::InsertMessageTools(
+ 		result.get(),
+ 		list->controller()->uiShow(),
+diff --git a/Telegram/SourceFiles/history/view/history_view_element.cpp b/Telegram/SourceFiles/history/view/history_view_element.cpp
+index a23b2c0893129cac433af339f9febe6810af8cf8..6e041b9d9d71daf83130519374c6266ef474b38f 100644
+--- a/Telegram/SourceFiles/history/view/history_view_element.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_element.cpp
+@@ -80,6 +80,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_ignored.h"
+ #include "tele/tele_invisible.h"
+ #include "tele/tele_options.h"
++#include "tele/tele_send_order.h"
+ #include "tele/tele_shot.h"
+ #include "tele/tele_shot_sharp.h"
+ #include "tele/tele_time.h"
+@@ -790,6 +791,9 @@ QString DateTooltipText(not_null<Element*> view) {
+ 	if (const auto stars = item->out() ? item->starsPaid() : 0) {
+ 		dateText += '\n' + tr::lng_you_paid_stars(tr::now, lt_count, stars);
+ 	}
++	if (const auto held = Tele::HeldBehindMediaText(item); !held.isEmpty()) {
++		dateText += '\n' + held;
++	}
+ 	return dateText;
+ }
+ 
+diff --git a/Telegram/SourceFiles/main/main_session.cpp b/Telegram/SourceFiles/main/main_session.cpp
+index cc6b2517d6836cc04b9a7f710b096aa58bfa2345..fce9d240b4933b5100694c1c61e08b4ac15352f4 100644
+--- a/Telegram/SourceFiles/main/main_session.cpp
++++ b/Telegram/SourceFiles/main/main_session.cpp
+@@ -78,6 +78,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_past_limit.h"
+ #include "tele/tele_protected.h"
+ #include "tele/tele_punctual_scheduled.h"
++#include "tele/tele_send_order.h"
+ 
+ #include "styles/style_layers.h"
+ 
+@@ -599,7 +600,7 @@ void Session::uploadsStopWithConfirmation(Fn<void()> done) {
+ 		box->addRow(
+ 			object_ptr<Ui::FlatLabel>(
+ 				box.get(),
+-				tr::lng_upload_sure_stop(),
++				Tele::WithHeldLossWarning(this, tr::lng_upload_sure_stop()),
+ 				st::boxLabel),
+ 			st::boxPadding + QMargins(0, 0, 0, st::boxPadding.bottom()));
+ 		box->setStyle(st::defaultBox);
+diff --git a/Telegram/SourceFiles/tele/tele_send_order.cpp b/Telegram/SourceFiles/tele/tele_send_order.cpp
+index d18599c4698ffe5b22068d7c4ddd9db81bae0930..6cb6aa9fcd55377ea92261a91f10e67ec4531bdf 100644
+--- a/Telegram/SourceFiles/tele/tele_send_order.cpp
++++ b/Telegram/SourceFiles/tele/tele_send_order.cpp
+@@ -1,6 +1,7 @@
+ #include "tele/tele_send_order.h"
+ 
+ #include "data/data_changes.h"
++#include "data/data_document.h"
+ #include "data/data_groups.h"
+ #include "data/data_media_types.h"
+ #include "data/data_session.h"
+@@ -8,9 +9,13 @@
+ #include "history/history_item.h"
+ #include "history/history_item_components.h"
+ #include "history/view/history_view_element.h"
++#include "lang/lang_keys.h"
+ #include "main/main_session.h"
+ #include "storage/file_upload.h"
++#include "tele/tele_lowercase.h"
+ #include "tele/tele_options.h"
++#include "ui/widgets/popup_menu.h"
++#include "styles/style_menu_icons.h"
+ 
+ #include <QtWidgets/QApplication>
+ 
+@@ -273,7 +278,7 @@ void MarkFailed(not_null<Main::Session*> session, FullMsgId id) {
+ 		: FullMsgId();
+ }
+ 
+-[[nodiscard]] bool Blocked(
++[[nodiscard]] HistoryItem *Blocker(
+ 		not_null<History*> history,
+ 		const std::vector<FullMsgId> &ids,
+ 		FullMsgId replyId,
+@@ -287,13 +292,15 @@ void MarkFailed(not_null<Main::Session*> session, FullMsgId id) {
+ 		}
+ 	}
+ 	if (!first) {
+-		return false;
++		return nullptr;
+ 	}
+ 	const auto topicRootId = first->topicRootId();
+ 	const auto sublistPeerId = first->sublistPeerId();
+ 	const auto reply = (replyId && SendOlderReplies())
+ 		? owner.message(replyId)
+ 		: nullptr;
++	auto media = (HistoryItem*)nullptr;
++	auto held = (HistoryItem*)nullptr;
+ 	for (const auto &item : history->clientSideMessages()) {
+ 		if (item->id >= first->id
+ 			|| !item->isSending()
+@@ -302,12 +309,25 @@ void MarkFailed(not_null<Main::Session*> session, FullMsgId id) {
+ 			|| item->sublistPeerId() != sublistPeerId
+ 			|| (reply && Older(reply, item))) {
+ 			continue;
+-		} else if (IsHeld(queue, item->fullId())
+-			|| IsSendingMedia(queue, item)) {
+-			return true;
++		} else if (IsSendingMedia(queue, item)) {
++			if (!media || item->id < media->id) {
++				media = item;
++			}
++		} else if (IsHeld(queue, item->fullId())) {
++			if (!held || item->id < held->id) {
++				held = item;
++			}
+ 		}
+ 	}
+-	return false;
++	return media ? media : held;
++}
++
++[[nodiscard]] bool Blocked(
++		not_null<History*> history,
++		const std::vector<FullMsgId> &ids,
++		FullMsgId replyId,
++		const Queue *queue) {
++	return Blocker(history, ids, replyId, queue) != nullptr;
+ }
+ 
+ [[nodiscard]] bool AnyAlive(const Held &entry) {
+@@ -355,6 +375,67 @@ void Check(not_null<Main::Session*> session) {
+ 	}
+ }
+ 
++[[nodiscard]] Queue *FindQueue(not_null<Main::Session*> session) {
++	auto &sessions = Queues().sessions;
++	const auto i = sessions.find(session);
++	return (i != end(sessions)) ? &i->second : nullptr;
++}
++
++[[nodiscard]] const Held *FindHeld(
++		const Queue *queue,
++		not_null<HistoryItem*> item) {
++	if (!queue) {
++		return nullptr;
++	}
++	const auto id = item->fullId();
++	for (const auto &entry : queue->held) {
++		if (ranges::contains(entry.ids, id)) {
++			return &entry;
++		}
++	}
++	return nullptr;
++}
++
++[[nodiscard]] QString MediaName(not_null<HistoryItem*> item) {
++	const auto media = item->media();
++	const auto document = media ? media->document() : nullptr;
++	if (!document) {
++		return Lower(u"a photo"_q);
++	} else if (const auto name = document->filename(); !name.isEmpty()) {
++		return name;
++	} else if (document->isVoiceMessage()) {
++		return Lower(u"a voice message"_q);
++	} else if (document->isVideoMessage()) {
++		return Lower(u"a video message"_q);
++	} else if (document->isVideoFile() || document->isAnimation()) {
++		return Lower(u"a video"_q);
++	}
++	return Lower(u"a file"_q);
++}
++
++void SendHeldNow(not_null<Main::Session*> session, FullMsgId id) {
++	auto &state = Queues();
++	const auto i = state.sessions.find(session);
++	if (i == end(state.sessions)) {
++		return;
++	}
++	auto &held = i->second.held;
++	const auto j = ranges::find_if(held, [&](const Held &entry) {
++		return ranges::contains(entry.ids, id);
++	});
++	if (j == end(held)) {
++		return;
++	}
++	auto taken = std::move(*j);
++	held.erase(j);
++	state.releasing = true;
++	if (AnyAlive(taken)) {
++		taken.send();
++	}
++	state.releasing = false;
++	Schedule(session);
++}
++
+ } // namespace
+ 
+ void MoveSentToBottom(not_null<HistoryItem*> item) {
+@@ -477,4 +558,63 @@ bool SendHeldOnDoubleEnter(History *history, bool empty) {
+ 	return true;
+ }
+ 
++bool IsHeldBehindMedia(not_null<HistoryItem*> item) {
++	return FindHeld(FindQueue(&item->history()->session()), item) != nullptr;
++}
++
++QString HeldBehindMediaText(not_null<HistoryItem*> item) {
++	const auto queue = FindQueue(&item->history()->session());
++	const auto entry = FindHeld(queue, item);
++	if (!entry) {
++		return QString();
++	}
++	const auto blocker = Blocker(
++		entry->history,
++		entry->ids,
++		entry->reply,
++		queue);
++	const auto name = !blocker
++		? Lower(u"earlier messages"_q)
++		: IsSendingMedia(queue, blocker)
++		? MediaName(blocker)
++		: Lower(u"an earlier message"_q);
++	return Lower(u"Queued, waiting for %1"_q).arg(name);
++}
++
++void AddSendHeldNowAction(not_null<Ui::PopupMenu*> menu, HistoryItem *item) {
++	if (!item || !IsHeldBehindMedia(item)) {
++		return;
++	}
++	const auto session = &item->history()->session();
++	const auto id = item->fullId();
++	menu->addAction(tr::lng_context_send_now_msg(tr::now), [=] {
++		SendHeldNow(session, id);
++	}, &st::menuIconSend);
++}
++
++rpl::producer<QString> WithHeldLossWarning(
++		not_null<Main::Session*> session,
++		rpl::producer<QString> text) {
++	auto count = 0;
++	if (const auto queue = FindQueue(session)) {
++		const auto &owner = session->data();
++		for (const auto &entry : queue->held) {
++			for (const auto &id : entry.ids) {
++				if (owner.message(id)) {
++					++count;
++				}
++			}
++		}
++	}
++	if (!count) {
++		return text;
++	}
++	const auto warning = (count == 1)
++		? Lower(u"1 queued message will be lost."_q)
++		: Lower(u"%1 queued messages will be lost."_q).arg(count);
++	return std::move(text) | rpl::map([=](const QString &text) {
++		return text + u"\n\n"_q + warning;
++	});
++}
++
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_send_order.h b/Telegram/SourceFiles/tele/tele_send_order.h
+index 32d6d51bf268c7d37340c96857d49649bd30192d..a269eba34b470d2d024250b28186e56521ce49d9 100644
+--- a/Telegram/SourceFiles/tele/tele_send_order.h
++++ b/Telegram/SourceFiles/tele/tele_send_order.h
+@@ -5,6 +5,14 @@
+ class History;
+ class HistoryItem;
+ 
++namespace Main {
++class Session;
++} // namespace Main
++
++namespace Ui {
++class PopupMenu;
++} // namespace Ui
++
+ namespace Tele {
+ 
+ void MoveSentToBottom(not_null<HistoryItem*> item);
+@@ -15,5 +23,11 @@ void MoveSentToBottom(not_null<HistoryItem*> item);
+ 	const Data::Histories::PreparedMessage &message,
+ 	Fn<void()> send);
+ [[nodiscard]] bool SendHeldOnDoubleEnter(History *history, bool empty);
++[[nodiscard]] bool IsHeldBehindMedia(not_null<HistoryItem*> item);
++[[nodiscard]] QString HeldBehindMediaText(not_null<HistoryItem*> item);
++void AddSendHeldNowAction(not_null<Ui::PopupMenu*> menu, HistoryItem *item);
++[[nodiscard]] rpl::producer<QString> WithHeldLossWarning(
++	not_null<Main::Session*> session,
++	rpl::producer<QString> text);
+ 
+ } // namespace Tele

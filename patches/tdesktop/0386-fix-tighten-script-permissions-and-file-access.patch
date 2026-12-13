@@ -1,0 +1,1811 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 6 Dec 2026 05:30:08 +0300
+Subject: [PATCH] fix: tighten script permissions and file access
+
+---
+ .../boxes/star_gift_onchain_signing.cpp       |   2 +
+ .../tele/scripting/tele_script_box.cpp        | 214 ++++----
+ .../tele/scripting/tele_script_catalog.cpp    |   6 +-
+ .../tele/scripting/tele_script_dialogs.cpp    |  30 +-
+ .../tele/scripting/tele_script_fs.cpp         | 466 +++++++++++++++---
+ .../tele/scripting/tele_script_fs.h           |  13 +
+ .../tele/scripting/tele_script_manager.cpp    |   7 +-
+ .../scripting/tele_script_permissions.cpp     | 119 +++--
+ .../tele/scripting/tele_script_permissions.h  |   1 -
+ .../tele/scripting/tele_script_widgets.cpp    |  88 +++-
+ .../tele/scripting/tele_script_widgets.h      |   2 +
+ .../SourceFiles/tele/tele_local_password.cpp  |   2 +
+ .../SourceFiles/tele/tele_wallet_keys.cpp     |   4 +
+ .../SourceFiles/wallet/wallet_content.cpp     |   7 +-
+ 14 files changed, 750 insertions(+), 211 deletions(-)
+
+diff --git a/Telegram/SourceFiles/boxes/star_gift_onchain_signing.cpp b/Telegram/SourceFiles/boxes/star_gift_onchain_signing.cpp
+index dbb6c7195d735614802a6edea8b7e188f8d7697a..0af15013e644305cdbfdcbf68e3c32100b8542b7 100644
+--- a/Telegram/SourceFiles/boxes/star_gift_onchain_signing.cpp
++++ b/Telegram/SourceFiles/boxes/star_gift_onchain_signing.cpp
+@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "base/timer_rpl.h"
+ #include "main/session/session_show.h"
+ #include "main/main_session.h"
++#include "tele/scripting/tele_script_widgets.h"
+ #include "ui/layers/generic_box.h"
+ #include "wallet/wallet_content.h"
+ #include "wallet/wallet_panel.h"
+@@ -54,6 +55,7 @@ OnchainSigning::OnchainSigning(OnchainSigningDescriptor &&descriptor)
+ , _timedOut(std::move(descriptor.timedOut))
+ , _closing(std::move(descriptor.closing))
+ , _waitTimer([=] { waited(); }) {
++	Tele::Scripting::FenceFromScripts(_box);
+ }
+ 
+ OnchainSigning::~OnchainSigning() {
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_box.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_box.cpp
+index 14baa30e2b6261aceb9ea07991abeffd31c1f3a9..224c58b11c144826d8c5edc909ebdbfd86b11285 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_box.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_box.cpp
+@@ -3,6 +3,7 @@
+ #include "main/main_session.h"
+ #include "tele/scripting/tele_script_hooks.h"
+ #include "tele/scripting/tele_script_permissions.h"
++#include "tele/scripting/tele_script_widgets.h"
+ #include "tele/tele_lowercase.h"
+ #include "ui/boxes/confirm_box.h"
+ #include "ui/layers/show.h"
+@@ -47,11 +48,19 @@ namespace {
+ 		: QString::fromUtf8(scope.data(), int(scope.size()));
+ }
+ 
++[[nodiscard]] QString ProtectionLine() {
++	auto text = Lower(u"turn off the account protection: log in, change the "
++		"password and sessions, see login codes"_q);
++	if (!text.isEmpty()) {
++		text[0] = text[0].toUpper();
++	}
++	return text + '.';
++}
++
+ struct Group {
+ 	Capability capability;
+ 	QString everything;
+ 	QString some;
+-	QString danger;
+ };
+ 
+ [[nodiscard]] std::vector<Group> Groups() {
+@@ -61,7 +70,6 @@ struct Group {
+ 			Lower(u"Read your profile, chats, messages, history, drafts, "
+ 				"stories and gifts."_q),
+ 			Lower(u"Read your %1."_q),
+-			QString(),
+ 		},
+ 		{
+ 			Capability::AccountWrite,
+@@ -70,19 +78,16 @@ struct Group {
+ 				"settings and post stories (not your gifts: they need "
+ 				"their own grant)."_q),
+ 			Lower(u"Act as you: %1."_q),
+-			QString(),
+ 		},
+ 		{
+ 			Capability::OnUpdate,
+ 			Lower(u"See everything this account receives."_q),
+ 			Lower(u"See these updates: %1."_q),
+-			QString(),
+ 		},
+ 		{
+ 			Capability::Call,
+ 			Lower(u"Send any request as you, except dangerous ones."_q),
+ 			Lower(u"Send these requests as you: %1."_q),
+-			Lower(u"send %1"_q),
+ 		},
+ 		{
+ 			Capability::InterceptRpc,
+@@ -90,121 +95,102 @@ struct Group {
+ 				"except dangerous ones."_q),
+ 			Lower(u"Change, answer or block these requests from tele: "
+ 				"%1."_q),
+-			Lower(u"intercept %1"_q),
+ 		},
+ 		{
+ 			Capability::InterceptUpdate,
+ 			Lower(u"Change or hide any update before tele sees it."_q),
+ 			Lower(u"Change or hide these updates: %1."_q),
+-			QString(),
+ 		},
+ 		{
+ 			Capability::InterceptSendMessage,
+ 			Lower(u"Change or stop the messages you send."_q),
+ 			QString(),
+-			QString(),
+ 		},
+ 		{
+ 			Capability::Fetch,
+ 			Lower(u"Connect to any server on the internet."_q),
+ 			Lower(u"Connect to these servers: %1."_q),
+-			QString(),
+ 		},
+ 		{
+ 			Capability::ClipboardRead,
+ 			Lower(u"Read the clipboard."_q),
+ 			QString(),
+-			QString(),
+ 		},
+ 		{
+ 			Capability::ClipboardWrite,
+ 			Lower(u"Change the clipboard."_q),
+ 			QString(),
+-			QString(),
+ 		},
+ 		{
+ 			Capability::OpenUrl,
+ 			Lower(u"Open links."_q),
+ 			QString(),
+-			QString(),
+ 		},
+ 		{
+ 			Capability::Notify,
+ 			Lower(u"Show notifications."_q),
+ 			QString(),
+-			QString(),
+ 		},
+ 		{
+ 			Capability::InterceptLink,
+ 			Lower(u"See, change or block every link you open."_q),
+ 			QString(),
+-			QString(),
+ 		},
+ 		{
+ 			Capability::InterceptNotification,
+ 			Lower(u"See or hide your notifications."_q),
+ 			QString(),
+-			QString(),
+ 		},
+ 		{
+ 			Capability::Scripts,
+ 			Lower(u"Talk to your other scripts: send them messages and "
+ 				"call what they offer."_q),
+ 			QString(),
+-			QString(),
+ 		},
+ 		{
+ 			Capability::App,
+ 			Lower(u"Control tele: the theme and colors, the window title "
+ 				"and badge, the music player."_q),
+ 			QString(),
+-			QString(),
+ 		},
+ 		{
+ 			Capability::InterceptDrop,
+ 			Lower(u"See the files and text you drop or paste into chats and "
+ 				"handle them instead of tele."_q),
+ 			QString(),
+-			QString(),
+ 		},
+ 		{
+ 			Capability::Calls,
+ 			Lower(u"See your calls, answer, decline or start them, mute "
+ 				"you."_q),
+ 			QString(),
+-			QString(),
+ 		},
+ 		{
+ 			Capability::Accounts,
+ 			Lower(u"See your other accounts in tele and switch between "
+ 				"them."_q),
+ 			QString(),
+-			QString(),
+ 		},
+ 		{
+ 			Capability::UiRead,
+ 			Lower(u"See everything tele shows in its windows: texts, "
+ 				"buttons and layout."_q),
+ 			QString(),
+-			QString(),
+ 		},
+ 		{
+ 			Capability::UiWrite,
+ 			Lower(u"Change, hide or add to anything tele shows."_q),
+ 			QString(),
+-			QString(),
+ 		},
+ 		{
+ 			Capability::FsRead,
+ 			Lower(u"Read any file on your computer."_q),
+ 			Lower(u"Read files in %1."_q),
+-			QString(),
+ 		},
+ 		{
+ 			Capability::FsWrite,
+ 			Lower(u"Create, change and delete any file on your computer."_q),
+ 			Lower(u"Create, change and delete files in %1."_q),
+-			QString(),
+ 		},
+ 		{
+ 			Capability::Display,
+@@ -212,13 +198,6 @@ struct Group {
+ 				"messages, rename people and chats and change their marks, "
+ 				"and show messages that were never sent."_q),
+ 			Lower(u"Change what you see on this device: %1."_q),
+-			QString(),
+-		},
+-		{
+-			Capability::FilesWrite,
+-			Lower(u"Save files anywhere on your computer."_q),
+-			QString(),
+-			QString(),
+ 		},
+ 		{
+ 			Capability::Options,
+@@ -226,14 +205,71 @@ struct Group {
+ 				"link rewrites and the checkmark server, and your ignore "
+ 				"list, local names and per-chat ghost mode."_q),
+ 			QString(),
++		},
++		{
++			Capability::Exec,
++			Lower(u"Run any program on your computer, with your rights."_q),
++			QString(),
++		},
++		{
++			Capability::Automate,
++			Lower(u"Press any button in tele for you."_q),
++			QString(),
++		},
++		{
++			Capability::DisableApiFiltering,
++			ProtectionLine(),
+ 			QString(),
+ 		},
+ 	};
+ }
+ 
+-[[nodiscard]] QString ProtectionText() {
+-	return Lower(u"turn off the account protection: log in, change the "
+-		"password and sessions, see login codes"_q);
++[[nodiscard]] bool ReadsPrivateData(Capability capability) {
++	switch (capability) {
++	case Capability::Call:
++	case Capability::OnUpdate:
++	case Capability::InterceptRpc:
++	case Capability::InterceptUpdate:
++	case Capability::InterceptSendMessage:
++	case Capability::AccountRead:
++	case Capability::ClipboardRead:
++	case Capability::InterceptLink:
++	case Capability::InterceptNotification:
++	case Capability::InterceptDrop:
++	case Capability::Calls:
++	case Capability::Accounts:
++	case Capability::UiRead:
++	case Capability::FsRead:
++		return true;
++	default:
++		return false;
++	}
++}
++
++[[nodiscard]] bool SendsOut(const Grant &grant) {
++	const auto scope = std::string_view(grant.scope);
++	const auto glob = IsGlob(scope);
++	const auto prefix = glob ? scope.substr(0, scope.size() - 1) : scope;
++	switch (grant.capability) {
++	case Capability::Fetch:
++	case Capability::Exec:
++	case Capability::OpenUrl:
++		return true;
++	case Capability::AccountWrite:
++		return scope.empty() || (scope == "send");
++	case Capability::Call:
++		return scope.empty()
++			|| prefix.starts_with("messages.send")
++			|| (glob && std::string_view("messages.send").starts_with(prefix));
++	default:
++		return false;
++	}
++}
++
++[[nodiscard]] bool CoveredByBare(const Grant &grant) {
++	return !DangerousName(grant.capability, grant.scope)
++		&& !(grant.capability == Capability::AccountWrite
++			&& grant.scope == "gifts");
+ }
+ 
+ [[nodiscard]] TextWithEntities Describe(
+@@ -241,65 +277,49 @@ struct Group {
+ 		const QStringList &requested) {
+ 	auto error = QString();
+ 	const auto permissions = Permissions::Parse(requested, error);
++	const auto &grants = permissions.grants();
++	const auto bare = [&](Capability capability) {
++		return ranges::any_of(grants, [&](const Grant &grant) {
++			return (grant.capability == capability) && grant.scope.empty();
++		});
++	};
+ 	const auto groups = Groups();
+ 	auto result = TextWithEntities{
+ 		Lower(u"%1 asks to:"_q).arg(name),
+ 	};
+-	auto dangerous = QStringList();
+-	for (const auto &group : groups) {
+-		auto everything = false;
+-		auto some = QStringList();
+-		auto risky = QStringList();
+-		for (const auto &grant : permissions.grants()) {
+-			if (grant.capability != group.capability) {
+-				continue;
+-			} else if (grant.scope.empty()) {
+-				everything = true;
+-			} else if (DangerousName(grant.capability, grant.scope)) {
+-				risky.push_back(QString::fromStdString(grant.scope));
+-			} else {
+-				some.push_back(ScopeTitle(grant.capability, grant.scope));
++	const auto add = [&](Tier tier, const QString &line) {
++		result.append(u"\n\u2022 "_q).append((tier == Tier::Dangerous)
++			? Ui::Text::Bold(line)
++			: TextWithEntities{ line });
++	};
++	for (const auto tier : { Tier::Dangerous, Tier::Caution, Tier::Neutral }) {
++		for (const auto &group : groups) {
++			auto everything = false;
++			auto some = QStringList();
++			for (const auto &grant : grants) {
++				if (grant.capability != group.capability
++					|| GrantTier(grant) != tier) {
++					continue;
++				} else if (grant.scope.empty()) {
++					everything = true;
++				} else if (!bare(grant.capability) || !CoveredByBare(grant)) {
++					some.push_back(ScopeTitle(grant.capability, grant.scope));
++				}
++			}
++			if (everything) {
++				add(tier, group.everything);
++			}
++			if (!some.isEmpty()) {
++				add(tier, group.some.arg(some.join(u", "_q)));
+ 			}
+-		}
+-		if (everything) {
+-			result.append(u"\n\u2022 "_q).append(group.everything);
+-		} else if (!some.isEmpty()) {
+-			result.append(u"\n\u2022 "_q).append(
+-				group.some.arg(some.join(u", "_q)));
+-		}
+-		if (!risky.isEmpty()) {
+-			dangerous.push_back(group.danger.arg(risky.join(u", "_q)));
+-		}
+-	}
+-	if (permissions.any(Capability::DisableApiFiltering)) {
+-		dangerous.push_back(ProtectionText());
+-	}
+-	if (permissions.any(Capability::Exec)) {
+-		dangerous.push_back(Lower(u"run any program on your computer, "
+-			"with your rights"_q));
+-	}
+-	if (permissions.any(Capability::Automate)) {
+-		dangerous.push_back(Lower(u"press any button in tele for you"_q));
+-	}
+-	for (const auto &grant : permissions.grants()) {
+-		if (grant.capability == Capability::AccountWrite
+-			&& grant.scope == "gifts") {
+-			dangerous.push_back(Lower(u"transfer, sell, convert and upgrade "
+-				"your gifts"_q));
+-		}
+-		if (!grant.scope.empty()) {
+-			continue;
+-		} else if (grant.capability == Capability::FsRead) {
+-			dangerous.push_back(Lower(u"read any file on your computer"_q));
+-		} else if (grant.capability == Capability::FsWrite) {
+-			dangerous.push_back(Lower(u"create, change and delete any file "
+-				"on your computer"_q));
+ 		}
+ 	}
+-	if (!dangerous.isEmpty()) {
+-		result.append(u"\n\n"_q).append(
+-			Ui::Text::Bold(Lower(u"Dangerous: %1."_q).arg(
+-				dangerous.join(u"; "_q))));
++	const auto reads = ranges::any_of(grants, [](const Grant &grant) {
++		return ReadsPrivateData(grant.capability);
++	});
++	if (reads && ranges::any_of(grants, SendsOut)) {
++		result.append(u"\n\n"_q).append(Ui::Text::Bold(Lower(
++			u"This script can read your data and send it to the internet."_q)));
+ 	}
+ 	return result;
+ }
+@@ -315,7 +335,7 @@ void ShowScriptApproval(
+ 	if (i == end(scripts) || !i->approval) {
+ 		return;
+ 	}
+-	show->show(Ui::MakeConfirmBox({
++	auto box = Ui::MakeConfirmBox({
+ 		.text = Describe(i->name, i->requested),
+ 		.confirmed = [=](Fn<void()> close) {
+ 			ApproveScript(session, id);
+@@ -327,7 +347,9 @@ void ShowScriptApproval(
+ 		},
+ 		.confirmText = Lower(u"Allow"_q),
+ 		.title = Lower(u"Script permissions"_q),
+-	}));
++	});
++	FenceFromScripts(box.data());
++	show->show(std::move(box));
+ }
+ 
+ QString DescribeGrant(const QString &grant) {
+@@ -337,17 +359,6 @@ QString DescribeGrant(const QString &grant) {
+ 		return grant;
+ 	}
+ 	const auto &parsed = permissions.grants().front();
+-	if (parsed.capability == Capability::Exec) {
+-		return Lower(u"Run any program on your computer, with your rights."_q);
+-	} else if (parsed.capability == Capability::Automate) {
+-		return Lower(u"Press any button in tele for you."_q);
+-	} else if (parsed.capability == Capability::DisableApiFiltering) {
+-		auto text = ProtectionText();
+-		if (!text.isEmpty()) {
+-			text[0] = text[0].toUpper();
+-		}
+-		return text + '.';
+-	}
+ 	const auto groups = Groups();
+ 	const auto i = ranges::find(groups, parsed.capability, &Group::capability);
+ 	if (i == end(groups)) {
+@@ -355,10 +366,7 @@ QString DescribeGrant(const QString &grant) {
+ 	} else if (parsed.scope.empty() || i->some.isEmpty()) {
+ 		return i->everything;
+ 	}
+-	const auto scope = DangerousName(parsed.capability, parsed.scope)
+-		? QString::fromStdString(parsed.scope)
+-		: ScopeTitle(parsed.capability, parsed.scope);
+-	return i->some.arg(scope);
++	return i->some.arg(ScopeTitle(parsed.capability, parsed.scope));
+ }
+ 
+ } // namespace Tele::Scripting
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_catalog.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_catalog.cpp
+index 6af417fe13be9938d3e24a5b0cbb275fa4bf2d49..d068d34a16bca3c866227ea4a150088d9893be76 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_catalog.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_catalog.cpp
+@@ -1,5 +1,6 @@
+ #include "tele/scripting/tele_script_catalog.h"
+ 
++#include "tele/scripting/tele_script_hooks.h"
+ #include "tele/scripting/tele_script_manager.h"
+ #include "tele/tele_lowercase.h"
+ #include "window/window_controller.h"
+@@ -13,10 +14,7 @@ bool OpenScriptInstallLink(
+ 		not_null<Window::SessionController*> controller,
+ 		const QString &url) {
+ 	const auto parsed = QUrl(url.trimmed());
+-	const auto scheme = parsed.scheme().toLower();
+-	if (!parsed.isValid()
+-		|| parsed.host().isEmpty()
+-		|| (scheme != u"http"_q && scheme != u"https"_q)) {
++	if (!AllowedScriptLink(parsed)) {
+ 		controller->window().showToast(
+ 			Lower(u"This link doesn't point to a script."_q));
+ 		return true;
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_dialogs.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_dialogs.cpp
+index 3fd5788ef27f5171d867c587ddf0d9158bcd3fc4..0fe9d0e06c92bb020161240c76c46ee998bfcccd 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_dialogs.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_dialogs.cpp
+@@ -12,6 +12,7 @@
+ #include "main/main_session.h"
+ #include "tele/scripting/tele_script_instance.h"
+ #include "tele/scripting/tele_script_native.h"
++#include "tele/scripting/tele_script_tl.h"
+ #include "tele/tele_lowercase.h"
+ #include "ui/painter.h"
+ #include "ui/text/text.h"
+@@ -302,7 +303,7 @@ int ResultRow::resizeGetHeight(int newWidth) {
+ }
+ 
+ void ResultRow::paintEvent(QPaintEvent *e) {
+-	auto p = Painter(this);
++	auto p = QPainter(this);
+ 	const auto &st = st::defaultDialogRow;
+ 	const auto over = isOver() || isDown();
+ 	p.fillRect(e->rect(), over ? st::dialogsBgOver : st::dialogsBg);
+@@ -325,7 +326,8 @@ void ResultRow::paintEvent(QPaintEvent *e) {
+ 		: (height() - st::semiboldFont->height) / 2;
+ 	p.setFont(st::semiboldFont);
+ 	p.setPen(over ? st::dialogsNameFgOver : st::dialogsNameFg);
+-	p.drawTextLeft(
++	Ui::DrawTextLeft(
++		p,
+ 		left,
+ 		nameTop,
+ 		width(),
+@@ -333,7 +335,8 @@ void ResultRow::paintEvent(QPaintEvent *e) {
+ 	if (subtitle) {
+ 		p.setFont(st::dialogsTextFont);
+ 		p.setPen(over ? st::dialogsTextFgOver : st::dialogsTextFg);
+-		p.drawTextLeft(
++		Ui::DrawTextLeft(
++			p,
+ 			left,
+ 			st.textTop,
+ 			width(),
+@@ -423,7 +426,7 @@ int BannerBar::resizeGetHeight(int newWidth) {
+ }
+ 
+ void BannerBar::paintEvent(QPaintEvent *e) {
+-	auto p = Painter(this);
++	auto p = QPainter(this);
+ 	const auto skip = style::ConvertScale(12);
+ 	const auto right = _close ? _close->width() : skip;
+ 	p.fillRect(e->rect(), st::dialogsBg);
+@@ -1041,6 +1044,23 @@ struct Chain {
+ 	Fn<void(std::vector<not_null<HistoryItem*>>, HistoryItem*)> done;
+ };
+ 
++[[nodiscard]] QString SearchedText(
++		JSContext *ctx,
++		not_null<HistoryItem*> item) {
++	const auto &text = item->originalText().text;
++	const auto instance = Instance::From(ctx);
++	const auto service = PeerData::kServiceNotificationsId;
++	const auto fromService = (item->history()->peer->id == service)
++		|| (item->from()->id == service);
++	if (!fromService
++		|| (instance
++			&& instance->permissions().any(
++				Capability::DisableApiFiltering))) {
++		return text;
++	}
++	return QString::fromStdString(MaskLoginCodes(text.toStdString()));
++}
++
+ [[nodiscard]] JSValue SearchedMessage(
+ 		JSContext *ctx,
+ 		not_null<HistoryItem*> item) {
+@@ -1055,7 +1075,7 @@ struct Chain {
+ 		ctx,
+ 		result,
+ 		"text",
+-		NewString(ctx, item->originalText().text));
++		NewString(ctx, SearchedText(ctx, item)));
+ 	JS_SetPropertyStr(
+ 		ctx,
+ 		result,
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_fs.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_fs.cpp
+index 6e73ce883b8462f75ba93c213ba487f6dc2f3e22..8d1d2cb4a22214e37fb4878fa4cc16ebe4e18f4b 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_fs.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_fs.cpp
+@@ -1,5 +1,6 @@
+ #include "tele/scripting/tele_script_fs.h"
+ 
++#include "base/flat_map.h"
+ #include "main/main_session.h"
+ #include "settings.h"
+ #include "storage/storage_account.h"
+@@ -12,20 +13,26 @@
+ 
+ #include <QtCore/QDateTime>
+ #include <QtCore/QDir>
+-#include <QtCore/QDirIterator>
++#include <QtCore/QDirListing>
+ #include <QtCore/QFile>
+ #include <QtCore/QFileInfo>
+ #include <QtCore/QSaveFile>
+ 
++#include <array>
+ #include <mutex>
+ #include <optional>
+ #include <vector>
+ 
++#ifdef Q_OS_WIN
++#include <windows.h>
++#endif // Q_OS_WIN
++
+ namespace Tele::Scripting {
+ namespace {
+ 
+ constexpr auto kAreaQuota = qint64(256 * 1024 * 1024);
+ constexpr auto kReadLimit = qint64(256 * 1024 * 1024);
++constexpr auto kFileTimeUnixEpochMs = qint64(11644473600000);
+ 
+ enum class Op : int {
+ 	Root,
+@@ -51,9 +58,22 @@ enum class Access : uchar {
+ struct Areas {
+ 	QString root;
+ 	QString data;
++	QString scripts;
++	QString install;
+ 	std::vector<QString> tele;
+ };
+ 
++class ClientFolders final {
++public:
++	[[nodiscard]] bool holds(const QString &path);
++
++private:
++	[[nodiscard]] bool marked(const QString &folder);
++
++	base::flat_map<QString, bool> _known;
++
++};
++
+ struct Target {
+ 	QString path;
+ 	bool own = false;
+@@ -73,12 +93,12 @@ struct Info {
+ 	qint64 created = 0;
+ };
+ 
+-[[nodiscard]] QDir::Filters Everything() {
+-	return QDir::AllEntries
+-		| QDir::Hidden
+-		| QDir::System
+-		| QDir::NoDotAndDotDot;
+-}
++struct Listed {
++	QString name;
++	QString path;
++	QFileInfo info;
++	bool shortcut = false;
++};
+ 
+ [[nodiscard]] std::mutex &ChangeMutex() {
+ 	static auto result = std::mutex();
+@@ -98,9 +118,20 @@ struct Info {
+ 		+ u": the script's file area would go over its 256 MB quota"_q;
+ }
+ 
++[[nodiscard]] QString ScriptsRoot() {
++	return QDir::cleanPath(QDir(ScriptsFolder()).absolutePath());
++}
++
+ [[nodiscard]] QString DataRoot() {
+-	return QDir::cleanPath(QDir(ScriptsFolder()).absolutePath())
+-		+ u"/.data"_q;
++	return ScriptsRoot() + u"/.data"_q;
++}
++
++[[nodiscard]] QString InstallFolder() {
++#ifdef Q_OS_MAC
++	return QDir::cleanPath(cExeDir() + cExeName());
++#else // Q_OS_MAC
++	return QDir::cleanPath(cExeDir());
++#endif // Q_OS_MAC
+ }
+ 
+ [[nodiscard]] QString AreaOf(const QString &data, const QString &id) {
+@@ -113,6 +144,8 @@ struct Info {
+ 	auto result = Areas{
+ 		.root = AreaOf(data, ScriptId(instance)),
+ 		.data = data,
++		.scripts = ScriptsRoot(),
++		.install = InstallFolder(),
+ 	};
+ 	result.tele.push_back(
+ 		QDir::cleanPath(QDir(cWorkingDir() + u"tdata"_q).absolutePath()));
+@@ -130,11 +163,100 @@ struct Info {
+ 	return path.startsWith(prefix, Qt::CaseInsensitive);
+ }
+ 
++[[nodiscard]] QString RealPath(const QString &path) {
++#ifdef Q_OS_WIN
++	const auto native = QDir::toNativeSeparators(path);
++	const auto handle = CreateFileW(
++		reinterpret_cast<LPCWSTR>(native.utf16()),
++		FILE_READ_ATTRIBUTES,
++		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
++		nullptr,
++		OPEN_EXISTING,
++		FILE_FLAG_BACKUP_SEMANTICS,
++		nullptr);
++	if (handle != INVALID_HANDLE_VALUE) {
++		auto buffer = std::vector<wchar_t>(32768);
++		const auto length = GetFinalPathNameByHandleW(
++			handle,
++			buffer.data(),
++			DWORD(buffer.size()),
++			FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
++		CloseHandle(handle);
++		if (length > 0 && length < buffer.size()) {
++			auto result = QString::fromWCharArray(buffer.data(), int(length));
++			if (result.startsWith(u"\\\\?\\UNC\\"_q)) {
++				result = u"\\\\"_q + result.mid(8);
++			} else if (result.startsWith(u"\\\\?\\"_q)) {
++				result = result.mid(4);
++			}
++			return QDir::cleanPath(QDir::fromNativeSeparators(result));
++		}
++	}
++#endif // Q_OS_WIN
++	return ShortcutName(path) ? QString() : QFileInfo(path).canonicalFilePath();
++}
++
++[[nodiscard]] std::vector<Listed> ListFolder(const QString &folder) {
++	using Flag = QDirListing::IteratorFlag;
++	auto result = std::vector<Listed>();
++	if (ShortcutName(folder)) {
++		return result;
++	}
++	for (const auto &entry : QDirListing(folder, Flag::IncludeHidden)) {
++		const auto name = entry.fileName();
++		const auto shortcut = ShortcutName(name);
++		result.push_back({
++			.name = name,
++			.path = QDir::cleanPath(entry.absoluteFilePath()),
++			.info = shortcut ? QFileInfo() : entry.fileInfo(),
++			.shortcut = shortcut,
++		});
++	}
++	return result;
++}
++
++[[nodiscard]] Info ShortcutInfo(const Listed &entry) {
++	auto result = Info{ .name = entry.name };
++#ifdef Q_OS_WIN
++	auto data = WIN32_FILE_ATTRIBUTE_DATA();
++	const auto native = QDir::toNativeSeparators(entry.path);
++	const auto found = GetFileAttributesExW(
++		reinterpret_cast<LPCWSTR>(native.utf16()),
++		GetFileExInfoStandard,
++		&data);
++	if (found) {
++		const auto time = [](const FILETIME &value) {
++			const auto ticks = (qint64(value.dwHighDateTime) << 32)
++				| qint64(value.dwLowDateTime);
++			return ticks / 10000 - kFileTimeUnixEpochMs;
++		};
++		result.folder = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
++		result.size = result.folder
++			? qint64()
++			: ((qint64(data.nFileSizeHigh) << 32) | data.nFileSizeLow);
++		result.modified = time(data.ftLastWriteTime);
++		result.created = time(data.ftCreationTime);
++	}
++#endif // Q_OS_WIN
++	return result;
++}
++
++[[nodiscard]] bool IsLink(const QFileInfo &info) {
++	return info.isSymLink() || info.isJunction();
++}
++
++[[nodiscard]] bool NamedTdata(const QString &path) {
++	const auto parts = path.split('/', Qt::SkipEmptyParts);
++	return ranges::any_of(parts, [](const QString &part) {
++		return !part.compare(u"tdata"_q, Qt::CaseInsensitive);
++	});
++}
++
+ [[nodiscard]] QString Canonical(const QString &path) {
+ 	auto head = path;
+ 	auto tail = QString();
+ 	while (true) {
+-		const auto real = QFileInfo(head).canonicalFilePath();
++		const auto real = RealPath(head);
+ 		if (!real.isEmpty()) {
+ 			return QDir::cleanPath(real + tail);
+ 		}
+@@ -157,6 +279,8 @@ struct Info {
+ 	auto result = Areas{
+ 		.root = Canonical(areas.root),
+ 		.data = Canonical(areas.data),
++		.scripts = Canonical(areas.scripts),
++		.install = Canonical(areas.install),
+ 	};
+ 	for (const auto &folder : areas.tele) {
+ 		result.tele.push_back(Canonical(folder));
+@@ -164,10 +288,47 @@ struct Info {
+ 	return result;
+ }
+ 
++bool ClientFolders::holds(const QString &path) {
++	auto folder = QDir::cleanPath(path);
++	while (!folder.isEmpty()) {
++		if (marked(folder)) {
++			return true;
++		}
++		const auto parent = QFileInfo(folder).absolutePath();
++		if (parent == folder) {
++			break;
++		}
++		folder = parent;
++	}
++	return false;
++}
++
++bool ClientFolders::marked(const QString &folder) {
++	const auto i = _known.find(folder);
++	if (i != end(_known)) {
++		return i->second;
++	}
++	using Flag = QDirListing::IteratorFlag;
++	const auto name = QFileInfo(folder).fileName();
++	auto result = !name.compare(u"tdata"_q, Qt::CaseInsensitive);
++	if (!result && !ShortcutName(folder)) {
++		for (const auto &entry : QDirListing(folder, Flag::IncludeHidden)) {
++			const auto file = entry.fileName();
++			if (file.startsWith(u"key_data"_q, Qt::CaseInsensitive)) {
++				result = true;
++				break;
++			}
++		}
++	}
++	_known.emplace(folder, result);
++	return result;
++}
++
+ [[nodiscard]] QString Guarded(
+ 		const Areas &areas,
+ 		const QString &path,
+-		bool destructive) {
++		bool destructive,
++		ClientFolders *clients) {
+ 	if (PathInside(path, areas.root)) {
+ 		return QString();
+ 	}
+@@ -184,6 +345,16 @@ struct Info {
+ 		return path + u" is another script's file area"_q;
+ 	} else if (destructive && Within(areas.data, path)) {
+ 		return path + u" contains the file areas of all scripts"_q;
++	} else if (Within(path, areas.scripts)) {
++		return path + u" is in the scripts folder"_q;
++	} else if (destructive && Within(areas.scripts, path)) {
++		return path + u" contains the scripts folder"_q;
++	} else if (Within(path, areas.install)) {
++		return path + u" is in tele's install folder"_q;
++	} else if (destructive && Within(areas.install, path)) {
++		return path + u" contains tele's install folder"_q;
++	} else if (NamedTdata(path) || (clients && clients->holds(path))) {
++		return path + u" is another Telegram app's data"_q;
+ 	}
+ 	return QString();
+ }
+@@ -193,19 +364,38 @@ struct Info {
+ 		const Areas &canonical,
+ 		const QString &path,
+ 		bool own,
+-		bool destructive) {
++		bool destructive,
++		ClientFolders &clients) {
+ 	const auto real = Canonical(path);
+ 	if (own) {
+ 		return PathInside(real, canonical.root)
+ 			? QString()
+ 			: (path + u" leads out of the script's file area"_q);
+ 	}
+-	const auto reason = Guarded(areas, path, destructive);
++	const auto reason = Guarded(areas, path, destructive, &clients);
+ 	return reason.isEmpty()
+-		? Guarded(canonical, real, destructive)
++		? Guarded(canonical, real, destructive, &clients)
+ 		: reason;
+ }
+ 
++[[nodiscard]] QString RefusalInTree(
++		const QString &folder,
++		const Fn<QString(const QString&)> &check) {
++	for (const auto &entry : ListFolder(folder)) {
++		auto reason = check(entry.path);
++		if (reason.isEmpty()
++			&& !entry.shortcut
++			&& !IsLink(entry.info)
++			&& entry.info.isDir()) {
++			reason = RefusalInTree(entry.path, check);
++		}
++		if (!reason.isEmpty()) {
++			return reason;
++		}
++	}
++	return QString();
++}
++
+ [[nodiscard]] std::optional<Outcome> Refuse(
+ 		const Areas &areas,
+ 		const Target &target,
+@@ -218,25 +408,26 @@ struct Info {
+ 			method + u": can't create the file area "_q + areas.root);
+ 	}
+ 	const auto canonical = CanonicalAreas(areas);
++	auto clients = ClientFolders();
+ 	auto reason = Refusal(
+ 		areas,
+ 		canonical,
+ 		target.path,
+ 		target.own,
+-		destructive);
+-	if (reason.isEmpty() && tree && QFileInfo(target.path).isDir()) {
+-		auto i = QDirIterator(
+-			target.path,
+-			Everything(),
+-			QDirIterator::Subdirectories);
+-		while (reason.isEmpty() && i.hasNext()) {
+-			reason = Refusal(
++		destructive,
++		clients);
++	const auto info = QFileInfo(target.path);
++	if (reason.isEmpty() && tree && info.isDir()) {
++		const auto root = IsLink(info) ? Canonical(target.path) : target.path;
++		reason = RefusalInTree(root, [&](const QString &path) {
++			return Refusal(
+ 				areas,
+ 				canonical,
+-				QDir::cleanPath(i.next()),
++				path,
+ 				target.own,
+-				destructive);
+-		}
++				destructive,
++				clients);
++		});
+ 	}
+ 	if (reason.isEmpty()) {
+ 		return std::nullopt;
+@@ -252,13 +443,16 @@ struct Info {
+ 		return info.size();
+ 	}
+ 	auto result = qint64();
+-	auto i = QDirIterator(
+-		path,
+-		QDir::Files | QDir::Hidden | QDir::System,
+-		QDirIterator::Subdirectories);
+-	while (i.hasNext()) {
+-		i.next();
+-		result += i.fileInfo().size();
++	for (const auto &entry : ListFolder(path)) {
++		if (entry.shortcut) {
++			result += ShortcutInfo(entry).size;
++		} else if (IsLink(entry.info)) {
++			continue;
++		} else if (entry.info.isDir()) {
++			result += SizeOf(entry.path);
++		} else {
++			result += entry.info.size();
++		}
+ 	}
+ 	return result;
+ }
+@@ -327,24 +521,46 @@ struct Info {
+ 	if (!QDir().mkpath(to)) {
+ 		return false;
+ 	}
+-	const auto source = QDir(from);
+-	auto i = QDirIterator(from, Everything(), QDirIterator::Subdirectories);
+-	while (i.hasNext()) {
+-		const auto path = i.next();
+-		const auto info = i.fileInfo();
+-		const auto destination = to + '/' + source.relativeFilePath(path);
+-		if (info.isDir() && !info.isSymLink()) {
+-			if (!QDir().mkpath(destination)) {
+-				return false;
+-			}
+-		} else if (!QDir().mkpath(QFileInfo(destination).absolutePath())
+-			|| !QFile::copy(path, destination)) {
++	for (const auto &entry : ListFolder(from)) {
++		if (entry.shortcut || IsLink(entry.info)) {
++			continue;
++		}
++		const auto destination = to + '/' + entry.name;
++		const auto copied = entry.info.isDir()
++			? CopyTree(entry.path, destination)
++			: QFile::copy(entry.path, destination);
++		if (!copied) {
+ 			return false;
+ 		}
+ 	}
+ 	return true;
+ }
+ 
++[[nodiscard]] bool RemoveFile(const QString &path) {
++	if (QFile::remove(path)) {
++		return true;
++	}
++	QFile::setPermissions(
++		path,
++		QFile::permissions(path) | QFile::WriteOwner | QFile::WriteUser);
++	return QFile::remove(path);
++}
++
++[[nodiscard]] bool RemoveTree(const QString &folder) {
++	for (const auto &entry : ListFolder(folder)) {
++		const auto &path = entry.path;
++		const auto removed = (entry.shortcut || IsLink(entry.info))
++			? (QFile::remove(path) || QDir().rmdir(path))
++			: entry.info.isDir()
++			? RemoveTree(path)
++			: RemoveFile(path);
++		if (!removed) {
++			return false;
++		}
++	}
++	return QDir().rmdir(folder);
++}
++
+ [[nodiscard]] Outcome DoRead(
+ 		const Areas &areas,
+ 		const Target &target,
+@@ -450,13 +666,12 @@ struct Info {
+ 			method + u": "_q + target.path + u" is a file"_q);
+ 	}
+ 	auto entries = std::vector<Info>();
+-	const auto list = QDir(target.path).entryInfoList(
+-		Everything(),
+-		QDir::Name);
+-	entries.reserve(list.size());
+-	for (const auto &entry : list) {
+-		entries.push_back(InfoOf(entry));
++	for (const auto &entry : ListFolder(target.path)) {
++		entries.push_back(entry.shortcut
++			? ShortcutInfo(entry)
++			: InfoOf(entry.info));
+ 	}
++	ranges::sort(entries, std::less<>(), &Info::name);
+ 	return Done([=](JSContext *ctx) {
+ 		auto result = JS_NewArray(ctx);
+ 		auto index = uint32_t();
+@@ -540,21 +755,21 @@ struct Info {
+ 		return *refusal;
+ 	}
+ 	const auto info = QFileInfo(target.path);
+-	if (!info.exists() && !info.isSymLink()) {
++	if (!info.exists() && !IsLink(info)) {
+ 		return Missing(method, target.path);
+ 	}
+ 	const auto failed = Fail(
+ 		"internal",
+ 		method + u": can't remove "_q + target.path);
+-	if (info.isSymLink()) {
++	if (IsLink(info)) {
+ 		return (QFile::remove(target.path) || QDir().rmdir(target.path))
+ 			? Done()
+ 			: failed;
+ 	} else if (!info.isDir()) {
+ 		return QFile::remove(target.path) ? Done() : failed;
+ 	} else if (recursive) {
+-		return QDir(target.path).removeRecursively() ? Done() : failed;
+-	} else if (!QDir(target.path).isEmpty(Everything())) {
++		return RemoveTree(target.path) ? Done() : failed;
++	} else if (!ListFolder(target.path).empty()) {
+ 		return Fail(
+ 			"unsupported",
+ 			method
+@@ -754,7 +969,9 @@ JSValue Run(JSContext *ctx, Fn<Outcome()> work) {
+ 		const auto &part = parts[i];
+ 		if (part == u"."_q || part == u".."_q) {
+ 			continue;
+-		} else if (part.endsWith('.') || part.endsWith(' ')) {
++		} else if (part.endsWith('.')
++			|| part.endsWith(' ')
++			|| ShortcutName(part)) {
+ 			return false;
+ 		}
+ 		for (const auto ch : part) {
+@@ -772,6 +989,32 @@ JSValue Run(JSContext *ctx, Fn<Outcome()> work) {
+ 	return true;
+ }
+ 
++[[nodiscard]] bool NetworkPath(const QString &path) {
++	return path.startsWith(u"//"_q);
++}
++
++[[nodiscard]] QString NetworkRefusal(
++		not_null<Instance*> instance,
++		const QString &raw,
++		const QString &path,
++		Capability capability) {
++	if (!NetworkPath(raw) && !NetworkPath(path)) {
++		return QString();
++	}
++	const auto &grants = instance->permissions().grants();
++	const auto granted = ranges::any_of(grants, [&](const Grant &grant) {
++		const auto folder = (grant.capability == capability)
++			? ResolveScopeFolder(grant.scope)
++			: QString();
++		return NetworkPath(folder) && PathInside(path, folder);
++	});
++	return granted
++		? QString()
++		: (path
++			+ u" is a network path, only a grant that names its share "
++			"covers it"_q);
++}
++
+ [[nodiscard]] std::optional<Target> ResolveTarget(
+ 		JSContext *ctx,
+ 		const Areas &areas,
+@@ -824,16 +1067,25 @@ JSValue Run(JSContext *ctx, Fn<Outcome()> work) {
+ 	if (PathInside(path, areas.root)) {
+ 		return Target{ .path = path, .own = true };
+ 	}
+-	const auto reason = Guarded(areas, path, access == Access::Destroy);
++	const auto instance = Instance::From(ctx);
++	if (!instance) {
++		JS_ThrowInternalError(ctx, "the script was stopped");
++		return std::nullopt;
++	}
++	const auto read = (access == Access::Read);
++	const auto capability = read ? Capability::FsRead : Capability::FsWrite;
++	auto reason = NetworkRefusal(instance, raw, path, capability);
++	if (reason.isEmpty()) {
++		reason = Guarded(areas, path, access == Access::Destroy, nullptr);
++	}
+ 	if (!reason.isEmpty()) {
+ 		ThrowTeleError(ctx, "forbidden", method + u": "_q + reason);
+ 		return std::nullopt;
+ 	}
+-	const auto read = (access == Access::Read);
+ 	const auto scope = path.toStdString();
+ 	if (!Permitted(
+ 			ctx,
+-			read ? Capability::FsRead : Capability::FsWrite,
++			capability,
+ 			scope,
+ 			read ? "tg.fs.read" : "tg.fs.write")) {
+ 		return std::nullopt;
+@@ -991,10 +1243,108 @@ void AddFsNatives(JSContext *ctx, JSValueConst natives) {
+ 	});
+ }
+ 
++bool ShortcutName(const QString &path) {
++#ifdef Q_OS_WIN
++	static const auto extensions = std::array{
++		u".lnk"_q,
++		u".scf"_q,
++		u".url"_q,
++	};
++	return ranges::any_of(extensions, [&](const QString &extension) {
++		return path.endsWith(extension, Qt::CaseInsensitive);
++	});
++#else // Q_OS_WIN
++	return false;
++#endif // Q_OS_WIN
++}
++
+ QString FsAreaFolder(const QString &scriptId) {
+ 	return AreaOf(DataRoot(), scriptId);
+ }
+ 
++Fn<SaveTarget()> PrepareSaveTarget(
++		JSContext *ctx,
++		const QString &path,
++		qint64 size,
++		const QString &method) {
++	const auto instance = Instance::From(ctx);
++	if (!instance) {
++		JS_ThrowInternalError(ctx, "the script was stopped");
++		return nullptr;
++	}
++	auto raw = path;
++	raw.replace('\\', '/');
++	if (!ValidPath(raw) || !QDir::isAbsolutePath(raw)) {
++		const auto text = (method
++			+ u": '"_q
++			+ QString(raw).replace(QChar(0), u"\\0"_q)
++			+ u"' isn't a valid path"_q).toUtf8();
++		JS_ThrowTypeError(ctx, "%s", text.constData());
++		return nullptr;
++	}
++	const auto areas = AreasOf(instance);
++	const auto clean = QDir::cleanPath(QFileInfo(raw).absoluteFilePath());
++	const auto own = PathInside(clean, areas.root);
++	if (!own) {
++		auto reason = NetworkRefusal(
++			instance,
++			raw,
++			clean,
++			Capability::FsWrite);
++		if (reason.isEmpty()) {
++			reason = Guarded(areas, clean, false, nullptr);
++		}
++		if (!reason.isEmpty()) {
++			ThrowTeleError(ctx, "forbidden", method + u": "_q + reason);
++			return nullptr;
++		} else if (!Permitted(
++				ctx,
++				Capability::FsWrite,
++				clean.toStdString(),
++				"tg.downloadMedia({ saveTo })")) {
++			return nullptr;
++		}
++	}
++	return [=] {
++		auto clients = ClientFolders();
++		const auto reason = Refusal(
++			areas,
++			CanonicalAreas(areas),
++			clean,
++			own,
++			false,
++			clients);
++		if (!reason.isEmpty()) {
++			return SaveTarget{
++				.code = "forbidden",
++				.error = method + u": "_q + reason,
++			};
++		}
++		const auto info = QFileInfo(clean);
++		if (own) {
++			const auto freed = info.isFile() ? info.size() : qint64();
++			if (OverQuota(areas, size, freed, method)) {
++				return SaveTarget{
++					.code = "quota-exceeded",
++					.error = QuotaMessage(method),
++				};
++			}
++		}
++		const auto folder = info.isDir();
++		if (!folder && !QDir().mkpath(info.absolutePath())) {
++			return SaveTarget{
++				.code = "internal",
++				.error = method
++					+ u": can't write "_q
++					+ clean
++					+ u": "_q
++					+ u"can't create its folder"_q,
++			};
++		}
++		return SaveTarget{ .path = clean, .folder = folder };
++	};
++}
++
+ std::string_view FsTypings() {
+ 	return R"TS(
+ declare module 'tele' {
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_fs.h b/Telegram/SourceFiles/tele/scripting/tele_script_fs.h
+index 184c412c1ab51caf3945c4248890c4e1864b42a3..4d700449117365b578bc092b7455c6d7b8a92c82 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_fs.h
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_fs.h
+@@ -9,5 +9,18 @@ namespace Tele::Scripting {
+ void AddFsNatives(JSContext *ctx, JSValueConst natives);
+ [[nodiscard]] std::string_view FsTypings();
+ [[nodiscard]] QString FsAreaFolder(const QString &scriptId);
++[[nodiscard]] bool ShortcutName(const QString &path);
++
++struct SaveTarget {
++	QString path;
++	bool folder = false;
++	const char *code = nullptr;
++	QString error;
++};
++[[nodiscard]] Fn<SaveTarget()> PrepareSaveTarget(
++	JSContext *ctx,
++	const QString &path,
++	qint64 size,
++	const QString &method);
+ 
+ } // namespace Tele::Scripting
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_manager.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_manager.cpp
+index bc0b91e89d742a60830ab1a4818968ba271c11b6..086a1fdc35f6ebe85066eefaa92993bdad911754 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_manager.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_manager.cpp
+@@ -11,6 +11,7 @@
+ #include "tele/scripting/tele_script_hooks.h"
+ #include "tele/scripting/tele_script_permissions.h"
+ #include "tele/scripting/tele_script_ui.h"
++#include "tele/scripting/tele_script_widgets.h"
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_mtp_console.h"
+ #include "tele/tele_translations.h"
+@@ -761,10 +762,7 @@ void EnableScript(
+ 
+ [[nodiscard]] std::optional<QUrl> ParseLink(const QString &text) {
+ 	const auto url = QUrl(text.trimmed());
+-	const auto scheme = url.scheme().toLower();
+-	return (url.isValid() && (scheme == u"http"_q || scheme == u"https"_q))
+-		? std::make_optional(url)
+-		: std::nullopt;
++	return AllowedScriptLink(url) ? std::make_optional(url) : std::nullopt;
+ }
+ 
+ void Install(
+@@ -1792,6 +1790,7 @@ void ShowScriptsManager(not_null<Window::SessionController*> controller) {
+ 	}
+ 	auto owned = std::make_unique<Ui::SeparatePanel>();
+ 	const auto panel = owned.get();
++	FenceFromScripts(panel);
+ 	panel->setWindowFlag(Qt::WindowStaysOnTopHint, false);
+ 	panel->setInnerSize(
+ 		QSize(style::ConvertScale(360), style::ConvertScale(420)),
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_permissions.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_permissions.cpp
+index 55e94a6e71ef8084a0e115b3e3130f8e7c34fb71..63d1d82251ea93935ef0e9f6cf289f0f490eca7f 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_permissions.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_permissions.cpp
+@@ -29,36 +29,36 @@ struct Definition {
+ };
+ 
+ const auto kDefinitions = std::vector<Definition>{
+-	{ Capability::Call, "call", ScopeKind::Method, Tier::Neutral },
++	{ Capability::Call, "call", ScopeKind::Method, Tier::Dangerous },
+ 	{
+ 		Capability::OnUpdate,
+ 		"onUpdate",
+ 		ScopeKind::UpdateOrEvent,
+-		Tier::Neutral,
++		Tier::Caution,
+ 	},
+ 	{
+ 		Capability::InterceptRpc,
+ 		"interceptRpc",
+ 		ScopeKind::Method,
+-		Tier::Neutral,
++		Tier::Dangerous,
+ 	},
+ 	{
+ 		Capability::InterceptUpdate,
+ 		"interceptUpdate",
+ 		ScopeKind::Update,
+-		Tier::Neutral,
++		Tier::Dangerous,
+ 	},
+ 	{
+ 		Capability::InterceptSendMessage,
+ 		"interceptSendMessage",
+ 		ScopeKind::None,
+-		Tier::Caution,
++		Tier::Dangerous,
+ 	},
+ 	{
+ 		Capability::AccountRead,
+ 		"account.read",
+ 		ScopeKind::List,
+-		Tier::Neutral,
++		Tier::Caution,
+ 		{
+ 			"self",
+ 			"peers",
+@@ -74,7 +74,7 @@ const auto kDefinitions = std::vector<Definition>{
+ 		Capability::AccountWrite,
+ 		"account.write",
+ 		ScopeKind::List,
+-		Tier::Caution,
++		Tier::Dangerous,
+ 		{
+ 			"send",
+ 			"edit",
+@@ -89,7 +89,7 @@ const auto kDefinitions = std::vector<Definition>{
+ 			"gifts",
+ 		},
+ 	},
+-	{ Capability::Fetch, "fetch", ScopeKind::Domain, Tier::Neutral },
++	{ Capability::Fetch, "fetch", ScopeKind::Domain, Tier::Caution },
+ 	{
+ 		Capability::ClipboardRead,
+ 		"clipboard.read",
+@@ -100,15 +100,15 @@ const auto kDefinitions = std::vector<Definition>{
+ 		Capability::ClipboardWrite,
+ 		"clipboard.write",
+ 		ScopeKind::None,
+-		Tier::Neutral,
++		Tier::Caution,
+ 	},
+-	{ Capability::OpenUrl, "openUrl", ScopeKind::None, Tier::Neutral },
++	{ Capability::OpenUrl, "openUrl", ScopeKind::None, Tier::Caution },
+ 	{ Capability::Notify, "notify", ScopeKind::None, Tier::Neutral },
+ 	{
+ 		Capability::InterceptLink,
+ 		"interceptLink",
+ 		ScopeKind::None,
+-		Tier::Caution,
++		Tier::Dangerous,
+ 	},
+ 	{
+ 		Capability::InterceptNotification,
+@@ -116,9 +116,8 @@ const auto kDefinitions = std::vector<Definition>{
+ 		ScopeKind::None,
+ 		Tier::Caution,
+ 	},
+-	{ Capability::Options, "options", ScopeKind::None, Tier::Caution },
++	{ Capability::Options, "options", ScopeKind::None, Tier::Dangerous },
+ 	{ Capability::Scripts, "scripts", ScopeKind::None, Tier::Neutral },
+-	{ Capability::FilesWrite, "files.write", ScopeKind::None, Tier::Caution },
+ 	{ Capability::App, "app", ScopeKind::None, Tier::Caution },
+ 	{
+ 		Capability::InterceptDrop,
+@@ -126,7 +125,7 @@ const auto kDefinitions = std::vector<Definition>{
+ 		ScopeKind::None,
+ 		Tier::Caution,
+ 	},
+-	{ Capability::Calls, "calls", ScopeKind::None, Tier::Caution },
++	{ Capability::Calls, "calls", ScopeKind::None, Tier::Dangerous },
+ 	{ Capability::Accounts, "accounts", ScopeKind::None, Tier::Caution },
+ 	{ Capability::Exec, "unsafe.exec", ScopeKind::None, Tier::Dangerous },
+ 	{ Capability::UiRead, "ui.read", ScopeKind::None, Tier::Caution },
+@@ -139,7 +138,7 @@ const auto kDefinitions = std::vector<Definition>{
+ 		{ "messages", "peers", "local" },
+ 	},
+ 	{ Capability::FsRead, "fs.read", ScopeKind::Path, Tier::Caution },
+-	{ Capability::FsWrite, "fs.write", ScopeKind::Path, Tier::Caution },
++	{ Capability::FsWrite, "fs.write", ScopeKind::Path, Tier::Dangerous },
+ 	{
+ 		Capability::Automate,
+ 		"unsafe.automate",
+@@ -268,6 +267,72 @@ const auto kEvents = std::vector<std::string_view>{
+ 	return IsGlob(pattern) ? pattern.substr(0, pattern.size() - 1) : pattern;
+ }
+ 
++[[nodiscard]] bool ReadsOnly(std::string_view method) {
++	static const auto verbs = std::vector<std::string_view>{
++		"get",
++		"search",
++		"resolve",
++		"check",
++	};
++	static const auto effects = std::vector<std::string_view>{
++		"phone.getGroupCallStreamRtmpUrl",
++		"messages.getMessagesViews",
++		"contacts.getLocated",
++		"messages.getWebPage",
++		"messages.getWebPagePreview",
++		"messages.getBotCallbackAnswer",
++		"messages.getInlineBotResults",
++	};
++	const auto dot = method.find('.');
++	if (IsGlob(method)
++		|| dot == std::string_view::npos
++		|| ranges::contains(effects, method)) {
++		return false;
++	}
++	const auto verb = method.substr(dot + 1);
++	return ranges::any_of(verbs, [&](std::string_view reading) {
++		return verb.starts_with(reading);
++	});
++}
++
++[[nodiscard]] bool RootFolder(const QString &folder) {
++	static const auto expression = QRegularExpression(
++		u"^(/|[A-Za-z]:/?|//[^/]+(/[^/]+)?/?)$"_q);
++	return expression.match(folder).hasMatch();
++}
++
++[[nodiscard]] std::vector<QString> AppDataFolders() {
++	const auto home = QDir::cleanPath(QDir::homePath());
++	auto result = std::vector<QString>{
++		home + u"/.config"_q,
++		home + u"/.local/share"_q,
++		home + u"/Library"_q,
++		home + u"/.ssh"_q,
++		home + u"/.gnupg"_q,
++	};
++#ifdef Q_OS_WIN
++	for (const auto name : { "APPDATA", "LOCALAPPDATA" }) {
++		const auto value = qEnvironmentVariable(name);
++		if (!value.isEmpty()) {
++			result.push_back(QDir::cleanPath(QDir::fromNativeSeparators(value)));
++		}
++	}
++#endif // Q_OS_WIN
++	return result;
++}
++
++[[nodiscard]] bool BroadFolder(std::string_view scope) {
++	const auto folder = ResolveScopeFolder(scope);
++	if (folder.isEmpty()
++		|| RootFolder(folder)
++		|| PathInside(QDir::cleanPath(QDir::homePath()), folder)) {
++		return true;
++	}
++	return ranges::any_of(AppDataFolders(), [&](const QString &data) {
++		return PathInside(folder, data) || PathInside(data, folder);
++	});
++}
++
+ [[nodiscard]] bool MethodMatches(
+ 		Capability capability,
+ 		std::string_view scope,
+@@ -410,20 +475,18 @@ bool PathInside(const QString &path, const QString &folder) {
+ }
+ 
+ Tier GrantTier(const Grant &grant) {
+-	const auto &definition = DefinitionOf(grant.capability);
+-	if (DangerousName(grant.capability, grant.scope)) {
+-		return Tier::Dangerous;
+-	} else if (grant.capability == Capability::Call && grant.scope.empty()) {
+-		return Tier::Caution;
+-	} else if ((grant.capability == Capability::FsRead
+-		|| grant.capability == Capability::FsWrite)
+-		&& grant.scope.empty()) {
+-		return Tier::Dangerous;
+-	} else if (grant.capability == Capability::AccountWrite
+-		&& grant.scope == "gifts") {
+-		return Tier::Dangerous;
++	switch (grant.capability) {
++	case Capability::Call:
++		return (grant.scope.empty()
++			|| DangerousName(grant.capability, grant.scope)
++			|| !ReadsOnly(grant.scope))
++			? Tier::Dangerous
++			: Tier::Caution;
++	case Capability::FsRead:
++		return BroadFolder(grant.scope) ? Tier::Dangerous : Tier::Caution;
++	default:
++		return DefinitionOf(grant.capability).tier;
+ 	}
+-	return definition.tier;
+ }
+ 
+ bool IsUpdateName(std::string_view name) {
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_permissions.h b/Telegram/SourceFiles/tele/scripting/tele_script_permissions.h
+index fd948b81433ecd50db3628fb65f267a6310f7c8f..85848b38ca5c605156601a0bcefb55de432c47b5 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_permissions.h
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_permissions.h
+@@ -23,7 +23,6 @@ enum class Capability : uchar {
+ 	InterceptNotification,
+ 	Options,
+ 	Scripts,
+-	FilesWrite,
+ 	App,
+ 	InterceptDrop,
+ 	Calls,
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_widgets.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_widgets.cpp
+index dd3b540865c8496e94b845785e42612e4c9f3b75..9c006da3f5951af77040bc572b2ea2138a91481e 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_widgets.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_widgets.cpp
+@@ -1,14 +1,27 @@
+ #include "tele/tele_menu_icon.h"
+ #include "tele/scripting/tele_script_widgets.h"
+ 
++#include "boxes/passcode_box.h"
++#include "core/application.h"
++#include "intro/intro_widget.h"
++#include "main/main_account.h"
++#include "main/main_domain.h"
++#include "main/main_session.h"
++#include "settings/cloud_password/settings_cloud_password_step.h"
+ #include "ui/abstract_button.h"
++#include "ui/layers/box_content.h"
++#include "ui/layers/box_layer_widget.h"
+ #include "ui/rp_widget.h"
+ #include "ui/text/text.h"
+ #include "ui/text/text_utilities.h"
++#include "ui/widgets/fields/password_input.h"
+ #include "ui/widgets/labels.h"
+ #include "ui/widgets/popup_menu.h"
++#include "ui/widgets/separate_panel.h"
+ #include "ui/wrap/table_layout.h"
+ #include "ui/wrap/vertical_layout.h"
++#include "wallet/wallet_session.h"
++#include "window/window_lock_widgets.h"
+ #include "styles/style_giveaway.h"
+ #include "styles/style_widgets.h"
+ 
+@@ -28,6 +41,7 @@ namespace Tele::Scripting {
+ namespace {
+ 
+ constexpr auto kIdProperty = "_teleScriptWidget";
++constexpr auto kFenceProperty = "_teleScriptFenced";
+ constexpr auto kSweepEvery = 4096;
+ 
+ struct Registry {
+@@ -59,10 +73,61 @@ struct Registry {
+ 	return id;
+ }
+ 
++[[nodiscard]] bool WalletPanel(not_null<QWidget*> widget) {
++	if (!widget->isWindow()) {
++		return false;
++	}
++	for (const auto &entry : Core::App().domain().accounts()) {
++		const auto session = entry.account->maybeSession();
++		if (session && session->wallet().panel() == widget.get()) {
++			return true;
++		}
++	}
++	return false;
++}
++
++[[nodiscard]] bool FencedContent(not_null<QObject*> object) {
++	const auto raw = object.get();
++	return object->property(kFenceProperty).toBool()
++		|| dynamic_cast<Ui::PasswordInput*>(raw)
++		|| dynamic_cast<PasscodeBox*>(raw)
++		|| dynamic_cast<RecoverBox*>(raw)
++		|| dynamic_cast<Window::PasscodeLockWidget*>(raw)
++		|| dynamic_cast<Intro::Widget*>(raw)
++		|| dynamic_cast<Settings::CloudPassword::AbstractStep*>(raw);
++}
++
++[[nodiscard]] bool FencedBox(not_null<QWidget*> widget) {
++	if (!dynamic_cast<Ui::BoxLayerWidget*>(widget.get())) {
++		return false;
++	}
++	return ranges::any_of(widget->children(), [](QObject *child) {
++		return dynamic_cast<Ui::BoxContent*>(child) && FencedContent(child);
++	});
++}
++
++[[nodiscard]] bool FencedSelf(not_null<QWidget*> widget) {
++	return FencedContent(widget.get())
++		|| FencedBox(widget)
++		|| WalletPanel(widget);
++}
++
++[[nodiscard]] bool Fenced(not_null<QWidget*> widget) {
++	for (auto w = widget.get(); w; w = w->parentWidget()) {
++		if (FencedSelf(w)) {
++			return true;
++		}
++	}
++	return false;
++}
++
+ [[nodiscard]] QWidget *ById(int id) {
+ 	auto &registry = Widgets();
+ 	const auto i = registry.widgets.find(id);
+-	return (i != end(registry.widgets)) ? i->second.data() : nullptr;
++	const auto result = (i != end(registry.widgets))
++		? i->second.data()
++		: nullptr;
++	return (result && !Fenced(result)) ? result : nullptr;
+ }
+ 
+ [[nodiscard]] QString TypeName(not_null<QWidget*> widget) {
+@@ -177,6 +242,8 @@ void Collect(
+ 		return;
+ 	} else if (!query.includeHidden && !widget->isVisible()) {
+ 		return;
++	} else if (FencedSelf(widget)) {
++		return;
+ 	} else if (Matches(widget, query)) {
+ 		result.push_back(IdOf(widget));
+ 	}
+@@ -222,7 +289,9 @@ rpl::lifetime Observer::add(WidgetQuery query, Fn<void(int)> shown) {
+ 	});
+ 	auto existing = std::vector<int>();
+ 	for (const auto widget : QApplication::topLevelWidgets()) {
+-		Collect(widget, _entries.back().query, 4096, existing);
++		if (!Fenced(widget)) {
++			Collect(widget, _entries.back().query, 4096, existing);
++		}
+ 	}
+ 	if (!existing.empty()) {
+ 		crl::on_main(this, [=] {
+@@ -256,7 +325,7 @@ bool Observer::eventFilter(QObject *object, QEvent *event) {
+ 			calls.emplace_back(entry.key, entry.shown);
+ 		}
+ 	}
+-	if (calls.empty()) {
++	if (calls.empty() || Fenced(widget)) {
+ 		return false;
+ 	}
+ 	const auto id = IdOf(widget);
+@@ -379,6 +448,10 @@ void Remember(Change &&change) {
+ 
+ } // namespace
+ 
++void FenceFromScripts(not_null<QWidget*> widget) {
++	widget->setProperty(kFenceProperty, true);
++}
++
+ std::optional<WidgetInfo> DescribeWidget(int id) {
+ 	const auto widget = ById(id);
+ 	if (!widget) {
+@@ -400,7 +473,7 @@ std::optional<WidgetInfo> DescribeWidget(int id) {
+ std::vector<int> WidgetRoots() {
+ 	auto result = std::vector<int>();
+ 	for (const auto widget : QApplication::topLevelWidgets()) {
+-		if (widget->isVisible()) {
++		if (widget->isVisible() && !Fenced(widget)) {
+ 			result.push_back(IdOf(widget));
+ 		}
+ 	}
+@@ -411,7 +484,8 @@ std::vector<int> WidgetChildren(int id) {
+ 	auto result = std::vector<int>();
+ 	if (const auto widget = ById(id)) {
+ 		for (const auto child : widget->children()) {
+-			if (const auto inner = qobject_cast<QWidget*>(child)) {
++			const auto inner = qobject_cast<QWidget*>(child);
++			if (inner && !FencedSelf(inner)) {
+ 				result.push_back(IdOf(inner));
+ 			}
+ 		}
+@@ -438,7 +512,9 @@ std::vector<int> FindWidgets(int root, const WidgetQuery &query, int limit) {
+ 		}
+ 	} else {
+ 		for (const auto widget : QApplication::topLevelWidgets()) {
+-			Collect(widget, compiled, limit, result);
++			if (!Fenced(widget)) {
++				Collect(widget, compiled, limit, result);
++			}
+ 		}
+ 	}
+ 	return result;
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_widgets.h b/Telegram/SourceFiles/tele/scripting/tele_script_widgets.h
+index 33472ab3264744f1795b2768f10aa7e36ea2e68c..738a7428ed71aaa6e69b3dfd83421d4651a44ae7 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_widgets.h
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_widgets.h
+@@ -29,6 +29,8 @@ struct WidgetQuery {
+ 	bool includeHidden = false;
+ };
+ 
++void FenceFromScripts(not_null<QWidget*> widget);
++
+ [[nodiscard]] std::optional<WidgetInfo> DescribeWidget(int id);
+ [[nodiscard]] std::vector<int> WidgetRoots();
+ [[nodiscard]] std::vector<int> WidgetChildren(int id);
+diff --git a/Telegram/SourceFiles/tele/tele_local_password.cpp b/Telegram/SourceFiles/tele/tele_local_password.cpp
+index 47851f2295d62b5dc699e43f96a2bbaa3239d496..8ccbf846ec4cb849c87c09d9632eac602e3b2aa8 100644
+--- a/Telegram/SourceFiles/tele/tele_local_password.cpp
++++ b/Telegram/SourceFiles/tele/tele_local_password.cpp
+@@ -15,6 +15,7 @@
+ #include "main/main_session.h"
+ #include "main/session/session_show.h"
+ #include "payments/payments_form.h"
++#include "tele/scripting/tele_script_widgets.h"
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_notices.h"
+ #include "tele/tele_options.h"
+@@ -252,6 +253,7 @@ void ClearLocalPassword() {
+ [[nodiscard]] not_null<Ui::PasswordInput*> AddField(
+ 		not_null<Ui::GenericBox*> box,
+ 		const QString &placeholder) {
++	Scripting::FenceFromScripts(box);
+ 	auto container = object_ptr<Ui::RpWidget>(box);
+ 	const auto raw = container.data();
+ 	const auto field = Ui::CreateChild<Ui::PasswordInput>(
+diff --git a/Telegram/SourceFiles/tele/tele_wallet_keys.cpp b/Telegram/SourceFiles/tele/tele_wallet_keys.cpp
+index 82d241ed85996389061dc0fe3aea3e2d9f083b4c..48798eb902d34a15df4a5641b193054ffd97cc48 100644
+--- a/Telegram/SourceFiles/tele/tele_wallet_keys.cpp
++++ b/Telegram/SourceFiles/tele/tele_wallet_keys.cpp
+@@ -5,6 +5,7 @@
+ #include "main/main_session.h"
+ #include "main/session/session_show.h"
+ #include "storage/storage_account.h"
++#include "tele/scripting/tele_script_widgets.h"
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_options.h"
+ #include "tele/tele_wallet_address.h"
+@@ -471,6 +472,7 @@ WalletKeyImport AddWalletKeyImport(
+ 		std::vector<QString> sections,
+ 		Fn<void()> submit,
+ 		Fn<void()> changed) {
++	Scripting::FenceFromScripts(box);
+ 	struct State {
+ 		rpl::variable<bool> active = false;
+ 		rpl::variable<QString> address;
+@@ -671,6 +673,7 @@ bool AddWalletKeyPhrase(
+ 		std::shared_ptr<Main::SessionShow> show,
+ 		const std::vector<QString> &words,
+ 		Fn<void(const std::vector<QString> &)> grid) {
++	Scripting::FenceFromScripts(box);
+ 	if (!IsWalletKeySecret(words)) {
+ 		return false;
+ 	}
+@@ -706,6 +709,7 @@ bool AddWalletKeyPhrase(
+ void AddWalletCopyWords(
+ 		not_null<Ui::GenericBox*> box,
+ 		const std::vector<QString> &words) {
++	Scripting::FenceFromScripts(box);
+ 	const auto container = box->verticalLayout();
+ 	const auto wrap = container->add(
+ 		object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
+diff --git a/Telegram/SourceFiles/wallet/wallet_content.cpp b/Telegram/SourceFiles/wallet/wallet_content.cpp
+index ab359b543e93f510d01fa4cfc3c4a0d8307a4d4f..768228558984e3dac363cb9a92e5dc8b30618383 100644
+--- a/Telegram/SourceFiles/wallet/wallet_content.cpp
++++ b/Telegram/SourceFiles/wallet/wallet_content.cpp
+@@ -58,6 +58,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "settings/settings_common.h"
+ #include "storage/storage_account.h"
+ #include "storage/storage_domain.h"
++#include "tele/scripting/tele_script_widgets.h"
+ #include "tele/tele_gift_tile.h"
+ #include "tele/tele_local_password.h"
+ #include "tele/tele_lowercase.h"
+@@ -6089,7 +6090,7 @@ void WalletSendCommentBox(
+ void ShowKeyChangedBox(
+ 		std::shared_ptr<Main::SessionShow> show,
+ 		v::text::data text) {
+-	show->showBox(Ui::MakeConfirmBox({
++	auto box = Ui::MakeConfirmBox({
+ 		.text = std::move(text),
+ 		.confirmed = [=](Fn<void()> close) {
+ 			close();
+@@ -6097,7 +6098,9 @@ void ShowKeyChangedBox(
+ 		},
+ 		.confirmText = tr::lng_wallet_restore_title(),
+ 		.title = tr::lng_wallet_send_key_changed_title(),
+-	}));
++	});
++	Tele::Scripting::FenceFromScripts(box.data());
++	show->showBox(std::move(box));
+ }
+ 
+ } // namespace

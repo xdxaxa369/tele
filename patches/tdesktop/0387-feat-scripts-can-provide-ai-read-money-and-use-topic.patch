@@ -1,0 +1,2914 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 6 Dec 2026 06:51:10 +0300
+Subject: [PATCH] feat: scripts can provide ai, read money and use topics and
+ polls
+
+---
+ Telegram/Resources/qrc/telegram/telegram.qrc  |    2 +
+ Telegram/Resources/tele/scripting/ai.js       |   77 ++
+ Telegram/Resources/tele/scripting/money.js    |   30 +
+ Telegram/Resources/tele/scripting/stories.js  |   43 +-
+ Telegram/SourceFiles/boxes/language_box.cpp   |    9 +-
+ .../history_view_compose_controls.cpp         |    1 +
+ .../view/history_view_transcribe_button.cpp   |    9 +-
+ .../view/history_view_translate_tracker.cpp   |    5 +-
+ .../view/media/history_view_document.cpp      |    5 +-
+ .../history/view/media/history_view_gif.cpp   |    5 +-
+ .../SourceFiles/lang/translate_provider.cpp   |    4 +
+ .../tele/scripting/tele_script_ai.cpp         | 1223 +++++++++++++++++
+ .../tele/scripting/tele_script_ai.h           |   57 +
+ .../tele/scripting/tele_script_chatui.cpp     |   32 +
+ .../tele/scripting/tele_script_chatui.h       |    6 +
+ .../tele/scripting/tele_script_extensions.cpp |   10 +
+ .../tele/scripting/tele_script_money.cpp      |  294 ++++
+ .../tele/scripting/tele_script_money.h        |   12 +
+ .../tele/scripting/tele_script_navigation.cpp |  184 +++
+ .../tele/scripting/tele_script_navigation.h   |   32 +
+ .../scripting/tele_script_permissions.cpp     |    6 +
+ .../tele/scripting/tele_script_permissions.h  |    2 +
+ .../tele/scripting/tele_script_stories.cpp    |  146 +-
+ Telegram/SourceFiles/tele/tele_menu_apply.cpp |   15 +-
+ .../SourceFiles/tele/tele_message_menu.cpp    |    4 +-
+ .../SourceFiles/tele/tele_money_incoming.cpp  |   73 +-
+ .../SourceFiles/tele/tele_money_incoming.h    |   14 +
+ 27 files changed, 2251 insertions(+), 49 deletions(-)
+ create mode 100644 Telegram/Resources/tele/scripting/ai.js
+ create mode 100644 Telegram/Resources/tele/scripting/money.js
+ create mode 100644 Telegram/SourceFiles/tele/scripting/tele_script_ai.cpp
+ create mode 100644 Telegram/SourceFiles/tele/scripting/tele_script_ai.h
+ create mode 100644 Telegram/SourceFiles/tele/scripting/tele_script_money.cpp
+ create mode 100644 Telegram/SourceFiles/tele/scripting/tele_script_money.h
+ create mode 100644 Telegram/SourceFiles/tele/scripting/tele_script_navigation.cpp
+ create mode 100644 Telegram/SourceFiles/tele/scripting/tele_script_navigation.h
+
+diff --git a/Telegram/Resources/qrc/telegram/telegram.qrc b/Telegram/Resources/qrc/telegram/telegram.qrc
+index c6905370c9650001bcd9d091099311ee1e6dac69..2dddb31ab89474ed92b802ee6e167ef4ba62f5ff 100644
+--- a/Telegram/Resources/qrc/telegram/telegram.qrc
++++ b/Telegram/Resources/qrc/telegram/telegram.qrc
+@@ -111,6 +111,8 @@
+     <file alias="scripting/strip.js">../../tele/scripting/strip.js</file>
+     <file alias="scripting/runtime.js">../../tele/scripting/runtime.js</file>
+     <file alias="scripting/inline.js">../../tele/scripting/inline.js</file>
++    <file alias="scripting/ai.js">../../tele/scripting/ai.js</file>
++    <file alias="scripting/money.js">../../tele/scripting/money.js</file>
+     <file alias="scripting/worker.js">../../tele/scripting/worker.js</file>
+     <file alias="scripting/intl.js">../../tele/scripting/intl.js</file>
+     <file alias="scripting/chatui.js">../../tele/scripting/chatui.js</file>
+diff --git a/Telegram/Resources/tele/scripting/ai.js b/Telegram/Resources/tele/scripting/ai.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..6972e5819fd2a18689ef792020771e080612794f
+--- /dev/null
++++ b/Telegram/Resources/tele/scripting/ai.js
+@@ -0,0 +1,77 @@
++(() => {
++	const KINDS = ['translate', 'summarize', 'rewrite', 'transcribe'];
++
++	const answerOf = (value, kind) => {
++		if (typeof value === 'string') {
++			return { text: value, entities: [] };
++		} else if (value !== null && typeof value === 'object' && typeof value.text === 'string') {
++			if (value.entities !== undefined && !Array.isArray(value.entities)) {
++				throw new TypeError(`tg.ai: ${kind} returned entities that aren't an array`);
++			}
++			return { text: value.text, entities: (kind === 'transcribe') ? [] : (value.entities ?? []) };
++		}
++		throw new TypeError(`tg.ai: ${kind} must return a string or { text, entities }`);
++	};
++
++	globalThis.__teleExtensions.push({
++		name: 'ai',
++		tg(tg, natives) {
++			const ai = {
++				registerProvider(provider) {
++					if (provider === null || typeof provider !== 'object') {
++						throw new TypeError('tg.ai.registerProvider({ translate?, summarize?, rewrite?, transcribe? })');
++					}
++					const handlers = {};
++					let mask = 0;
++					KINDS.forEach((kind, index) => {
++						const handler = provider[kind];
++						if (handler === undefined) {
++							return;
++						} else if (typeof handler !== 'function') {
++							throw new TypeError(`tg.ai.registerProvider: ${kind} must be a function`);
++						}
++						handlers[kind] = handler;
++						mask |= (1 << index);
++					});
++					if (!mask) {
++						throw new TypeError('tg.ai.registerProvider needs translate, summarize, rewrite or transcribe');
++					}
++					const running = new Map();
++					const run = ({ callId, kind, input }) => {
++						const controller = new AbortController();
++						running.set(callId, controller);
++						void (async () => {
++							let answer;
++							try {
++								const result = await Reflect.apply(handlers[kind], provider, [input, Object.freeze({ signal: controller.signal })]);
++								answer = answerOf(result, kind);
++								if (!answer.text.trim()) {
++									throw new TypeError(`tg.ai: ${kind} returned an empty text`);
++								}
++							} catch (error) {
++								if (!controller.signal.aborted) {
++									console.error(`tg.ai ${kind}: ${error?.stack ?? error}`);
++								}
++								answer = { error: true };
++							}
++							running.delete(callId);
++							if (!controller.signal.aborted) {
++								natives.aiAnswer(callId, answer);
++							}
++						})();
++					};
++					const id = natives.aiRegister(mask, (payload) => {
++						if (payload.kind === 'cancel') {
++							running.get(payload.callId)?.abort();
++							running.delete(payload.callId);
++						} else if (handlers[payload.kind]) {
++							run(payload);
++						}
++					});
++					return __teleDisposer(() => natives.aiRemove(id));
++				},
++			};
++			Object.defineProperty(tg, 'ai', { value: Object.freeze(ai), enumerable: true });
++		},
++	});
++})();
+diff --git a/Telegram/Resources/tele/scripting/money.js b/Telegram/Resources/tele/scripting/money.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..f66e495f2bef1529881da0a95e9f231504b15705
+--- /dev/null
++++ b/Telegram/Resources/tele/scripting/money.js
+@@ -0,0 +1,30 @@
++(() => {
++	const NANO = 1000000000n;
++
++	const gramsOf = (nano) => {
++		const negative = (nano < 0n);
++		const value = negative ? -nano : nano;
++		const fraction = (value % NANO).toString().padStart(9, '0').replace(/0+$/, '');
++		return `${negative ? '-' : ''}${value / NANO}${fraction ? `.${fraction}` : ''}`;
++	};
++
++	globalThis.__teleExtensions.push({
++		name: 'money',
++		tg(tg, natives) {
++			const money = {
++				async balance() {
++					const balance = await natives.moneyBalance();
++					return balance ? Object.freeze({ ...balance, grams: gramsOf(balance.nano) }) : null;
++				},
++				onIncoming(callback) {
++					if (typeof callback !== 'function') {
++						throw new TypeError('tg.money.onIncoming(function)');
++					}
++					const id = natives.moneyWatch((transfer) => callback(Object.freeze({ ...transfer, grams: gramsOf(transfer.nano) })));
++					return __teleDisposer(() => natives.moneyUnwatch(id));
++				},
++			};
++			Object.defineProperty(tg, 'money', { value: Object.freeze(money), enumerable: true });
++		},
++	});
++})();
+diff --git a/Telegram/Resources/tele/scripting/stories.js b/Telegram/Resources/tele/scripting/stories.js
+index a32bacffa624ca8674c302ebfd818c78dde24863..d2ab495bf2fe76ac3f9823d70ae1b8d674e21b88 100644
+--- a/Telegram/Resources/tele/scripting/stories.js
++++ b/Telegram/Resources/tele/scripting/stories.js
+@@ -106,6 +106,13 @@
+ 
+ 	const isStoryId = (id) => Number.isInteger(id) && id > 0 && id <= 0x7fffffff;
+ 
++	const IMAGE_BRANDS = ['heic', 'heix', 'heim', 'heis', 'mif1', 'msf1', 'avif', 'avis'];
++
++	const isVideo = (bytes) => {
++		const tag = (offset) => String.fromCharCode(...bytes.subarray(offset, offset + 4));
++		return bytes.length > 12 && tag(4) === 'ftyp' && !IMAGE_BRANDS.includes(tag(8));
++	};
++
+ 	const storyIdsOf = (ids, what) => {
+ 		const list = [ids].flat();
+ 		if (!list.every(isStoryId)) {
+@@ -219,6 +226,31 @@
+ 				throw new TeleError('internal', `the answer to ${what} had no story in it`);
+ 			};
+ 
++			const uploadedMedia = async (bytes, fileName) => {
++				if (!isVideo(bytes)) {
++					return { _: 'inputMediaUploadedPhoto', file: await natives.storiesUpload(bytes, fileName ?? 'story.jpg') };
++				}
++				const name = fileName ?? 'story.mp4';
++				const uploaded = await natives.storiesUpload(bytes, name, true);
++				return {
++					_: 'inputMediaUploadedDocument',
++					file: uploaded.file,
++					mimeType: 'video/mp4',
++					attributes: [
++						{
++							_: 'documentAttributeVideo',
++							supportsStreaming: true,
++							duration: uploaded.duration,
++							w: uploaded.w,
++							h: uploaded.h,
++							...(uploaded.nosound ? { nosound: true } : {}),
++						},
++						{ _: 'documentAttributeFilename', fileName: name },
++					],
++					...(uploaded.nosound ? { nosoundVideo: true } : {}),
++				};
++			};
++
+ 			const stories = {
+ 				async list(peer) {
+ 					const { input, id } = await target(peer);
+@@ -257,11 +289,11 @@
+ 					if (options === null || typeof options !== 'object') {
+ 						throw new TypeError('tg.stories.post needs an options object');
+ 					}
+-					const bytes = (options.media instanceof ArrayBuffer)
+-						? new Uint8Array(options.media)
+-						: options.media;
++					const path = (typeof options.media === 'string') ? options.media : null;
++					const read = path ? await tg.fs.readBytes(path) : options.media;
++					const bytes = (read instanceof ArrayBuffer) ? new Uint8Array(read) : read;
+ 					if (!(bytes instanceof Uint8Array) && typeof bytes?._ !== 'string') {
+-						throw new TypeError('tg.stories.post: media must be a Uint8Array or an InputMedia');
++						throw new TypeError('tg.stories.post: media must be a Uint8Array, a file path or an InputMedia');
+ 					} else if (options.period !== undefined && (!Number.isInteger(options.period) || options.period <= 0)) {
+ 						throw new TypeError('tg.stories.post: period is a number of seconds');
+ 					}
+@@ -270,8 +302,9 @@
+ 						: { text: '', entities: [] };
+ 					const privacyRules = await rulesOf(options.privacy ?? 'everyone', options.users, 'tg.stories.post');
+ 					const { input, id } = await target(options.peer ?? 'me');
++					const fileName = options.fileName ?? (path ? path.split(/[\\/]/).pop() : undefined);
+ 					const media = (bytes instanceof Uint8Array)
+-						? { _: 'inputMediaUploadedPhoto', file: await natives.storiesUpload(bytes, options.fileName ?? 'story.jpg') }
++						? await uploadedMedia(bytes, fileName)
+ 						: bytes;
+ 					const randomId = tg.randomId();
+ 					const result = await tg.call({
+diff --git a/Telegram/SourceFiles/boxes/language_box.cpp b/Telegram/SourceFiles/boxes/language_box.cpp
+index bbaf11d0694401107fc5f005af3d66ed5bf1b616..46f947225d223de637d39bd298303d394e58daa9 100644
+--- a/Telegram/SourceFiles/boxes/language_box.cpp
++++ b/Telegram/SourceFiles/boxes/language_box.cpp
+@@ -43,6 +43,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/vertical_list.h"
+ #include "window/window_controller.h"
+ #include "window/window_session_controller.h"
++#include "tele/scripting/tele_script_ai.h"
+ 
+ #include "styles/style_boxes.h"
+ #include "styles/style_chat_helpers.h"
+@@ -1608,7 +1609,9 @@ void LanguageBox::setupTop(not_null<Ui::VerticalLayout*> container) {
+ 	}
+ 
+ 	using namespace rpl::mappers;
+-	auto premium = Data::AmPremiumValue(&_controller->session());
++	auto premium = Tele::Scripting::AiPremiumValue(
++		&_controller->session(),
++		Tele::Scripting::AiCapability::Translate);
+ 	const auto translateChat = container->add(object_ptr<Ui::SettingsButton>(
+ 		container,
+ 		tr::lng_translate_settings_chat(),
+@@ -1626,7 +1629,9 @@ void LanguageBox::setupTop(not_null<Ui::VerticalLayout*> container) {
+ 
+ 	translateChat->toggledValue(
+ 	) | rpl::filter([=](bool checked) {
+-		const auto premium = _controller->session().premium();
++		const auto premium = Tele::Scripting::AiPremium(
++			&_controller->session(),
++			Tele::Scripting::AiCapability::Translate);
+ 		if (checked && !premium) {
+ 			ShowPremiumPreviewToBuy(
+ 				_controller,
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
+index c211ece7e421052436d63bd457ddb73d0e8b6071..7425152e865525a01eb4ae9a6ed4863612bd9261 100644
+--- a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
++++ b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
+@@ -3649,6 +3649,7 @@ void ComposeControls::initField() {
+ 		[=] { updateControlsGeometry(_wrap->size()); });
+ 	Tele::Scripting::TrackComposeSurface(_wrap.get(), &session(), {
+ 		.peer = [=] { return _history ? _history->peer.get() : nullptr; },
++		.thread = [=] { return _currentDialogsEntryState.key.thread(); },
+ 		.replyTo = [=] { return _header->replyingToMessage().messageId; },
+ 		.editing = [=] { return _header->editMsgId().msg; },
+ 		.attached = [=] { return int(_header->forwardItems().size()); },
+diff --git a/Telegram/SourceFiles/history/view/history_view_transcribe_button.cpp b/Telegram/SourceFiles/history/view/history_view_transcribe_button.cpp
+index 5ae0111089e714065b945ef64eb9130e89cd17ee..68b0a14ba32c5a6f5044209cca30c7dd6fb6b6d3 100644
+--- a/Telegram/SourceFiles/history/view/history_view_transcribe_button.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_transcribe_button.cpp
+@@ -25,6 +25,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/painter.h"
+ #include "ui/rect.h"
+ #include "window/window_session_controller.h"
++#include "tele/scripting/tele_script_ai.h"
+ 
+ #include "styles/style_chat.h"
+ 
+@@ -331,7 +332,9 @@ void TranscribeButton::paint(
+ 
+ bool TranscribeButton::hasLock() const {
+ 	const auto session = &_item->history()->session();
+-	if (session->premium()) {
++	if (Tele::Scripting::AiPremium(_item->history()->peer, _summarize
++			? Tele::Scripting::AiCapability::Summarize
++			: Tele::Scripting::AiCapability::Transcribe)) {
+ 		return false;
+ 	}
+ 	const auto transcribes = &session->api().transcribes();
+@@ -381,7 +384,9 @@ ClickHandlerPtr TranscribeButton::link() {
+ 			return;
+ 		}
+ 		auto &transcribes = session->api().transcribes();
+-		if (session->premium()
++		if (Tele::Scripting::AiPremium(item->history()->peer, summarize
++				? Tele::Scripting::AiCapability::Summarize
++				: Tele::Scripting::AiCapability::Transcribe)
+ 			|| (!summarize && transcribes.onDevice(item))) {
+ 			return summarize
+ 				? transcribes.toggleSummary(item)
+diff --git a/Telegram/SourceFiles/history/view/history_view_translate_tracker.cpp b/Telegram/SourceFiles/history/view/history_view_translate_tracker.cpp
+index e3d7f6e71a35b7fa6ee7bc60bf3e614868b67e79..c30fdd15994ff2ef9c18f9362120398d4a3ce17a 100644
+--- a/Telegram/SourceFiles/history/view/history_view_translate_tracker.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_translate_tracker.cpp
+@@ -25,6 +25,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "lang/translate_provider.h"
+ #include "main/main_session.h"
+ #include "spellcheck/platform/platform_language.h"
++#include "tele/scripting/tele_script_ai.h"
+ 
+ namespace HistoryView {
+ namespace {
+@@ -65,7 +66,9 @@ void TranslateTracker::setup() {
+ 	using namespace rpl::mappers;
+ 	_trackingLanguage = rpl::combine(
+ 		Core::App().settings().translateChatEnabledValue(),
+-		Data::AmPremiumValue(&_history->session()),
++		Tele::Scripting::AiPremiumValue(
++			_history->peer,
++			Tele::Scripting::AiCapability::Translate),
+ 		std::move(autoTranslationValue),
+ 		_1 && (_2 || _3));
+ 	_trackingLanguage.value() | rpl::on_next([=](bool tracking) {
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_document.cpp b/Telegram/SourceFiles/history/view/media/history_view_document.cpp
+index e2ba708c6702c6f142c04d3cd114ce873e456c4a..0e9fd982f08957caa4aad3757e0d430c7b8b2518 100644
+--- a/Telegram/SourceFiles/history/view/media/history_view_document.cpp
++++ b/Telegram/SourceFiles/history/view/media/history_view_document.cpp
+@@ -42,6 +42,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/painter.h"
+ #include "ui/power_saving.h"
+ #include "ui/rect.h"
++#include "tele/scripting/tele_script_ai.h"
+ 
+ #include "styles/style_chat.h"
+ #include "styles/style_chat_style.h"
+@@ -493,7 +494,9 @@ QSize Document::countOptimalSize() {
+ 		const auto session = &history->session();
+ 		const auto transcribes = &session->api().transcribes();
+ 		const auto media = _parent->data()->media();
+-		const auto restricted = !session->premium()
++		const auto restricted = !Tele::Scripting::AiPremium(
++				history->peer,
++				Tele::Scripting::AiCapability::Transcribe)
+ 			&& !transcribes->onDevice(_realParent);
+ 		if ((media && media->ttlSeconds())
+ 			|| IsHostedInstantViewMedia(_parent)
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_gif.cpp b/Telegram/SourceFiles/history/view/media/history_view_gif.cpp
+index c793de46fa38f936918200ef064d056bcd6b0742..69f6958982949a5f4573419e8a4593e496606e17 100644
+--- a/Telegram/SourceFiles/history/view/media/history_view_gif.cpp
++++ b/Telegram/SourceFiles/history/view/media/history_view_gif.cpp
+@@ -62,6 +62,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_spoilers.h"
+ #include "tele/tele_drafts.h"
+ #include "tele/tele_round_videos.h"
++#include "tele/scripting/tele_script_ai.h"
+ 
+ #include "styles/style_chat.h"
+ #include "styles/style_chat_style.h"
+@@ -2809,7 +2810,9 @@ void Gif::ensureTranscribeButton() const {
+ 		&& !_parent->data()->isScheduled()
+ 		&& !_parent->data()->isAdminLogEntry()
+ 		&& (_parent->context() != Context::MediaEditor)
+-		&& (_data->session().premium()
++		&& (Tele::Scripting::AiPremium(
++				_realParent->history()->peer,
++				Tele::Scripting::AiCapability::Transcribe)
+ 			|| _data->session().api().transcribes().trialsSupport())) {
+ 		if (!_transcribe) {
+ 			_transcribe = std::make_unique<TranscribeButton>(
+diff --git a/Telegram/SourceFiles/lang/translate_provider.cpp b/Telegram/SourceFiles/lang/translate_provider.cpp
+index ff6e43e1ecdf39869bb7c9d04cc2a1d1cca58ec5..1624b4fdf87bc6277d70db30b9008c1eb37cd61b 100644
+--- a/Telegram/SourceFiles/lang/translate_provider.cpp
++++ b/Telegram/SourceFiles/lang/translate_provider.cpp
+@@ -17,6 +17,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "lang/translate_mtproto_provider.h"
+ #include "lang/translate_url_provider.h"
+ #include "platform/platform_translate_provider.h"
++#include "tele/scripting/tele_script_ai.h"
+ 
+ namespace {
+ 
+@@ -33,6 +34,9 @@ namespace Ui {
+ 
+ std::unique_ptr<TranslateProvider> CreateTranslateProvider(
+ 		not_null<Main::Session*> session) {
++	if (auto scripted = Tele::Scripting::AiTranslateProvider(session)) {
++		return scripted;
++	}
+ 	const auto urlTemplate = OptionTranslateUrlTemplate.value();
+ 	if (!urlTemplate.isEmpty()
+ 		&& urlTemplate.contains(u"%q"_q)) {
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_ai.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_ai.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..274e50c7d23b8a39f8a57045328fd523c5a3ecd9
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_ai.cpp
+@@ -0,0 +1,1223 @@
++#include "tele/scripting/tele_script_ai.h"
++
++#include "api/api_text_entities.h"
++#include "base/call_delayed.h"
++#include "data/data_ai_compose_tones.h"
++#include "data/data_document.h"
++#include "data/data_document_media.h"
++#include "data/data_file_origin.h"
++#include "data/data_media_types.h"
++#include "data/data_peer_values.h"
++#include "data/data_session.h"
++#include "data/data_peer.h"
++#include "history/history.h"
++#include "history/history_item.h"
++#include "lang/translate_mtproto_provider.h"
++#include "lang/translate_provider.h"
++#include "main/main_session.h"
++#include "tele/scripting/tele_script_instance.h"
++#include "tele/scripting/tele_script_native.h"
++#include "tele/scripting/tele_script_tl.h"
++#include "tele/secret/secret_chats.h"
++#include "tele/tele_options.h"
++#include "window/window_session_controller.h"
++
++#include <cstring>
++
++namespace Tele::Scripting {
++namespace {
++
++constexpr auto kAnswerTimeout = crl::time(30000);
++constexpr auto kDownloadTimeout = crl::time(60000);
++constexpr auto kMaxAudioBytes = 64 * 1024 * 1024;
++constexpr auto kChannelShift = std::int64_t(1000000000000);
++
++int RoutingTranslate = 0;
++int CreatingFallback = 0;
++
++struct Provider {
++	Instance *owner = nullptr;
++	base::weak_ptr<Instance> instance;
++	Main::Session *session = nullptr;
++	int function = 0;
++	int capabilities = 0;
++};
++
++struct Waiting {
++	Instance *owner = nullptr;
++	int provider = 0;
++	Fn<void(JSContext*, JSValueConst)> answer;
++	Fn<void()> fail;
++};
++
++struct Load {
++	Instance *owner = nullptr;
++	std::shared_ptr<Data::DocumentMedia> media;
++	Fn<void(QByteArray)> done;
++	rpl::lifetime lifetime;
++};
++
++struct Registry {
++	base::flat_map<int, Provider> providers;
++	base::flat_map<int, Waiting> waiting;
++	base::flat_map<int, Load> loads;
++	base::flat_set<Instance*> tracked;
++	rpl::event_stream<not_null<Main::Session*>> changes;
++	int nextProvider = 0;
++	int nextCall = 0;
++	int nextLoad = 0;
++};
++
++struct AiText {
++	QString text;
++	MTPVector<MTPMessageEntity> entities;
++};
++
++[[nodiscard]] Registry &State() {
++	static auto result = Registry();
++	return result;
++}
++
++[[nodiscard]] int Bit(AiCapability capability) {
++	return 1 << int(capability);
++}
++
++[[nodiscard]] const char *KindName(AiCapability capability) {
++	switch (capability) {
++	case AiCapability::Translate: return "translate";
++	case AiCapability::Summarize: return "summarize";
++	case AiCapability::Rewrite: return "rewrite";
++	case AiCapability::Transcribe: return "transcribe";
++	}
++	return "translate";
++}
++
++[[nodiscard]] std::int64_t MarkedId(PeerId id) {
++	return peerIsUser(id)
++		? std::int64_t(peerToUser(id).bare)
++		: peerIsChat(id)
++		? -std::int64_t(peerToChat(id).bare)
++		: (-kChannelShift - std::int64_t(peerToChannel(id).bare));
++}
++
++[[nodiscard]] int FindProvider(
++		not_null<Main::Session*> session,
++		AiCapability capability) {
++	if (NoAi()) {
++		return 0;
++	}
++	auto result = 0;
++	for (const auto &[id, provider] : State().providers) {
++		if (provider.session == session
++			&& (provider.capabilities & Bit(capability))
++			&& provider.instance.get()) {
++			result = id;
++		}
++	}
++	return result;
++}
++
++void Changed(not_null<Main::Session*> session, int capabilities) {
++	crl::on_main(session, [=] {
++		State().changes.fire_copy(session);
++		if (capabilities & Bit(AiCapability::Transcribe)) {
++			session->data().requestVoiceMessagesResize();
++		}
++	});
++}
++
++[[nodiscard]] std::optional<Waiting> Take(int callId) {
++	auto &waiting = State().waiting;
++	const auto i = waiting.find(callId);
++	if (i == end(waiting)) {
++		return std::nullopt;
++	}
++	auto result = std::move(i->second);
++	waiting.erase(i);
++	return result;
++}
++
++void SendCancel(int providerId, int callId) {
++	const auto &providers = State().providers;
++	const auto i = providers.find(providerId);
++	if (i == end(providers)) {
++		return;
++	}
++	const auto instance = i->second.instance;
++	const auto function = i->second.function;
++	CallKept(instance, function, [=](JSContext *ctx) {
++		auto payload = JS_NewObject(ctx);
++		JS_SetPropertyStr(ctx, payload, "kind", JS_NewString(ctx, "cancel"));
++		JS_SetPropertyStr(ctx, payload, "callId", JS_NewInt32(ctx, callId));
++		return payload;
++	}, u"tg.ai.registerProvider"_q);
++}
++
++void Ask(
++		int providerId,
++		AiCapability capability,
++		Fn<JSValue(JSContext*)> input,
++		Fn<void(JSContext*, JSValueConst)> answer,
++		Fn<void()> fail) {
++	auto &data = State();
++	const auto i = data.providers.find(providerId);
++	if (i == end(data.providers) || !i->second.instance.get()) {
++		fail();
++		return;
++	}
++	const auto callId = ++data.nextCall;
++	data.waiting.emplace(callId, Waiting{
++		.owner = i->second.owner,
++		.provider = providerId,
++		.answer = std::move(answer),
++		.fail = std::move(fail),
++	});
++	base::call_delayed(kAnswerTimeout, [=] {
++		if (const auto waiting = Take(callId)) {
++			SendCancel(waiting->provider, callId);
++			waiting->fail();
++		}
++	});
++	const auto kind = KindName(capability);
++	const auto instance = i->second.instance;
++	const auto function = i->second.function;
++	CallKept(instance, function, [=](JSContext *ctx) {
++		auto payload = JS_NewObject(ctx);
++		JS_SetPropertyStr(ctx, payload, "kind", JS_NewString(ctx, kind));
++		JS_SetPropertyStr(ctx, payload, "callId", JS_NewInt32(ctx, callId));
++		JS_SetPropertyStr(ctx, payload, "input", input(ctx));
++		return payload;
++	}, u"tg.ai.registerProvider"_q);
++}
++
++[[nodiscard]] std::optional<AiText> ReadAnswer(
++		JSContext *ctx,
++		JSValueConst value) {
++	if (!JS_IsObject(value) || BoolProperty(ctx, value, "error")) {
++		return std::nullopt;
++	}
++	auto result = AiText{
++		.text = StringProperty(ctx, value, "text"),
++		.entities = MTP_vector<MTPMessageEntity>(),
++	};
++	auto list = JS_GetPropertyStr(ctx, value, "entities");
++	if (JS_IsArray(list)) {
++		const auto encoded = EncodeTl(ctx, list, "Vector<MessageEntity>");
++		auto entities = MTPVector<MTPMessageEntity>();
++		auto from = reinterpret_cast<const mtpPrime*>(encoded.bytes.data());
++		const auto till = from + (encoded.bytes.size() / sizeof(mtpPrime));
++		if (encoded.error.empty() && entities.read(from, till)) {
++			result.entities = std::move(entities);
++		}
++	}
++	JS_FreeValue(ctx, list);
++	if (result.text.trimmed().isEmpty()) {
++		return std::nullopt;
++	}
++	return result;
++}
++
++[[nodiscard]] JSValue EntitiesValue(
++		JSContext *ctx,
++		const MTPVector<MTPMessageEntity> &entities) {
++	auto buffer = mtpBuffer();
++	entities.write(buffer);
++	auto decoded = DecodeTl(
++		ctx,
++		std::string_view(
++			reinterpret_cast<const char*>(buffer.constData()),
++			std::size_t(buffer.size()) * sizeof(mtpPrime)),
++		"Vector<MessageEntity>");
++	return decoded.error.empty() ? decoded.value : JS_NewArray(ctx);
++}
++
++[[nodiscard]] JSValue TextInput(
++		JSContext *ctx,
++		const QString &text,
++		const MTPVector<MTPMessageEntity> &entities) {
++	auto result = JS_NewObject(ctx);
++	JS_SetPropertyStr(ctx, result, "text", NewString(ctx, text));
++	JS_SetPropertyStr(ctx, result, "entities", EntitiesValue(ctx, entities));
++	return result;
++}
++
++void SetOptionalString(
++		JSContext *ctx,
++		JSValueConst object,
++		const char *name,
++		const QString &value) {
++	JS_SetPropertyStr(
++		ctx,
++		object,
++		name,
++		value.isEmpty() ? JS_NULL : NewString(ctx, value));
++}
++
++void SetSource(
++		JSContext *ctx,
++		JSValueConst object,
++		PeerId peer,
++		MsgId msgId) {
++	JS_SetPropertyStr(
++		ctx,
++		object,
++		"chatId",
++		peer ? JS_NewBigInt64(ctx, MarkedId(peer)) : JS_NULL);
++	JS_SetPropertyStr(
++		ctx,
++		object,
++		"messageId",
++		msgId ? JS_NewInt64(ctx, msgId.bare) : JS_NULL);
++}
++
++template <typename Value>
++[[nodiscard]] mtpBuffer BufferOf(const Value &value) {
++	auto result = mtpBuffer();
++	value.write(result);
++	return result;
++}
++
++[[nodiscard]] mtpBuffer ErrorBuffer(std::string_view type) {
++	const auto bytes = EncodeRpcError(400, type);
++	auto result = mtpBuffer(int(bytes.size() / sizeof(mtpPrime)));
++	memcpy(result.data(), bytes.data(), result.size() * sizeof(mtpPrime));
++	return result;
++}
++
++[[nodiscard]] MTPTextWithEntities Serialize(const AiText &text) {
++	return MTP_textWithEntities(MTP_string(text.text), text.entities);
++}
++
++[[nodiscard]] PeerId PeerFromInput(
++		not_null<Main::Session*> session,
++		const MTPInputPeer &peer) {
++	return peer.match([&](const MTPDinputPeerSelf &) {
++		return session->userPeerId();
++	}, [](const MTPDinputPeerUser &data) {
++		return peerFromUser(data.vuser_id());
++	}, [](const MTPDinputPeerChat &data) {
++		return peerFromChat(ChatId(data.vchat_id().v));
++	}, [](const MTPDinputPeerChannel &data) {
++		return peerFromChannel(data.vchannel_id());
++	}, [](const MTPDinputPeerUserFromMessage &data) {
++		return peerFromUser(data.vuser_id());
++	}, [](const MTPDinputPeerChannelFromMessage &data) {
++		return peerFromChannel(data.vchannel_id());
++	}, [](const MTPDinputPeerEmpty &) {
++		return PeerId();
++	});
++}
++
++struct ItemText {
++	QString text;
++	MTPVector<MTPMessageEntity> entities;
++};
++
++[[nodiscard]] QString Masked(const QString &text) {
++	return FromStd(MaskLoginCodes(text.toStdString()));
++}
++
++[[nodiscard]] bool ProviderUnfiltered(int providerId) {
++	const auto &providers = State().providers;
++	const auto i = providers.find(providerId);
++	const auto instance = (i != end(providers))
++		? i->second.instance.get()
++		: nullptr;
++	return instance
++		&& instance->permissions().any(Capability::DisableApiFiltering);
++}
++
++[[nodiscard]] std::optional<ItemText> TextOfItem(
++		not_null<Main::Session*> session,
++		PeerId peer,
++		MsgId msgId,
++		bool unfiltered) {
++	const auto item = session->data().message(peer, msgId);
++	if (!item || Secret::IsSecretPeer(item->history()->peer)) {
++		return std::nullopt;
++	}
++	const auto &original = item->originalText();
++	const auto service = PeerData::kServiceNotificationsId;
++	const auto fromService = (item->history()->peer->id == service)
++		|| (item->from()->id == service);
++	return ItemText{
++		.text = (fromService && !unfiltered)
++			? Masked(original.text)
++			: original.text,
++		.entities = Api::EntitiesToMTP(
++			session,
++			original.entities,
++			Api::ConvertOption::SkipLocal),
++	};
++}
++
++struct RequestReader {
++	const mtpPrime *from = nullptr;
++	const mtpPrime *till = nullptr;
++
++	template <typename Value>
++	[[nodiscard]] bool read(Value &value) {
++		return value.read(from, till);
++	}
++};
++
++[[nodiscard]] RequestReader ReaderOf(std::string_view bytes) {
++	const auto from = reinterpret_cast<const mtpPrime*>(bytes.data());
++	const auto till = from + (bytes.size() / sizeof(mtpPrime));
++	return { .from = (from != till) ? (from + 1) : from, .till = till };
++}
++
++void TranslateTexts(
++		int providerId,
++		std::vector<ItemText> texts,
++		QString to,
++		QString tone,
++		PeerId peer,
++		std::vector<MsgId> ids,
++		Fn<void(mtpBuffer)> finish) {
++	struct Collected {
++		std::vector<std::optional<AiText>> results;
++		int remaining = 0;
++		bool failed = false;
++	};
++	const auto collected = std::make_shared<Collected>();
++	collected->results.resize(texts.size());
++	collected->remaining = int(texts.size());
++	if (!collected->remaining) {
++		finish(BufferOf(MTP_messages_translateResult(
++			MTP_vector<MTPTextWithEntities>())));
++		return;
++	}
++	const auto done = [=] {
++		if (--collected->remaining > 0) {
++			return;
++		} else if (collected->failed) {
++			finish(ErrorBuffer("AI_PROVIDER_FAILED"));
++			return;
++		}
++		auto list = QVector<MTPTextWithEntities>();
++		list.reserve(collected->results.size());
++		for (const auto &result : collected->results) {
++			list.push_back(Serialize(*result));
++		}
++		finish(BufferOf(MTP_messages_translateResult(
++			MTP_vector<MTPTextWithEntities>(std::move(list)))));
++	};
++	for (auto index = 0; index != int(texts.size()); ++index) {
++		const auto text = texts[index];
++		const auto msgId = (index < int(ids.size())) ? ids[index] : MsgId();
++		Ask(providerId, AiCapability::Translate, [=](JSContext *ctx) {
++			auto input = TextInput(ctx, text.text, text.entities);
++			JS_SetPropertyStr(ctx, input, "to", NewString(ctx, to));
++			SetOptionalString(ctx, input, "tone", tone);
++			SetSource(ctx, input, msgId ? peer : PeerId(), msgId);
++			return input;
++		}, [=](JSContext *ctx, JSValueConst value) {
++			collected->results[index] = ReadAnswer(ctx, value);
++			if (!collected->results[index]) {
++				collected->failed = true;
++			}
++			done();
++		}, [=] {
++			collected->failed = true;
++			done();
++		});
++	}
++}
++
++[[nodiscard]] bool Translate(
++		not_null<Main::Session*> session,
++		int providerId,
++		std::string_view bytes,
++		Fn<void(mtpBuffer)> finish) {
++	auto reader = ReaderOf(bytes);
++	auto flags = MTPint();
++	auto peer = MTPInputPeer();
++	auto ids = MTPVector<MTPint>();
++	auto texts = MTPVector<MTPTextWithEntities>();
++	auto to = MTPstring();
++	auto tone = MTPstring();
++	const auto bits = [&](int bit) {
++		return (flags.v & (1 << bit)) != 0;
++	};
++	if (!reader.read(flags)
++		|| (bits(0) && (!reader.read(peer) || !reader.read(ids)))
++		|| (bits(1) && !reader.read(texts))
++		|| !reader.read(to)
++		|| (bits(2) && !reader.read(tone))) {
++		return false;
++	}
++	auto list = std::vector<ItemText>();
++	auto messages = std::vector<MsgId>();
++	auto peerId = PeerId();
++	const auto unfiltered = ProviderUnfiltered(providerId);
++	if (bits(0)) {
++		peerId = PeerFromInput(session, peer);
++		for (const auto &id : ids.v) {
++			const auto text = TextOfItem(
++				session,
++				peerId,
++				MsgId(id.v),
++				unfiltered);
++			if (!text) {
++				return false;
++			}
++			list.push_back(*text);
++			messages.push_back(MsgId(id.v));
++		}
++	} else {
++		for (const auto &text : texts.v) {
++			const auto &data = text.data();
++			list.push_back({
++				.text = (unfiltered
++					? qs(data.vtext())
++					: Masked(qs(data.vtext()))),
++				.entities = data.ventities(),
++			});
++		}
++	}
++	TranslateTexts(
++		providerId,
++		std::move(list),
++		qs(to),
++		bits(2) ? qs(tone) : QString(),
++		peerId,
++		std::move(messages),
++		std::move(finish));
++	return true;
++}
++
++[[nodiscard]] bool Summarize(
++		not_null<Main::Session*> session,
++		int providerId,
++		std::string_view bytes,
++		Fn<void(mtpBuffer)> finish) {
++	auto reader = ReaderOf(bytes);
++	auto flags = MTPint();
++	auto peer = MTPInputPeer();
++	auto id = MTPint();
++	auto to = MTPstring();
++	auto tone = MTPstring();
++	if (!reader.read(flags)
++		|| !reader.read(peer)
++		|| !reader.read(id)
++		|| ((flags.v & (1 << 0)) && !reader.read(to))
++		|| ((flags.v & (1 << 2)) && !reader.read(tone))) {
++		return false;
++	}
++	const auto peerId = PeerFromInput(session, peer);
++	const auto msgId = MsgId(id.v);
++	const auto text = TextOfItem(
++		session,
++		peerId,
++		msgId,
++		ProviderUnfiltered(providerId));
++	if (!text) {
++		return false;
++	}
++	const auto language = (flags.v & (1 << 0)) ? qs(to) : QString();
++	const auto style = (flags.v & (1 << 2)) ? qs(tone) : QString();
++	Ask(providerId, AiCapability::Summarize, [=](JSContext *ctx) {
++		auto input = TextInput(ctx, text->text, text->entities);
++		SetOptionalString(ctx, input, "to", language);
++		SetOptionalString(ctx, input, "tone", style);
++		SetSource(ctx, input, peerId, msgId);
++		return input;
++	}, [=](JSContext *ctx, JSValueConst value) {
++		const auto answer = ReadAnswer(ctx, value);
++		finish(answer
++			? BufferOf(Serialize(*answer))
++			: ErrorBuffer("AI_PROVIDER_FAILED"));
++	}, [=] {
++		finish(ErrorBuffer("AI_PROVIDER_FAILED"));
++	});
++	return true;
++}
++
++struct ToneInfo {
++	QString tone;
++	QString title;
++	QString prompt;
++};
++
++[[nodiscard]] ToneInfo ToneOf(
++		not_null<Main::Session*> session,
++		const MTPInputAiComposeTone &tone) {
++	const auto &list = session->data().aiComposeTones().list();
++	const auto info = [](const Data::AiComposeTone &found) {
++		return ToneInfo{
++			.tone = found.isDefault ? found.defaultType : found.slug,
++			.title = found.title,
++			.prompt = found.prompt,
++		};
++	};
++	return tone.match([&](const MTPDinputAiComposeToneDefault &data) {
++		const auto type = qs(data.vtone());
++		for (const auto &found : list) {
++			if (found.isDefault && found.defaultType == type) {
++				return info(found);
++			}
++		}
++		return ToneInfo{ .tone = type };
++	}, [&](const MTPDinputAiComposeToneID &data) {
++		for (const auto &found : list) {
++			if (!found.isDefault && found.id == data.vid().v) {
++				return info(found);
++			}
++		}
++		return ToneInfo();
++	}, [&](const MTPDinputAiComposeToneSlug &data) {
++		const auto slug = qs(data.vslug());
++		for (const auto &found : list) {
++			if (!found.isDefault && found.slug == slug) {
++				return info(found);
++			}
++		}
++		return ToneInfo{ .tone = slug };
++	}, [](const MTPDinputAiComposeToneSingleUse &data) {
++		return ToneInfo{ .prompt = qs(data.vcustom_prompt()) };
++	});
++}
++
++[[nodiscard]] bool Rewrite(
++		not_null<Main::Session*> session,
++		int providerId,
++		std::string_view bytes,
++		Fn<void(mtpBuffer)> finish) {
++	auto reader = ReaderOf(bytes);
++	auto flags = MTPint();
++	auto text = MTPTextWithEntities();
++	auto translate = MTPstring();
++	auto tone = MTPInputAiComposeTone();
++	if (!reader.read(flags)
++		|| !reader.read(text)
++		|| ((flags.v & (1 << 1)) && !reader.read(translate))
++		|| ((flags.v & (1 << 2)) && !reader.read(tone))) {
++		return false;
++	}
++	const auto proofread = (flags.v & (1 << 0)) != 0;
++	const auto emojify = (flags.v & (1 << 3)) != 0;
++	const auto language = (flags.v & (1 << 1)) ? qs(translate) : QString();
++	const auto style = (flags.v & (1 << 2)) ? ToneOf(session, tone) : ToneInfo();
++	const auto &data = text.data();
++	const auto body = qs(data.vtext());
++	const auto entities = data.ventities();
++	Ask(providerId, AiCapability::Rewrite, [=](JSContext *ctx) {
++		auto input = TextInput(ctx, body, entities);
++		auto value = JS_NewObject(ctx);
++		SetOptionalString(ctx, value, "tone", style.tone);
++		SetOptionalString(ctx, value, "title", style.title);
++		SetOptionalString(ctx, value, "prompt", style.prompt);
++		JS_SetPropertyStr(ctx, value, "proofread", JS_NewBool(ctx, proofread));
++		JS_SetPropertyStr(ctx, value, "emojify", JS_NewBool(ctx, emojify));
++		SetOptionalString(ctx, value, "translateTo", language);
++		JS_SetPropertyStr(ctx, input, "style", value);
++		return input;
++	}, [=](JSContext *ctx, JSValueConst value) {
++		const auto answer = ReadAnswer(ctx, value);
++		finish(answer
++			? BufferOf(MTP_messages_composedMessageWithAI(
++				MTP_flags(0),
++				Serialize(*answer),
++				MTPTextWithEntities()))
++			: ErrorBuffer("AI_PROVIDER_FAILED"));
++	}, [=] {
++		finish(ErrorBuffer("AI_PROVIDER_FAILED"));
++	});
++	return true;
++}
++
++void FinishLoad(int key, QByteArray bytes) {
++	crl::on_main([=] {
++		auto &loads = State().loads;
++		const auto i = loads.find(key);
++		if (i == end(loads)) {
++			return;
++		}
++		const auto done = std::move(i->second.done);
++		loads.erase(i);
++		done(bytes);
++	});
++}
++
++void LoadAudio(
++		Instance *owner,
++		not_null<DocumentData*> document,
++		Data::FileOrigin origin,
++		Fn<void(QByteArray)> done) {
++	auto &data = State();
++	const auto key = ++data.nextLoad;
++	auto &load = data.loads[key];
++	load.owner = owner;
++	load.done = std::move(done);
++	const auto media = document->createMediaView();
++	load.media = media;
++	const auto read = [=] {
++		auto bytes = media->bytes();
++		if (bytes.isEmpty()) {
++			auto file = QFile(document->filepath(true));
++			if (file.size() <= kMaxAudioBytes
++				&& file.open(QIODevice::ReadOnly)) {
++				bytes = file.readAll();
++			}
++		}
++		return bytes;
++	};
++	if (!media->loaded(true)) {
++		document->save(origin, QString());
++	}
++	if (media->loaded(true)) {
++		FinishLoad(key, read());
++		return;
++	} else if (!document->loading()) {
++		FinishLoad(key, QByteArray());
++		return;
++	}
++	document->session().downloaderTaskFinished(
++	) | rpl::filter([=] {
++		return media->loaded(true) || !document->loading();
++	}) | rpl::take(1) | rpl::on_next([=] {
++		FinishLoad(key, media->loaded(true) ? read() : QByteArray());
++	}, load.lifetime);
++	base::call_delayed(kDownloadTimeout, [=] {
++		FinishLoad(key, QByteArray());
++	});
++}
++
++[[nodiscard]] bool Transcribe(
++		not_null<Main::Session*> session,
++		int providerId,
++		std::string_view bytes,
++		Fn<void(mtpBuffer)> finish) {
++	auto reader = ReaderOf(bytes);
++	auto peer = MTPInputPeer();
++	auto id = MTPint();
++	if (!reader.read(peer) || !reader.read(id)) {
++		return false;
++	}
++	const auto peerId = PeerFromInput(session, peer);
++	const auto msgId = MsgId(id.v);
++	const auto item = session->data().message(peerId, msgId);
++	const auto media = item ? item->media() : nullptr;
++	const auto document = media ? media->document() : nullptr;
++	if (!document
++		|| Secret::IsSecretPeer(item->history()->peer)
++		|| (!document->isVoiceMessage() && !document->isVideoMessage())
++		|| document->size > kMaxAudioBytes) {
++		return false;
++	}
++	const auto &providers = State().providers;
++	const auto i = providers.find(providerId);
++	if (i == end(providers)) {
++		return false;
++	}
++	const auto owner = i->second.owner;
++	const auto round = document->isVideoMessage();
++	const auto mime = document->mimeString();
++	const auto duration = document->duration() / 1000.;
++	const auto fail = [=] {
++		finish(ErrorBuffer("AI_PROVIDER_FAILED"));
++	};
++	LoadAudio(owner, document, Data::FileOriginMessage(item->fullId()), [=](
++			QByteArray audio) {
++		if (audio.isEmpty()) {
++			fail();
++			return;
++		}
++		Ask(providerId, AiCapability::Transcribe, [=](JSContext *ctx) {
++			auto input = JS_NewObject(ctx);
++			JS_SetPropertyStr(ctx, input, "audio", NewBytes(ctx, audio));
++			JS_SetPropertyStr(ctx, input, "mimeType", NewString(ctx, mime));
++			JS_SetPropertyStr(
++				ctx,
++				input,
++				"duration",
++				JS_NewFloat64(ctx, duration));
++			JS_SetPropertyStr(
++				ctx,
++				input,
++				"kind",
++				JS_NewString(ctx, round ? "round" : "voice"));
++			SetSource(ctx, input, peerId, msgId);
++			return input;
++		}, [=](JSContext *ctx, JSValueConst value) {
++			const auto answer = ReadAnswer(ctx, value);
++			if (!answer) {
++				fail();
++				return;
++			}
++			finish(BufferOf(MTP_messages_transcribedAudio(
++				MTP_flags(0),
++				MTP_long(0),
++				MTP_string(answer->text),
++				MTPint(),
++				MTPint())));
++		}, fail);
++	});
++	return true;
++}
++
++[[nodiscard]] bool SecretRequest(
++		not_null<Main::Session*> session,
++		std::string_view bytes,
++		bool flagged) {
++	auto reader = ReaderOf(bytes);
++	auto flags = MTPint();
++	auto peer = MTPInputPeer();
++	if ((flagged && !reader.read(flags)) || !reader.read(peer)) {
++		return false;
++	}
++	return Secret::IsSecretPeerId(PeerFromInput(session, peer));
++}
++
++[[nodiscard]] bool SecretChatOpen(not_null<Main::Session*> session) {
++	return ranges::any_of(session->windows(), [](
++			not_null<Window::SessionController*> window) {
++		return Secret::IsSecretPeer(window->activeChatCurrent().peer());
++	});
++}
++
++class ScriptTranslateProvider final : public Ui::TranslateProvider {
++public:
++	ScriptTranslateProvider(
++		not_null<Main::Session*> session,
++		std::unique_ptr<Ui::TranslateProvider> fallback)
++	: _session(session)
++	, _script(Ui::CreateMTProtoTranslateProvider(session))
++	, _fallback(std::move(fallback)) {
++	}
++
++	[[nodiscard]] bool supportsMessageId() const override {
++		return true;
++	}
++
++	void request(
++			Ui::TranslateProviderRequest request,
++			LanguageId to,
++			Fn<void(Ui::TranslateProviderResult)> done) override {
++		if (routes({ &request, 1 }, false)) {
++			++RoutingTranslate;
++			_script->request(std::move(request), to, std::move(done));
++			--RoutingTranslate;
++		} else {
++			_fallback->request(
++				forFallback(std::move(request)),
++				to,
++				std::move(done));
++		}
++	}
++
++	void requestBatch(
++			std::vector<Ui::TranslateProviderRequest> requests,
++			const LanguageId &to,
++			Fn<void(int, Ui::TranslateProviderResult)> doneOne,
++			Fn<void()> doneAll) override {
++		if (routes(requests, true)) {
++			++RoutingTranslate;
++			_script->requestBatch(
++				std::move(requests),
++				to,
++				std::move(doneOne),
++				std::move(doneAll));
++			--RoutingTranslate;
++		} else {
++			for (auto &request : requests) {
++				request = forFallback(std::move(request));
++			}
++			_fallback->requestBatch(
++				std::move(requests),
++				to,
++				std::move(doneOne),
++				std::move(doneAll));
++		}
++	}
++
++private:
++	[[nodiscard]] bool routes(
++			std::span<const Ui::TranslateProviderRequest> requests,
++			bool automatic) const {
++		if (!AiProvides(_session, AiCapability::Translate)) {
++			return false;
++		}
++		return ranges::none_of(requests, [&](
++				const Ui::TranslateProviderRequest &request) {
++			const auto id = PeerId(request.peerId);
++			const auto peer = _session->data().peerLoaded(id);
++			return Secret::IsSecretPeerId(id)
++				|| (automatic && peer && peer->autoTranslation());
++		});
++	}
++
++	[[nodiscard]] Ui::TranslateProviderRequest forFallback(
++			Ui::TranslateProviderRequest request) const {
++		if (_fallback->supportsMessageId() || !request.msgId) {
++			return request;
++		}
++		const auto peer = PeerId(request.peerId);
++		if (const auto item = _session->data().message(
++				peer,
++				MsgId(request.msgId))) {
++			request.text = item->originalText();
++		}
++		request.msgId = 0;
++		return request;
++	}
++
++	const not_null<Main::Session*> _session;
++	const std::unique_ptr<Ui::TranslateProvider> _script;
++	const std::unique_ptr<Ui::TranslateProvider> _fallback;
++
++};
++
++void RemoveOwner(Instance *owner) {
++	auto &data = State();
++	data.tracked.remove(owner);
++	auto sessions = base::flat_map<not_null<Main::Session*>, int>();
++	for (auto i = begin(data.providers); i != end(data.providers);) {
++		if (i->second.owner != owner) {
++			++i;
++			continue;
++		}
++		if (const auto session = i->second.session) {
++			sessions[session] |= i->second.capabilities;
++		}
++		i = data.providers.erase(i);
++	}
++	auto loads = std::vector<Fn<void(QByteArray)>>();
++	for (auto i = begin(data.loads); i != end(data.loads);) {
++		if (i->second.owner == owner) {
++			loads.push_back(std::move(i->second.done));
++			i = data.loads.erase(i);
++		} else {
++			++i;
++		}
++	}
++	for (auto &done : loads) {
++		crl::on_main([done = std::move(done)] {
++			done(QByteArray());
++		});
++	}
++	auto fails = std::vector<Fn<void()>>();
++	for (auto i = begin(data.waiting); i != end(data.waiting);) {
++		if (i->second.owner == owner) {
++			fails.push_back(std::move(i->second.fail));
++			i = data.waiting.erase(i);
++		} else {
++			++i;
++		}
++	}
++	for (auto &fail : fails) {
++		crl::on_main([fail = std::move(fail)] {
++			fail();
++		});
++	}
++	for (const auto &[session, capabilities] : sessions) {
++		Changed(session, capabilities);
++	}
++}
++
++void Track(not_null<Instance*> instance) {
++	auto &data = State();
++	const auto raw = instance.get();
++	if (data.tracked.contains(raw)) {
++		return;
++	}
++	data.tracked.emplace(raw);
++	ScriptLifetime(instance).add([=] {
++		RemoveOwner(raw);
++	});
++}
++
++[[nodiscard]] JSValue Register(JSContext *ctx, int argc, JSValueConst *argv) {
++	const auto instance = Permitted(
++		ctx,
++		Capability::AiProvide,
++		std::string_view(),
++		"tg.ai.registerProvider");
++	if (!instance) {
++		return JS_EXCEPTION;
++	}
++	auto mask = 0;
++	if (argc < 2
++		|| JS_ToInt32(ctx, &mask, argv[0]) < 0
++		|| !JS_IsFunction(ctx, argv[1])
++		|| !(mask & 0x0F)) {
++		return JS_ThrowTypeError(
++			ctx,
++			"tg.ai.registerProvider({ translate?, summarize?, rewrite?, "
++			"transcribe? })");
++	}
++	Track(instance);
++	const auto session = ScriptSession(instance);
++	auto &data = State();
++	const auto id = ++data.nextProvider;
++	data.providers.emplace(id, Provider{
++		.owner = instance,
++		.instance = base::make_weak(instance),
++		.session = session.get(),
++		.function = KeepFunction(instance, argv[1]),
++		.capabilities = (mask & 0x0F),
++	});
++	Changed(session, mask);
++	return JS_NewInt32(ctx, id);
++}
++
++void Remove(not_null<Instance*> instance, int id) {
++	auto &data = State();
++	const auto i = data.providers.find(id);
++	if (i == end(data.providers) || i->second.owner != instance.get()) {
++		return;
++	}
++	const auto weak = i->second.instance;
++	const auto function = i->second.function;
++	const auto session = i->second.session;
++	const auto capabilities = i->second.capabilities;
++	data.providers.erase(i);
++	ForgetKept(weak, function);
++	if (session) {
++		Changed(session, capabilities);
++	}
++}
++
++[[nodiscard]] JSValue TakeAnswer(
++		JSContext *ctx,
++		int argc,
++		JSValueConst *argv) {
++	const auto instance = Instance::From(ctx);
++	auto callId = 0;
++	if (!instance || argc < 1 || JS_ToInt32(ctx, &callId, argv[0]) < 0) {
++		return JS_UNDEFINED;
++	}
++	const auto &waiting = State().waiting;
++	const auto i = waiting.find(callId);
++	if (i == end(waiting) || i->second.owner != instance) {
++		return JS_UNDEFINED;
++	}
++	if (const auto taken = Take(callId)) {
++		taken->answer(ctx, (argc > 1) ? argv[1] : JS_UNDEFINED);
++	}
++	return JS_UNDEFINED;
++}
++
++JSValue NativeAi(
++		JSContext *ctx,
++		JSValueConst thisValue,
++		int argc,
++		JSValueConst *argv,
++		int magic) {
++	switch (magic) {
++	case 0: return Register(ctx, argc, argv);
++	case 1: {
++		const auto instance = Instance::From(ctx);
++		auto id = 0;
++		if (instance
++			&& argc > 0
++			&& JS_IsNumber(argv[0])
++			&& !JS_ToInt32(ctx, &id, argv[0])) {
++			Remove(instance, id);
++		}
++		return JS_UNDEFINED;
++	}
++	case 2: return TakeAnswer(ctx, argc, argv);
++	}
++	return JS_UNDEFINED;
++}
++
++constexpr auto kTypings = std::string_view(R"TS(
++declare module 'tele' {
++  export interface Tg {
++    readonly ai: Ai
++  }
++
++  export interface AiSource {
++    chatId: bigint | null
++    messageId: number | null
++  }
++
++  export interface AiTranslateInput extends AiSource {
++    text: string
++    entities: tl.TypeMessageEntity[]
++    to: string
++    tone: string | null
++  }
++
++  export interface AiSummarizeInput extends AiSource {
++    text: string
++    entities: tl.TypeMessageEntity[]
++    to: string | null
++    tone: string | null
++  }
++
++  export interface AiRewriteStyle {
++    tone: string | null
++    title: string | null
++    prompt: string | null
++    proofread: boolean
++    emojify: boolean
++    translateTo: string | null
++  }
++
++  export interface AiRewriteInput {
++    text: string
++    entities: tl.TypeMessageEntity[]
++    style: AiRewriteStyle
++  }
++
++  export interface AiTranscribeInput extends AiSource {
++    audio: Uint8Array
++    mimeType: string
++    duration: number
++    kind: 'voice' | 'round'
++  }
++
++  export interface AiContext {
++    signal: AbortSignal
++  }
++
++  export type AiResult = InputText | Promise<InputText>
++
++  export interface AiProvider {
++    translate?(input: AiTranslateInput, context: AiContext): AiResult
++    summarize?(input: AiSummarizeInput, context: AiContext): AiResult
++    rewrite?(input: AiRewriteInput, context: AiContext): AiResult
++    transcribe?(
++      input: AiTranscribeInput,
++      context: AiContext,
++    ): string | Promise<string>
++  }
++
++  export interface Ai {
++    registerProvider(provider: AiProvider): Disposer
++  }
++}
++)TS");
++
++} // namespace
++
++bool AiProvides(
++		not_null<Main::Session*> session,
++		AiCapability capability) {
++	return FindProvider(session, capability) != 0;
++}
++
++bool AiPremium(
++		not_null<Main::Session*> session,
++		AiCapability capability) {
++	return session->premium() || AiProvides(session, capability);
++}
++
++bool AiPremium(not_null<PeerData*> peer, AiCapability capability) {
++	return Secret::IsSecretPeer(peer)
++		? peer->session().premium()
++		: AiPremium(&peer->session(), capability);
++}
++
++rpl::producer<bool> AiPremiumValue(
++		not_null<PeerData*> peer,
++		AiCapability capability) {
++	return Secret::IsSecretPeer(peer)
++		? Data::AmPremiumValue(&peer->session())
++		: AiPremiumValue(&peer->session(), capability);
++}
++
++std::unique_ptr<Ui::TranslateProvider> AiTranslateProvider(
++		not_null<Main::Session*> session) {
++	if (CreatingFallback || !AiProvides(session, AiCapability::Translate)) {
++		return nullptr;
++	}
++	++CreatingFallback;
++	auto fallback = Ui::CreateTranslateProvider(session);
++	--CreatingFallback;
++	return std::make_unique<ScriptTranslateProvider>(
++		session,
++		std::move(fallback));
++}
++
++rpl::producer<bool> AiPremiumValue(
++		not_null<Main::Session*> session,
++		AiCapability capability) {
++	auto provides = rpl::single(rpl::empty) | rpl::then(rpl::merge(
++		State().changes.events(
++		) | rpl::filter([=](not_null<Main::Session*> changed) {
++			return (changed == session);
++		}) | rpl::to_empty,
++		NoAiChanges()
++	)) | rpl::map([=] {
++		return AiProvides(session, capability);
++	});
++	return rpl::combine(
++		Data::AmPremiumValue(session),
++		std::move(provides)
++	) | rpl::map([](bool premium, bool provides) {
++		return premium || provides;
++	}) | rpl::distinct_until_changed();
++}
++
++bool AiAnswerRequest(
++		not_null<Main::Session*> session,
++		std::string_view method,
++		std::string_view bytes,
++		Fn<void(mtpBuffer)> deliver) {
++	using Handler = bool(*)(
++		not_null<Main::Session*>,
++		int,
++		std::string_view,
++		Fn<void(mtpBuffer)>);
++	auto capability = AiCapability::Translate;
++	auto handler = Handler(nullptr);
++	if (method == "messages.translateText") {
++		if (!RoutingTranslate) {
++			return false;
++		}
++		handler = Translate;
++	} else if (method == "messages.summarizeText") {
++		if (SecretRequest(session, bytes, true)) {
++			return false;
++		}
++		capability = AiCapability::Summarize;
++		handler = Summarize;
++	} else if (method == "messages.composeMessageWithAI") {
++		if (SecretChatOpen(session)) {
++			return false;
++		}
++		capability = AiCapability::Rewrite;
++		handler = Rewrite;
++	} else if (method == "messages.transcribeAudio") {
++		if (SecretRequest(session, bytes, false)) {
++			return false;
++		}
++		capability = AiCapability::Transcribe;
++		handler = Transcribe;
++	} else {
++		return false;
++	}
++	const auto providerId = FindProvider(session, capability);
++	if (!providerId) {
++		return false;
++	}
++	const auto finish = [=](mtpBuffer buffer) {
++		crl::on_main(session, [=] {
++			deliver(buffer);
++		});
++	};
++	crl::on_main(session, [=, request = std::string(bytes)] {
++		if (!handler(session, providerId, request, finish)) {
++			finish(ErrorBuffer("AI_PROVIDER_FAILED"));
++		}
++	});
++	return true;
++}
++
++void AddAiNatives(JSContext *ctx, JSValueConst natives) {
++	AddNatives(ctx, natives, {
++		{ "aiRegister", NativeAi, 2, 0 },
++		{ "aiRemove", NativeAi, 1, 1 },
++		{ "aiAnswer", NativeAi, 2, 2 },
++	});
++}
++
++std::string_view AiTypings() {
++	return kTypings;
++}
++
++} // namespace Tele::Scripting
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_ai.h b/Telegram/SourceFiles/tele/scripting/tele_script_ai.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..72dad4de7ed70f7a59fe0e27fd9e45c4addc8add
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_ai.h
+@@ -0,0 +1,57 @@
++#pragma once
++
++#include "mtproto/core_types.h"
++#include "tele/scripting/tele_script_engine.h"
++
++#include <rpl/producer.h>
++
++#include <memory>
++#include <string_view>
++
++class PeerData;
++
++namespace Main {
++class Session;
++} // namespace Main
++
++namespace Ui {
++class TranslateProvider;
++} // namespace Ui
++
++namespace Tele::Scripting {
++
++enum class AiCapability : uchar {
++	Translate,
++	Summarize,
++	Rewrite,
++	Transcribe,
++};
++
++[[nodiscard]] bool AiProvides(
++	not_null<Main::Session*> session,
++	AiCapability capability);
++[[nodiscard]] bool AiPremium(
++	not_null<Main::Session*> session,
++	AiCapability capability);
++[[nodiscard]] rpl::producer<bool> AiPremiumValue(
++	not_null<Main::Session*> session,
++	AiCapability capability);
++[[nodiscard]] bool AiPremium(
++	not_null<PeerData*> peer,
++	AiCapability capability);
++[[nodiscard]] rpl::producer<bool> AiPremiumValue(
++	not_null<PeerData*> peer,
++	AiCapability capability);
++[[nodiscard]] std::unique_ptr<Ui::TranslateProvider> AiTranslateProvider(
++	not_null<Main::Session*> session);
++
++[[nodiscard]] bool AiAnswerRequest(
++	not_null<Main::Session*> session,
++	std::string_view method,
++	std::string_view bytes,
++	Fn<void(mtpBuffer)> deliver);
++
++void AddAiNatives(JSContext *ctx, JSValueConst natives);
++[[nodiscard]] std::string_view AiTypings();
++
++} // namespace Tele::Scripting
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_chatui.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_chatui.cpp
+index e6ad351c83757784f033223e306a5490eed0a2a0..3ae65b2f7e718b8e6ef7c78b046fc5abf1d710a8 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_chatui.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_chatui.cpp
+@@ -3,7 +3,9 @@
+ #include "base/call_delayed.h"
+ #include "base/qt_signal_producer.h"
+ #include "data/data_changes.h"
++#include "data/data_forum_topic.h"
+ #include "data/data_peer.h"
++#include "data/data_saved_sublist.h"
+ #include "data/data_session.h"
+ #include "data/notify/data_notify_settings.h"
+ #include "dialogs/dialogs_key.h"
+@@ -148,6 +150,8 @@ struct SelectionEntry {
+ 
+ struct ComposeSnapshot {
+ 	PeerId peer = 0;
++	MsgId topicId = 0;
++	PeerId sublistPeerId = 0;
+ 	FullMsgId replyTo;
+ 	MsgId editing = 0;
+ 	int attached = 0;
+@@ -697,8 +701,13 @@ bool ChatBanners::refresh() {
+ 	if (!peer || Secret::IsSecretPeer(peer)) {
+ 		return ComposeSnapshot();
+ 	}
++	const auto thread = data.thread ? data.thread() : nullptr;
++	const auto topic = thread ? thread->asTopic() : nullptr;
++	const auto sublist = thread ? thread->asSublist() : nullptr;
+ 	return {
+ 		.peer = peer->id,
++		.topicId = topic ? topic->rootId() : MsgId(),
++		.sublistPeerId = sublist ? sublist->sublistPeer()->id : PeerId(),
+ 		.replyTo = data.replyTo ? data.replyTo() : FullMsgId(),
+ 		.editing = data.editing ? data.editing() : MsgId(),
+ 		.attached = data.attached ? data.attached() : 0,
+@@ -758,6 +767,18 @@ template <typename Check>
+ 		result,
+ 		"chatId",
+ 		JS_NewBigInt64(ctx, MarkedId(state.peer)));
++	JS_SetPropertyStr(
++		ctx,
++		result,
++		"topicId",
++		state.topicId ? JS_NewInt64(ctx, state.topicId.bare) : JS_NULL);
++	JS_SetPropertyStr(
++		ctx,
++		result,
++		"sublistPeerId",
++		(state.sublistPeerId
++			? JS_NewBigInt64(ctx, MarkedId(state.sublistPeerId))
++			: JS_NULL));
+ 	if (state.replyTo) {
+ 		auto reply = JS_NewObject(ctx);
+ 		JS_SetPropertyStr(
+@@ -1409,6 +1430,8 @@ declare module 'tele' {
+ 
+   export interface ComposeState {
+     chatId: bigint
++    topicId: number | null
++    sublistPeerId: bigint | null
+     replyTo: { chatId: bigint, messageId: number } | null
+     editing: number | null
+     silent: boolean
+@@ -1579,6 +1602,15 @@ void ComposeSurfaceChanged(not_null<Ui::RpWidget*> owner) {
+ 	}
+ }
+ 
++Data::Thread *ComposeThreadOf(not_null<QWidget*> field) {
++	for (const auto &surface : Surfaces()) {
++		if (surface->data.thread && surface->owner->isAncestorOf(field)) {
++			return surface->data.thread();
++		}
++	}
++	return nullptr;
++}
++
+ Ui::InputField::MimeDataHook WithPasteInterceptor(
+ 		not_null<Ui::InputField*> field,
+ 		Fn<PeerData*()> peer,
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_chatui.h b/Telegram/SourceFiles/tele/scripting/tele_script_chatui.h
+index e4785929e1738000fa5a80215bf7a18c77c91bb9..56cbe8b098624f23cde798188c2c7079a4607382 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_chatui.h
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_chatui.h
+@@ -12,6 +12,10 @@
+ 
+ class PeerData;
+ 
++namespace Data {
++class Thread;
++} // namespace Data
++
+ namespace Main {
+ class Session;
+ } // namespace Main
+@@ -39,6 +43,7 @@ void ReportSelection(
+ 
+ struct ComposeSurface {
+ 	Fn<PeerData*()> peer;
++	Fn<Data::Thread*()> thread;
+ 	Fn<FullMsgId()> replyTo;
+ 	Fn<MsgId()> editing;
+ 	Fn<int()> attached;
+@@ -52,6 +57,7 @@ void TrackComposeSurface(
+ 	not_null<Main::Session*> session,
+ 	ComposeSurface surface);
+ void ComposeSurfaceChanged(not_null<Ui::RpWidget*> owner);
++[[nodiscard]] Data::Thread *ComposeThreadOf(not_null<QWidget*> field);
+ 
+ [[nodiscard]] Ui::InputField::MimeDataHook WithPasteInterceptor(
+ 	not_null<Ui::InputField*> field,
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_extensions.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_extensions.cpp
+index 9f49c25a80024b366fc1ae7fe6523106763a2107..0ffaa6057ce029e68fb904584726fd3a0798235c 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_extensions.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_extensions.cpp
+@@ -1,5 +1,6 @@
+ #include "tele/scripting/tele_script_extensions.h"
+ 
++#include "tele/scripting/tele_script_ai.h"
+ #include "tele/scripting/tele_script_chatui.h"
+ #include "tele/scripting/tele_script_crypto.h"
+ #include "tele/scripting/tele_script_data.h"
+@@ -11,6 +12,8 @@
+ #include "tele/scripting/tele_script_intl.h"
+ #include "tele/scripting/tele_script_mediaviewer.h"
+ #include "tele/scripting/tele_script_miniapps.h"
++#include "tele/scripting/tele_script_money.h"
++#include "tele/scripting/tele_script_navigation.h"
+ #include "tele/scripting/tele_script_panels.h"
+ #include "tele/scripting/tele_script_sound.h"
+ #include "tele/scripting/tele_script_stories.h"
+@@ -42,6 +45,8 @@ void AddExtensionNatives(JSContext *ctx, JSValueConst natives) {
+ 	AddPanelsNatives(ctx, natives);
+ 	AddMiniAppsNatives(ctx, natives);
+ 	AddInlineNatives(ctx, natives);
++	AddAiNatives(ctx, natives);
++	AddMoneyNatives(ctx, natives);
+ }
+ 
+ std::string ExtensionTypings() {
+@@ -65,6 +70,9 @@ std::string ExtensionTypings() {
+ 	result += PanelsTypings();
+ 	result += MiniAppsTypings();
+ 	result += InlineTypings();
++	result += AiTypings();
++	result += NavigationTypings();
++	result += MoneyTypings();
+ 	return result;
+ }
+ 
+@@ -89,6 +97,8 @@ const std::vector<QString> &ExtensionScripts() {
+ 		u":/tele/scripting/panels.js"_q,
+ 		u":/tele/scripting/miniapps.js"_q,
+ 		u":/tele/scripting/inline.js"_q,
++		u":/tele/scripting/ai.js"_q,
++		u":/tele/scripting/money.js"_q,
+ 	};
+ 	return result;
+ }
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_money.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_money.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..9a3cfe5840d5637baa2aaed1b92e207d2f23552b
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_money.cpp
+@@ -0,0 +1,294 @@
++#include "tele/scripting/tele_script_money.h"
++
++#include "base/call_delayed.h"
++#include "core/application.h"
++#include "main/main_app_config.h"
++#include "main/main_session.h"
++#include "tele/scripting/tele_script_instance.h"
++#include "tele/scripting/tele_script_native.h"
++#include "tele/tele_local_password.h"
++#include "tele/tele_money_incoming.h"
++#include "wallet/wallet_session.h"
++
++namespace Tele::Scripting {
++namespace {
++
++constexpr auto kStateTimeout = crl::time(15000);
++constexpr auto kChannelShift = std::int64_t(1000000000000);
++
++struct Watcher {
++	Instance *owner = nullptr;
++	base::weak_ptr<Instance> instance;
++	int kept = 0;
++	rpl::lifetime lifetime;
++};
++
++struct Registry {
++	base::flat_map<int, std::unique_ptr<Watcher>> watchers;
++	base::flat_set<Instance*> tracked;
++	int next = 0;
++};
++
++[[nodiscard]] Registry &State() {
++	static auto result = Registry();
++	return result;
++}
++
++[[nodiscard]] std::int64_t MarkedId(PeerId id) {
++	return peerIsUser(id)
++		? std::int64_t(peerToUser(id).bare)
++		: peerIsChat(id)
++		? -std::int64_t(peerToChat(id).bare)
++		: (-kChannelShift - std::int64_t(peerToChannel(id).bare));
++}
++
++[[nodiscard]] bool MoneyOff(not_null<Main::Session*> session) {
++	return !session->appConfig().walletAvailable();
++}
++
++[[nodiscard]] bool MoneyLocked() {
++	return Core::App().passcodeLocked()
++		|| LocalPasswordNeeded(LocalPasswordAction::SendingGrams);
++}
++
++[[nodiscard]] bool Settled(Wallet::Presence presence) {
++	return (presence != Wallet::Presence::Unknown)
++		&& (presence != Wallet::Presence::Provisioning);
++}
++
++void RemoveOwner(Instance *owner) {
++	auto &data = State();
++	data.tracked.remove(owner);
++	for (auto i = begin(data.watchers); i != end(data.watchers);) {
++		if (i->second->owner == owner) {
++			i = data.watchers.erase(i);
++		} else {
++			++i;
++		}
++	}
++}
++
++void Track(not_null<Instance*> instance) {
++	auto &data = State();
++	const auto raw = instance.get();
++	if (data.tracked.contains(raw)) {
++		return;
++	}
++	data.tracked.emplace(raw);
++	ScriptLifetime(instance).add([=] {
++		RemoveOwner(raw);
++	});
++}
++
++void ResolveBalance(
++		const Pending &pending,
++		not_null<Main::Session*> session) {
++	if (MoneyOff(session)) {
++		Reject(pending, "unsupported", u"Money is off"_q);
++		return;
++	} else if (MoneyLocked()) {
++		Reject(pending, "forbidden", u"Money is locked"_q);
++		return;
++	}
++	auto &wallet = session->wallet();
++	const auto ready = (wallet.presenceCurrent() == Wallet::Presence::Ready);
++	const auto nano = wallet.balanceNano();
++	const auto address = ready ? wallet.addressFriendly() : QString();
++	Resolve(pending, [=](JSContext *ctx) {
++		if (!ready) {
++			return JS_NULL;
++		}
++		auto result = JS_NewObject(ctx);
++		JS_SetPropertyStr(ctx, result, "nano", JS_NewBigInt64(ctx, nano));
++		JS_SetPropertyStr(ctx, result, "address", NewString(ctx, address));
++		return result;
++	});
++}
++
++[[nodiscard]] JSValue Balance(JSContext *ctx) {
++	const auto instance = Permitted(
++		ctx,
++		Capability::MoneyRead,
++		std::string_view(),
++		"tg.money.balance");
++	if (!instance) {
++		return JS_EXCEPTION;
++	}
++	const auto session = ScriptSession(instance);
++	if (MoneyOff(session)) {
++		return ThrowTeleError(ctx, "unsupported", u"Money is off"_q);
++	} else if (MoneyLocked()) {
++		return ThrowTeleError(ctx, "forbidden", u"Money is locked"_q);
++	}
++	auto [pending, promise] = NewPending(ctx);
++	if (JS_IsException(promise)) {
++		return promise;
++	}
++	auto &wallet = session->wallet();
++	if (Settled(wallet.presence())) {
++		ResolveBalance(pending, session);
++		return promise;
++	}
++	const auto lifetime = std::make_shared<rpl::lifetime>();
++	const auto finished = std::make_shared<bool>(false);
++	const auto finish = [=] {
++		if (!*finished) {
++			*finished = true;
++			lifetime->destroy();
++			ResolveBalance(pending, session);
++		}
++	};
++	wallet.presenceValue(
++	) | rpl::filter([](Wallet::Presence presence) {
++		return Settled(presence);
++	}) | rpl::take(1) | rpl::on_next([=] {
++		crl::on_main(session, finish);
++	}, *lifetime);
++	base::call_delayed(kStateTimeout, session, finish);
++	return promise;
++}
++
++[[nodiscard]] JSValue Watch(JSContext *ctx, int argc, JSValueConst *argv) {
++	const auto instance = Permitted(
++		ctx,
++		Capability::MoneyRead,
++		std::string_view(),
++		"tg.money.onIncoming");
++	if (!instance) {
++		return JS_EXCEPTION;
++	} else if (argc < 1 || !JS_IsFunction(ctx, argv[0])) {
++		return JS_ThrowTypeError(ctx, "tg.money.onIncoming(function)");
++	}
++	Track(instance);
++	const auto session = ScriptSession(instance);
++	auto &data = State();
++	const auto id = ++data.next;
++	auto watcher = std::make_unique<Watcher>();
++	watcher->owner = instance;
++	watcher->instance = base::make_weak(instance);
++	watcher->kept = KeepFunction(instance, argv[0]);
++	const auto weak = watcher->instance;
++	const auto kept = watcher->kept;
++	watcher->lifetime.add(WatchMoneyIncoming(session));
++	MoneyIncomingTransfers(
++		session
++	) | rpl::filter([=](const MoneyIncomingTransfer &) {
++		return !MoneyOff(session) && !MoneyLocked();
++	}) | rpl::on_next([=](const MoneyIncomingTransfer &transfer) {
++		CallKept(weak, kept, [=](JSContext *ctx) {
++			auto result = JS_NewObject(ctx);
++			JS_SetPropertyStr(ctx, result, "id", NewString(ctx, transfer.id));
++			JS_SetPropertyStr(
++				ctx,
++				result,
++				"nano",
++				JS_NewBigInt64(ctx, transfer.amount));
++			JS_SetPropertyStr(ctx, result, "date", JS_NewInt64(ctx, transfer.date));
++			JS_SetPropertyStr(
++				ctx,
++				result,
++				"chatId",
++				(transfer.peer
++					? JS_NewBigInt64(ctx, MarkedId(transfer.peer))
++					: JS_NULL));
++			JS_SetPropertyStr(
++				ctx,
++				result,
++				"address",
++				(transfer.address.isEmpty()
++					? JS_NULL
++					: NewString(ctx, transfer.address)));
++			JS_SetPropertyStr(ctx, result, "from", NewString(ctx, transfer.from));
++			JS_SetPropertyStr(
++				ctx,
++				result,
++				"comment",
++				(transfer.comment.isEmpty()
++					? JS_NULL
++					: NewString(ctx, transfer.comment)));
++			return result;
++		}, u"tg.money.onIncoming"_q);
++	}, watcher->lifetime);
++	data.watchers.emplace(id, std::move(watcher));
++	return JS_NewInt32(ctx, id);
++}
++
++void Unwatch(not_null<Instance*> instance, int id) {
++	auto &watchers = State().watchers;
++	const auto i = watchers.find(id);
++	if (i == end(watchers) || i->second->owner != instance.get()) {
++		return;
++	}
++	ForgetKept(i->second->instance, i->second->kept);
++	watchers.erase(i);
++}
++
++JSValue NativeMoney(
++		JSContext *ctx,
++		JSValueConst thisValue,
++		int argc,
++		JSValueConst *argv,
++		int magic) {
++	switch (magic) {
++	case 0: return Balance(ctx);
++	case 1: return Watch(ctx, argc, argv);
++	case 2: {
++		const auto instance = Instance::From(ctx);
++		auto id = 0;
++		if (instance
++			&& argc > 0
++			&& JS_IsNumber(argv[0])
++			&& !JS_ToInt32(ctx, &id, argv[0])) {
++			Unwatch(instance, id);
++		}
++		return JS_UNDEFINED;
++	}
++	}
++	return JS_UNDEFINED;
++}
++
++constexpr auto kTypings = std::string_view(R"TS(
++declare module 'tele' {
++  export interface Tg {
++    readonly money: Money
++  }
++
++  export interface MoneyBalance {
++    nano: bigint
++    grams: string
++    address: string
++  }
++
++  export interface MoneyTransfer {
++    id: string
++    nano: bigint
++    grams: string
++    date: number
++    chatId: bigint | null
++    address: string | null
++    from: string
++    comment: string | null
++  }
++
++  export interface Money {
++    balance(): Promise<MoneyBalance | null>
++    onIncoming(callback: (transfer: MoneyTransfer) => unknown): Disposer
++  }
++}
++)TS");
++
++} // namespace
++
++void AddMoneyNatives(JSContext *ctx, JSValueConst natives) {
++	AddNatives(ctx, natives, {
++		{ "moneyBalance", NativeMoney, 0, 0 },
++		{ "moneyWatch", NativeMoney, 1, 1 },
++		{ "moneyUnwatch", NativeMoney, 1, 2 },
++	});
++}
++
++std::string_view MoneyTypings() {
++	return kTypings;
++}
++
++} // namespace Tele::Scripting
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_money.h b/Telegram/SourceFiles/tele/scripting/tele_script_money.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..28282fef5611994d7b51eb587c3c0d51e96d4256
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_money.h
+@@ -0,0 +1,12 @@
++#pragma once
++
++#include "tele/scripting/tele_script_engine.h"
++
++#include <string_view>
++
++namespace Tele::Scripting {
++
++void AddMoneyNatives(JSContext *ctx, JSValueConst natives);
++[[nodiscard]] std::string_view MoneyTypings();
++
++} // namespace Tele::Scripting
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_navigation.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_navigation.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..cc2c44474fafcbc01bbe20ed872785eba758c765
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_navigation.cpp
+@@ -0,0 +1,184 @@
++#include "tele/scripting/tele_script_navigation.h"
++
++#include "core/application.h"
++#include "data/data_forum.h"
++#include "data/data_forum_topic.h"
++#include "data/data_peer.h"
++#include "main/main_app_config.h"
++#include "main/main_session.h"
++#include "settings/sections/settings_active_sessions.h"
++#include "settings/sections/settings_advanced.h"
++#include "settings/sections/settings_blocked_peers.h"
++#include "settings/sections/settings_calls.h"
++#include "settings/sections/settings_chat.h"
++#include "settings/sections/settings_folders.h"
++#include "settings/sections/settings_information.h"
++#include "settings/sections/settings_main.h"
++#include "settings/sections/settings_notifications.h"
++#include "settings/sections/settings_premium.h"
++#include "settings/sections/settings_privacy_security.h"
++#include "settings/sections/settings_shortcuts.h"
++#include "settings/settings_tele.h"
++#include "tele/scripting/tele_script_manager.h"
++#include "tele/scripting/tele_script_native.h"
++#include "tele/tele_local_password.h"
++#include "wallet/wallet_panel.h"
++#include "window/window_controller.h"
++#include "window/window_session_controller.h"
++
++namespace Tele::Scripting {
++namespace {
++
++using Opener = Fn<void(not_null<Window::SessionController*>)>;
++
++struct Target {
++	QString name;
++	Opener open;
++	bool money = false;
++};
++
++[[nodiscard]] Opener ShowSection(::Settings::Type type) {
++	return [=](not_null<Window::SessionController*> window) {
++		window->showSettings(type);
++	};
++}
++
++[[nodiscard]] std::vector<Target> Targets() {
++	using Factory = ::Settings::Type (*)();
++	const auto sections = std::vector<std::pair<QString, Factory>>{
++		{ u"main"_q, ::Settings::MainId },
++		{ u"chat"_q, ::Settings::ChatId },
++		{ u"notifications"_q, ::Settings::NotificationsId },
++		{ u"privacy"_q, ::Settings::PrivacySecurityId },
++		{ u"advanced"_q, ::Settings::AdvancedId },
++		{ u"folders"_q, ::Settings::FoldersId },
++		{ u"calls"_q, ::Settings::CallsId },
++		{ u"information"_q, ::Settings::InformationId },
++		{ u"premium"_q, ::Settings::PremiumId },
++		{ u"sessions"_q, ::Settings::SessionsId },
++		{ u"blocked"_q, ::Settings::BlockedPeersId },
++		{ u"shortcuts"_q, ::Settings::ShortcutsId },
++	};
++	auto result = std::vector<Target>();
++	for (const auto &[name, factory] : sections) {
++		result.push_back({ name, ShowSection(factory()) });
++	}
++	for (const auto &[path, type] : ::Settings::TeleSettingsPaths()) {
++		result.push_back({ path, ShowSection(type) });
++	}
++	result.push_back({
++		u"money"_q,
++		[](not_null<Window::SessionController*> window) {
++			window->window().hideSettingsAndLayer();
++			Wallet::ShowWallet(&window->session());
++		},
++		true,
++	});
++	result.push_back({
++		u"scripts"_q,
++		[](not_null<Window::SessionController*> window) {
++			ShowScriptsManager(window);
++		},
++	});
++	return result;
++}
++
++[[nodiscard]] bool MoneyLocked() {
++	return LocalPasswordNeeded(LocalPasswordAction::SendingGrams);
++}
++
++[[nodiscard]] QStringList TargetNames() {
++	auto result = QStringList();
++	for (const auto &target : Targets()) {
++		result.push_back(target.name);
++	}
++	return result;
++}
++
++} // namespace
++
++JSValue OpenSettings(
++		JSContext *ctx,
++		not_null<Main::Session*> session,
++		Window::SessionController *window,
++		const std::string &name) {
++	const auto targets = Targets();
++	const auto wanted = FromStd(name);
++	const auto i = ranges::find(targets, wanted, &Target::name);
++	if (i == end(targets)) {
++		return JS_ThrowTypeError(
++			ctx,
++			"tg.ui.openSettings: '%s' isn't a settings section, expected "
++			"one of %s",
++			name.c_str(),
++			TargetNames().join(u", "_q).toUtf8().constData());
++	} else if (Core::App().passcodeLocked()) {
++		return ThrowTeleError(ctx, "forbidden", u"tele is locked"_q);
++	} else if (i->money && !session->appConfig().walletAvailable()) {
++		return ThrowTeleError(
++			ctx,
++			"unsupported",
++			u"tg.ui.openSettings: Money is off"_q);
++	} else if (i->money && MoneyLocked()) {
++		return ThrowTeleError(ctx, "forbidden", u"Money is locked"_q);
++	} else if (!window) {
++		return ThrowTeleError(
++			ctx,
++			"unsupported",
++			u"this account has no window"_q);
++	}
++	const auto weak = base::make_weak(window);
++	const auto open = i->open;
++	const auto money = i->money;
++	crl::on_main(weak, [=] {
++		const auto strong = weak.get();
++		if (strong
++			&& !Core::App().passcodeLocked()
++			&& !(money
++				&& (MoneyLocked()
++					|| !strong->session().appConfig().walletAvailable()))) {
++			open(strong);
++		}
++	});
++	return JS_UNDEFINED;
++}
++
++void OpenTopic(
++		not_null<Window::SessionController*> window,
++		not_null<PeerData*> peer,
++		MsgId topicId,
++		MsgId messageId) {
++	const auto forum = peer->forum();
++	if (!forum) {
++		return;
++	} else if (const auto topic = forum->topicFor(topicId)) {
++		window->showTopic(
++			topic,
++			messageId,
++			Window::SectionShow(Window::SectionShow::Way::ClearStack));
++		return;
++	}
++	const auto weak = base::make_weak(window);
++	forum->requestTopic(topicId, [=] {
++		const auto strong = weak.get();
++		const auto forum = strong ? peer->forum() : nullptr;
++		if (const auto topic = forum ? forum->topicFor(topicId) : nullptr) {
++			strong->showTopic(
++				topic,
++				messageId,
++				Window::SectionShow(Window::SectionShow::Way::ClearStack));
++		}
++	});
++}
++
++std::string NavigationTypings() {
++	auto names = std::string();
++	for (const auto &name : TargetNames()) {
++		names += "\n    | '" + name.toStdString() + "'";
++	}
++	return "\ndeclare module 'tele' {\n  export type SettingsSection ="
++		+ names
++		+ "\n}\n";
++}
++
++} // namespace Tele::Scripting
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_navigation.h b/Telegram/SourceFiles/tele/scripting/tele_script_navigation.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..8944d78f39aed2c14b74b73e909002cc8b1a171d
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_navigation.h
+@@ -0,0 +1,32 @@
++#pragma once
++
++#include "data/data_msg_id.h"
++#include "tele/scripting/tele_script_engine.h"
++
++#include <string>
++
++class PeerData;
++
++namespace Main {
++class Session;
++} // namespace Main
++
++namespace Window {
++class SessionController;
++} // namespace Window
++
++namespace Tele::Scripting {
++
++[[nodiscard]] JSValue OpenSettings(
++	JSContext *ctx,
++	not_null<Main::Session*> session,
++	Window::SessionController *window,
++	const std::string &name);
++void OpenTopic(
++	not_null<Window::SessionController*> window,
++	not_null<PeerData*> peer,
++	MsgId topicId,
++	MsgId messageId);
++[[nodiscard]] std::string NavigationTypings();
++
++} // namespace Tele::Scripting
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_permissions.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_permissions.cpp
+index 63d1d82251ea93935ef0e9f6cf289f0f490eca7f..bd9c0882ab4b2f6847ca281865b5f8a53f8154ae 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_permissions.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_permissions.cpp
+@@ -87,6 +87,7 @@ const auto kDefinitions = std::vector<Definition>{
+ 			"notify",
+ 			"stories",
+ 			"gifts",
++			"polls",
+ 		},
+ 	},
+ 	{ Capability::Fetch, "fetch", ScopeKind::Domain, Tier::Caution },
+@@ -151,6 +152,8 @@ const auto kDefinitions = std::vector<Definition>{
+ 		ScopeKind::None,
+ 		Tier::Dangerous,
+ 	},
++	{ Capability::AiProvide, "ai.provide", ScopeKind::None, Tier::Caution },
++	{ Capability::MoneyRead, "money.read", ScopeKind::None, Tier::Dangerous },
+ };
+ 
+ const auto kTakeoverMethods = std::vector<std::string_view>{
+@@ -209,6 +212,9 @@ const auto kAccountMethods = std::vector<AccountMethod>{
+ 	{ "channels.readHistory", Capability::AccountWrite, "read" },
+ 	{ "messages.setTyping", Capability::AccountWrite, "typing" },
+ 	{ "messages.saveDraft", Capability::AccountWrite, "draft" },
++	{ "messages.getPollResults", Capability::AccountRead, "messages" },
++	{ "messages.sendVote", Capability::AccountWrite, "polls" },
++	{ "messages.toggleTodoCompleted", Capability::AccountWrite, "polls" },
+ 	{ "payments.getSavedStarGifts", Capability::AccountRead, "gifts" },
+ 	{ "payments.getSavedStarGift", Capability::AccountRead, "gifts" },
+ 	{ "payments.getUniqueStarGift", Capability::AccountRead, "gifts" },
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_permissions.h b/Telegram/SourceFiles/tele/scripting/tele_script_permissions.h
+index 85848b38ca5c605156601a0bcefb55de432c47b5..3c7e3ce8395203b5169126f1d2377af14c52ea5d 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_permissions.h
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_permissions.h
+@@ -35,6 +35,8 @@ enum class Capability : uchar {
+ 	FsWrite,
+ 	Automate,
+ 	DisableApiFiltering,
++	AiProvide,
++	MoneyRead,
+ };
+ 
+ enum class Tier : uchar {
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_stories.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_stories.cpp
+index 3057f225b3a8e91d2904a633761c56e6db63ee37..25fe8fc0cc65fce513b690c1b8b7b003fcafa6cb 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_stories.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_stories.cpp
+@@ -18,6 +18,7 @@
+ #include "storage/file_download.h"
+ #include "storage/file_upload.h"
+ #include "storage/localimageloader.h"
++#include "ui/chat/attach/attach_prepare.h"
+ #include "ui/widgets/menu/menu_add_action_callback.h"
+ 
+ #include <cmath>
+@@ -70,10 +71,18 @@ struct Verdict {
+ 	Fn<void(bool)> done;
+ };
+ 
++struct VideoInfo {
++	double duration = 0.;
++	int width = 0;
++	int height = 0;
++	bool silent = false;
++};
++
+ struct Transfer {
+ 	Instance *owner = nullptr;
+ 	Pending pending;
+ 	FullMsgId fullId;
++	std::optional<VideoInfo> video;
+ 	base::weak_ptr<Main::Session> session;
+ 	rpl::lifetime lifetime;
+ };
+@@ -255,6 +264,7 @@ void FinishUpload(
+ 	const auto pending = i->second.pending;
+ 	const auto fullId = i->second.fullId;
+ 	const auto session = i->second.session.get();
++	const auto video = i->second.video;
+ 	transfers.erase(i);
+ 	if (!file) {
+ 		if (session) {
+@@ -287,8 +297,21 @@ void FinishUpload(
+ 		return;
+ 	}
+ 	const auto value = decoded.value;
+-	Resolve(pending, [=](JSContext*) {
+-		return value;
++	Resolve(pending, [=](JSContext *ctx) {
++		if (!video) {
++			return value;
++		}
++		auto result = JS_NewObject(ctx);
++		JS_SetPropertyStr(ctx, result, "file", value);
++		JS_SetPropertyStr(
++			ctx,
++			result,
++			"duration",
++			JS_NewFloat64(ctx, video->duration));
++		JS_SetPropertyStr(ctx, result, "w", JS_NewInt32(ctx, video->width));
++		JS_SetPropertyStr(ctx, result, "h", JS_NewInt32(ctx, video->height));
++		JS_SetPropertyStr(ctx, result, "nosound", JS_NewBool(ctx, video->silent));
++		return result;
+ 	});
+ }
+ 
+@@ -402,6 +425,42 @@ void Ask(std::shared_ptr<const ViewChain> chain, int index) {
+ 	});
+ }
+ 
++void StartUpload(
++		int key,
++		not_null<Main::Session*> session,
++		std::shared_ptr<FilePrepareResult> prepared) {
++	auto &transfers = StoriesRegistry().transfers;
++	const auto i = transfers.find(key);
++	if (i == end(transfers)) {
++		return;
++	}
++	auto &transfer = i->second;
++	const auto fullId = transfer.fullId;
++	auto &uploader = session->uploader();
++	rpl::merge(
++		uploader.secondaryFileReady(),
++		uploader.documentReady()
++	) | rpl::filter([=](const Storage::UploadedMedia &media) {
++		return media.fullId == fullId;
++	}) | rpl::take(1) | rpl::on_next([=](const Storage::UploadedMedia &media) {
++		const auto file = media.info.file;
++		crl::on_main([=] {
++			FinishUpload(key, file, QString());
++		});
++	}, transfer.lifetime);
++	rpl::merge(
++		uploader.secondaryFileFailed(),
++		uploader.documentFailed()
++	) | rpl::filter([=](const FullMsgId &failed) {
++		return failed == fullId;
++	}) | rpl::take(1) | rpl::on_next([=] {
++		crl::on_main([=] {
++			FinishUpload(key, std::nullopt, u"the upload failed"_q);
++		});
++	}, transfer.lifetime);
++	uploader.upload(fullId, prepared);
++}
++
+ [[nodiscard]] JSValue Upload(JSContext *ctx, int argc, JSValueConst *argv) {
+ 	const auto instance = Permitted(
+ 		ctx,
+@@ -414,21 +473,23 @@ void Ask(std::shared_ptr<const ViewChain> chain, int index) {
+ 	const auto bytes = (argc > 0)
+ 		? BytesFrom(ctx, argv[0])
+ 		: std::optional<QByteArray>();
++	const auto video = (argc > 2) && (JS_ToBool(ctx, argv[2]) > 0);
+ 	if (!bytes) {
+ 		return JS_ThrowTypeError(
+ 			ctx,
+-			"tg.stories.post: media must be a Uint8Array or an InputMedia");
++			"tg.stories.post: media must be a Uint8Array, a file path or an "
++			"InputMedia");
+ 	} else if (bytes->isEmpty()) {
+ 		return JS_ThrowTypeError(ctx, "tg.stories.post: the media is empty");
+-	} else if (bytes->size() > Storage::kMaxFileInMemory) {
++	} else if (!video && bytes->size() > Storage::kMaxFileInMemory) {
+ 		return ThrowTeleError(
+ 			ctx,
+ 			"quota-exceeded",
+-			u"tg.stories.post: the media is over 10 MB"_q);
++			u"tg.stories.post: the photo is over 10 MB"_q);
+ 	}
+ 	const auto name = (argc > 1 && JS_IsString(argv[1]))
+ 		? FromStd(ToStd(ctx, argv[1]))
+-		: u"story.jpg"_q;
++		: (video ? u"story.mp4"_q : u"story.jpg"_q);
+ 	auto [pending, promise] = NewPending(ctx);
+ 	if (JS_IsException(promise)) {
+ 		return promise;
+@@ -438,13 +499,18 @@ void Ask(std::shared_ptr<const ViewChain> chain, int index) {
+ 	const auto fullId = FullMsgId(
+ 		session->userPeerId(),
+ 		session->data().nextLocalMessageId());
++	const auto big = (bytes->size() > Storage::kMaxFileInMemory);
+ 	auto prepared = MakePreparedFile({
+ 		.id = base::RandomValue<uint64>(),
+-		.type = SendMediaType::SecondaryFile,
++		.type = big ? SendMediaType::File : SendMediaType::SecondaryFile,
+ 	});
+ 	prepared->filename = name;
+ 	prepared->filesize = int64(bytes->size());
+-	prepared->setFileData(*bytes);
++	if (big) {
++		prepared->content = *bytes;
++	} else {
++		prepared->setFileData(*bytes);
++	}
+ 	auto &registry = StoriesRegistry();
+ 	const auto key = ++registry.next;
+ 	auto &transfer = registry.transfers[key];
+@@ -452,32 +518,48 @@ void Ask(std::shared_ptr<const ViewChain> chain, int index) {
+ 	transfer.pending = pending;
+ 	transfer.fullId = fullId;
+ 	transfer.session = base::make_weak(session);
+-	auto &uploader = session->uploader();
+-	rpl::merge(
+-		uploader.secondaryFileReady(),
+-		uploader.documentReady()
+-	) | rpl::filter([=](const Storage::UploadedMedia &media) {
+-		return media.fullId == fullId;
+-	}) | rpl::take(1) | rpl::on_next([=](const Storage::UploadedMedia &media) {
+-		const auto file = media.info.file;
+-		crl::on_main([=] {
+-			FinishUpload(key, file, QString());
+-		});
+-	}, transfer.lifetime);
+-	rpl::merge(
+-		uploader.secondaryFileFailed(),
+-		uploader.documentFailed()
+-	) | rpl::filter([=](const FullMsgId &failed) {
+-		return failed == fullId;
+-	}) | rpl::take(1) | rpl::on_next([=] {
+-		crl::on_main([=] {
+-			FinishUpload(key, std::nullopt, u"the upload failed"_q);
+-		});
+-	}, transfer.lifetime);
+-	uploader.upload(fullId, prepared);
+ 	base::call_delayed(kUploadTimeout, [=] {
+ 		FinishUpload(key, std::nullopt, u"timed out"_q);
+ 	});
++	if (!video) {
++		StartUpload(key, session, prepared);
++		return promise;
++	}
++	crl::async([=, content = *bytes] {
++		const auto information = FileLoadTask::ReadMediaInformation(
++			QString(),
++			content,
++			u"video/mp4"_q);
++		const auto media = information
++			? std::get_if<Ui::PreparedFileInformation::Video>(
++				&information->media)
++			: nullptr;
++		auto info = media
++			? std::make_optional(VideoInfo{
++				.duration = media->duration / 1000.,
++				.width = media->thumbnail.width(),
++				.height = media->thumbnail.height(),
++				.silent = !media->hasAudio,
++			})
++			: std::optional<VideoInfo>();
++		crl::on_main([=] {
++			auto &transfers = StoriesRegistry().transfers;
++			const auto i = transfers.find(key);
++			if (i == end(transfers)) {
++				return;
++			}
++			const auto strong = i->second.session.get();
++			if (!strong || !info) {
++				FinishUpload(
++					key,
++					std::nullopt,
++					u"this isn't a video tele can read"_q);
++				return;
++			}
++			i->second.video = info;
++			StartUpload(key, strong, prepared);
++		});
++	});
+ 	return promise;
+ }
+ 
+@@ -858,7 +940,7 @@ declare module 'tele' {
+   }
+ 
+   export interface StoryPostOptions {
+-    media: Uint8Array | tl.TypeInputMedia
++    media: Uint8Array | ArrayBuffer | string | tl.TypeInputMedia
+     caption?: InputText
+     privacy?: StoryPrivacy
+     users?: InputPeerLike[]
+diff --git a/Telegram/SourceFiles/tele/tele_menu_apply.cpp b/Telegram/SourceFiles/tele/tele_menu_apply.cpp
+index 518beb1e187260f95ff887fb0a813488dd8b526c..169b50c2b2c7788642926608e7b366bc0c509bbc 100644
+--- a/Telegram/SourceFiles/tele/tele_menu_apply.cpp
++++ b/Telegram/SourceFiles/tele/tele_menu_apply.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include "base/event_filter.h"
+ #include "base/qt/qt_key_modifiers.h"
++#include "data/data_forum_topic.h"
+ #include "data/data_peer.h"
+ #include "data/data_user.h"
+ #include "dialogs/dialogs_key.h"
+@@ -853,6 +854,7 @@ struct MenuScope::State {
+ 	std::optional<MenuKind> kind;
+ 	int context = -1;
+ 	PeerData *peer = nullptr;
++	MsgId topicId = 0;
+ 	QPointer<Ui::Menu::ItemBase> last;
+ };
+ 
+@@ -987,7 +989,10 @@ MenuScope::MenuScope(
+ }) {
+ 	_state->kind = PeerMenuKind(request);
+ 	_state->context = PeerMenuContext(request);
+-	_state->peer = request.key.topic() ? nullptr : request.key.peer();
++	_state->peer = request.key.peer();
++	if (const auto topic = request.key.topic()) {
++		_state->topicId = topic->rootId();
++	}
+ }
+ 
+ const Ui::Menu::MenuCallback &MenuScope::callback() const {
+@@ -1007,7 +1012,13 @@ void MenuScope::apply() const {
+ 		return;
+ 	}
+ 	if (const auto peer = _state->peer) {
+-		Scripting::AppendScriptActions(popup, *_state->kind, peer);
++		Scripting::AppendScriptActions(
++			popup,
++			*_state->kind,
++			peer,
++			MsgId(),
++			QString(),
++			_state->topicId);
+ 	}
+ 	ApplyMenuLayout(popup, {
+ 		.kind = *_state->kind,
+diff --git a/Telegram/SourceFiles/tele/tele_message_menu.cpp b/Telegram/SourceFiles/tele/tele_message_menu.cpp
+index 3cdb329848e73885c30aa687d3ff7a2f66bf2101..1b91285aebe96bc70aae8dd0143c5d6050b16d5e 100644
+--- a/Telegram/SourceFiles/tele/tele_message_menu.cpp
++++ b/Telegram/SourceFiles/tele/tele_message_menu.cpp
+@@ -189,7 +189,9 @@ void InsertMessageTools(
+ 			MenuKind::Message,
+ 			item->history()->peer,
+ 			item->id,
+-			item->originalText().text);
++			item->originalText().text,
++			item->history()->peer->isForum() ? item->topicRootId() : MsgId(),
++			item->sublistPeerId());
+ 	}
+ 	ApplyMenuLayout(menu, {
+ 		.kind = MenuKind::Message,
+diff --git a/Telegram/SourceFiles/tele/tele_money_incoming.cpp b/Telegram/SourceFiles/tele/tele_money_incoming.cpp
+index f374fa4fda69a8eda6d812ef486f42b28ba62da9..e911875611207422619044dfbb8daf9f0765db03 100644
+--- a/Telegram/SourceFiles/tele/tele_money_incoming.cpp
++++ b/Telegram/SourceFiles/tele/tele_money_incoming.cpp
+@@ -44,7 +44,9 @@ public:
+ 	~Tracker();
+ 
+ 	[[nodiscard]] rpl::producer<int> unseenValue() const;
++	[[nodiscard]] rpl::producer<MoneyIncomingTransfer> transfers() const;
+ 	void markSeen();
++	void watch(int delta);
+ 
+ private:
+ 	[[nodiscard]] bool active() const;
+@@ -60,6 +62,8 @@ private:
+ 	const not_null<Main::Session*> _session;
+ 	base::Timer _timer;
+ 	rpl::variable<int> _unseen = 0;
++	rpl::event_stream<MoneyIncomingTransfer> _transfers;
++	int _watchers = 0;
+ 	std::deque<QString> _order;
+ 	base::flat_set<QString> _seen;
+ 	bool _baseline = false;
+@@ -109,6 +113,34 @@ private:
+ 	});
+ }
+ 
++[[nodiscard]] MoneyIncomingTransfer TransferOf(
++		not_null<Main::Session*> session,
++		const MTPDwalletTransaction &item,
++		const QString &from) {
++	auto result = MoneyIncomingTransfer{
++		.id = qs(item.vid()),
++		.amount = int64(item.vamount().v),
++		.date = item.vdate().v,
++		.from = from,
++		.comment = item.is_comment_encrypted()
++			? QString()
++			: qs(item.vcomment().value_or_empty()),
++	};
++	item.vpeer().match([&](const MTPDwalletTransactionPeerUser &data) {
++		result.peer = peerFromUser(data.vuser_id());
++		result.address = qs(data.vaddress());
++	}, [&](const MTPDwalletTransactionPeerChannel &data) {
++		result.peer = peerFromChannel(data.vchannel_id());
++		result.address = qs(data.vaddress());
++	}, [&](const MTPDwalletTransactionPeerAddress &data) {
++		result.address = qs(data.vaddress());
++	}, [&](const MTPDwalletTransactionPeerOnramp &data) {
++		result.address = qs(data.vaddress());
++	}, [](const auto &) {
++	});
++	return result;
++}
++
+ Tracker::Tracker(not_null<Main::Session*> session)
+ : _session(session)
+ , _timer([=] { poll(); }) {
+@@ -138,10 +170,25 @@ Tracker::~Tracker() {
+ }
+ 
+ bool Tracker::active() const {
+-	return (IncomingTransfersNotify() || IncomingTransfersBadge())
++	return (IncomingTransfersNotify()
++			|| IncomingTransfersBadge()
++			|| (_watchers > 0))
+ 		&& _session->appConfig().walletAvailable();
+ }
+ 
++void Tracker::watch(int delta) {
++	const auto was = active();
++	_watchers += delta;
++	if (!was && active()) {
++		_baseline = false;
++	}
++	refreshActive();
++}
++
++rpl::producer<MoneyIncomingTransfer> Tracker::transfers() const {
++	return _transfers.events();
++}
++
+ void Tracker::refreshActive() {
+ 	if (!active()) {
+ 		_timer.cancel();
+@@ -209,8 +256,11 @@ void Tracker::apply(const MTPwallet_Transactions &result) {
+ 			continue;
+ 		}
+ 		++added;
++		const auto from = FromText(_session, item.vpeer());
++		if (_watchers > 0) {
++			_transfers.fire(TransferOf(_session, item, from));
++		}
+ 		if (IncomingTransfersNotify()) {
+-			const auto from = FromText(_session, item.vpeer());
+ 			Notify(_session, {
+ 				.kind = NoticeKind::Money,
+ 				.tone = NoticeTone::Success,
+@@ -330,6 +380,25 @@ void SetupMoneyIncoming(not_null<Main::Session*> session) {
+ 	});
+ }
+ 
++rpl::producer<MoneyIncomingTransfer> MoneyIncomingTransfers(
++		not_null<Main::Session*> session) {
++	const auto tracker = Find(session);
++	return tracker ? tracker->transfers() : rpl::never<MoneyIncomingTransfer>();
++}
++
++rpl::lifetime WatchMoneyIncoming(not_null<Main::Session*> session) {
++	const auto tracker = Find(session);
++	if (!tracker) {
++		return rpl::lifetime();
++	}
++	tracker->watch(1);
++	return rpl::lifetime([=] {
++		if (const auto alive = Find(session); alive == tracker) {
++			alive->watch(-1);
++		}
++	});
++}
++
+ void MoneyIncomingSeen(not_null<Main::Session*> session) {
+ 	if (const auto tracker = Find(session)) {
+ 		tracker->markSeen();
+diff --git a/Telegram/SourceFiles/tele/tele_money_incoming.h b/Telegram/SourceFiles/tele/tele_money_incoming.h
+index 7c73fe3a37fdcd40b5659fbb1f734e6f9f95acf0..48731af65e69f8c9c277ae7b935a9e16cc86ec4b 100644
+--- a/Telegram/SourceFiles/tele/tele_money_incoming.h
++++ b/Telegram/SourceFiles/tele/tele_money_incoming.h
+@@ -14,7 +14,21 @@ struct SettingsButton;
+ 
+ namespace Tele {
+ 
++struct MoneyIncomingTransfer {
++	QString id;
++	int64 amount = 0;
++	TimeId date = 0;
++	PeerId peer = 0;
++	QString address;
++	QString from;
++	QString comment;
++};
++
+ void SetupMoneyIncoming(not_null<Main::Session*> session);
++[[nodiscard]] rpl::producer<MoneyIncomingTransfer> MoneyIncomingTransfers(
++	not_null<Main::Session*> session);
++[[nodiscard]] rpl::lifetime WatchMoneyIncoming(
++	not_null<Main::Session*> session);
+ void MoneyIncomingSeen(not_null<Main::Session*> session);
+ void AddMoneyIncomingBadge(
+ 	not_null<Ui::RpWidget*> button,

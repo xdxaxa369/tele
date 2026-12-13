@@ -1,0 +1,292 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 30 Sep 2026 04:05:39 +0300
+Subject: [PATCH] feat: rewrite only the link preview
+
+---
+ .../SourceFiles/settings/settings_tele.cpp    |   5 +
+ .../SourceFiles/tele/tele_link_previews.cpp   | 103 ++++++++++++++----
+ .../SourceFiles/tele/tele_link_previews.h     |   3 +
+ .../SourceFiles/tele/tele_link_rewrites.cpp   |  13 +++
+ Telegram/SourceFiles/tele/tele_options.cpp    |  10 ++
+ Telegram/SourceFiles/tele/tele_options.h      |   2 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |   1 +
+ 7 files changed, 115 insertions(+), 22 deletions(-)
+
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index f966b645ac9a09add8071aff324b0fd6083df95f..ae3e20a270c1d1e1546e9fda708d5535d7309a69 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -1603,6 +1603,11 @@ void AddLinkRewrites(SectionBuilder &builder) {
+ 		SetupLink(button, option.id());
+ 	}
+ 	AddAbout(builder, option.id(), description);
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionRewritePreviewOnly,
++		{ u"link preview"_q, u"embed"_q },
++		::Tele::kOptionLinkRewrites);
+ }
+ 
+ class LocalNameRow final : public PeerListRowWithLink {
+diff --git a/Telegram/SourceFiles/tele/tele_link_previews.cpp b/Telegram/SourceFiles/tele/tele_link_previews.cpp
+index 8e2fee06f71f4cf788412ef035af3e07c26fe630..eec72f5778819e3d0e9cc758743d2966fc58af99 100644
+--- a/Telegram/SourceFiles/tele/tele_link_previews.cpp
++++ b/Telegram/SourceFiles/tele/tele_link_previews.cpp
+@@ -46,6 +46,7 @@ struct FieldPaste {
+ 
+ struct ProcessorState {
+ 	not_null<Ui::InputField*> field;
++	not_null<Processor*> processor;
+ 	std::optional<QStringList> before;
+ 	bool pasted = false;
+ };
+@@ -184,41 +185,62 @@ void ShowCustomLinkBox(
+ 	}));
+ }
+ 
+-void AddLinkPreview(
+-		std::shared_ptr<ChatHelpers::Show> show,
+-		not_null<HistoryView::Controls::WebpageProcessor*> processor,
+-		const QString &link) {
+-	const auto apply = [=](WebPageData *page) {
+-		const auto now = base::unixtime::now();
+-		if (!page
+-			|| page->failed
+-			|| (page->pendingTill > 0 && page->pendingTill < now)) {
+-			show->showToast(tr::lng_preview_cant(tr::now));
+-			return;
+-		}
+-		processor->apply({
+-			.id = page->id,
+-			.url = page->url,
+-			.manual = true,
+-		});
+-	};
++[[nodiscard]] bool Previewable(WebPageData *page) {
++	const auto now = base::unixtime::now();
++	return page
++		&& !page->failed
++		&& !(page->pendingTill > 0 && page->pendingTill < now);
++}
++
++void ResolveLink(
++		not_null<Processor*> processor,
++		const QString &link,
++		Fn<void(WebPageData*)> done) {
+ 	const auto resolver = processor->resolver();
+ 	if (const auto value = resolver->lookup(link)) {
+-		apply(*value);
++		done(*value);
+ 		return;
+ 	} else if (OfflineForLaunch()) {
+-		apply(nullptr);
++		done(nullptr);
+ 		return;
+ 	}
+ 	resolver->resolved(
+ 	) | rpl::filter([=](const QString &resolved) {
+ 		return (resolved == link);
+ 	}) | rpl::take(1) | rpl::on_next([=] {
+-		apply(resolver->lookup(link).value_or(nullptr));
++		done(resolver->lookup(link).value_or(nullptr));
+ 	}, processor->lifetime());
+ 	resolver->request(link);
+ }
+ 
++void ApplyManualPreview(
++		not_null<Processor*> processor,
++		not_null<WebPageData*> page) {
++	processor->apply({
++		.id = page->id,
++		.url = page->url,
++		.manual = true,
++	});
++}
++
++[[nodiscard]] bool AutoPreview(not_null<Processor*> processor) {
++	const auto draft = processor->draft();
++	return !draft.manual && !draft.removed;
++}
++
++void AddLinkPreview(
++		std::shared_ptr<ChatHelpers::Show> show,
++		not_null<HistoryView::Controls::WebpageProcessor*> processor,
++		const QString &link) {
++	ResolveLink(processor, link, [=](WebPageData *page) {
++		if (!Previewable(page)) {
++			show->showToast(tr::lng_preview_cant(tr::now));
++			return;
++		}
++		ApplyManualPreview(processor, page);
++	});
++}
++
+ } // namespace
+ 
+ void NotifyFieldPaste(not_null<Ui::InputField*> field, QString text) {
+@@ -239,7 +261,7 @@ void SetupLinkPreviews(
+ 		not_null<Ui::InputField*> field,
+ 		not_null<Processor*> processor) {
+ 	const auto state = processor->lifetime().make_state<ProcessorState>(
+-		ProcessorState{ .field = field });
++		ProcessorState{ .field = field, .processor = processor });
+ 	const auto raw = processor.get();
+ 	States()[raw] = state;
+ 	processor->lifetime().add([=] {
+@@ -337,6 +359,43 @@ bool SkipAutoLinkPreview(not_null<Processor*> processor) {
+ 	return true;
+ }
+ 
++void PreviewRewrittenLinks(
++		not_null<Ui::InputField*> field,
++		const base::flat_map<QString, QString> &rewritten) {
++	const auto i = ranges::find_if(States(), [&](const auto &pair) {
++		return (pair.second->field == field);
++	});
++	if (i == end(States())) {
++		return;
++	}
++	const auto processor = i->second->processor;
++	const auto resolver = processor->resolver();
++	auto link = QString();
++	auto url = QString();
++	for (const auto &current : CurrentLinks(field, processor)) {
++		if (const auto j = rewritten.find(current); j != end(rewritten)) {
++			link = current;
++			url = j->second;
++			break;
++		} else if (const auto page = resolver->lookup(current)) {
++			if (!*page) {
++				continue;
++			}
++		}
++		return;
++	}
++	if (url.isEmpty() || !AutoPreview(processor)) {
++		return;
++	}
++	ResolveLink(processor, url, [=](WebPageData *page) {
++		if (Previewable(page)
++			&& AutoPreview(processor)
++			&& CurrentLinks(field, processor).contains(link)) {
++			ApplyManualPreview(processor, page);
++		}
++	});
++}
++
+ void AddCustomLinkPreviewButtons(
+ 		not_null<Ui::VerticalLayout*> container,
+ 		CustomLinkPreviewArgs &&args) {
+diff --git a/Telegram/SourceFiles/tele/tele_link_previews.h b/Telegram/SourceFiles/tele/tele_link_previews.h
+index d1d0801eefb95a8284f3681773cd20ceb10ce20d..95a93cae2be558a704027578f6526a243adce2ea 100644
+--- a/Telegram/SourceFiles/tele/tele_link_previews.h
++++ b/Telegram/SourceFiles/tele/tele_link_previews.h
+@@ -37,6 +37,9 @@ void ApplyLinkPreviewDraft(
+ 	Data::WebPageDraft draft);
+ [[nodiscard]] bool SkipAutoLinkPreview(
+ 	not_null<HistoryView::Controls::WebpageProcessor*> processor);
++void PreviewRewrittenLinks(
++	not_null<Ui::InputField*> field,
++	const base::flat_map<QString, QString> &rewritten);
+ 
+ struct CustomLinkPreviewArgs {
+ 	std::shared_ptr<Ui::Show> show;
+diff --git a/Telegram/SourceFiles/tele/tele_link_rewrites.cpp b/Telegram/SourceFiles/tele/tele_link_rewrites.cpp
+index f763f3f6ab5c9c1a168fafcb99302fa6b6e26fb4..4ee63c89f24d1d1de9dc6d4beee058024ebac608 100644
+--- a/Telegram/SourceFiles/tele/tele_link_rewrites.cpp
++++ b/Telegram/SourceFiles/tele/tele_link_rewrites.cpp
+@@ -420,6 +420,16 @@ void ShowChangesToast(
+ 	}
+ }
+ 
++[[nodiscard]] base::flat_map<QString, QString> Rewritten(const Memo &memo) {
++	auto result = base::flat_map<QString, QString>();
++	for (const auto &[url, rewritten] : memo) {
++		if (rewritten) {
++			result.emplace(url, *rewritten);
++		}
++	}
++	return result;
++}
++
+ void RewritePasted(
+ 		not_null<Ui::InputField*> field,
+ 		int start,
+@@ -450,6 +460,9 @@ void RewritePasted(
+ 	const auto urls = RewriteUrls(full, head, till, memo, changes);
+ 	if (!tags && !urls) {
+ 		return;
++	} else if (RewritePreviewOnly()) {
++		PreviewRewrittenLinks(field, Rewritten(memo));
++		return;
+ 	}
+ 	const auto tail = after - end;
+ 	field->setTextWithTags(full, Ui::InputField::HistoryAction::NewEntry);
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index e52b3ec4518a888bead22ae8da4c323e721a9664..edb0fc78f9a0b5cba319c82ed0922d6cf8bc7dea 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -106,6 +106,7 @@ const char kOptionUsernameAliases[] = "tele-username-aliases";
+ const char kOptionNoPhoneInHeader[] = "tele-no-phone-in-header";
+ const char kOptionNftPurchasePrice[] = "tele-nft-purchase-price";
+ const char kOptionLinkRewrites[] = "tele-link-rewrites";
++const char kOptionRewritePreviewOnly[] = "tele-rewrite-preview-only";
+ const char kOptionLocalNames[] = "tele-local-names";
+ const char kOptionAppIcon[] = "tele-app-icon";
+ const char kOptionTrayIcon[] = "tele-tray-icon";
+@@ -744,6 +745,11 @@ base::options::option<QString> LinkRewritesOption({
+ 	.description = "Applies to links you paste into a message.",
+ });
+ 
++base::options::toggle RewritePreviewOnlyOption({
++	.id = kOptionRewritePreviewOnly,
++	.name = "Rewrite only the preview",
++});
++
+ base::options::option<QString> LocalNamesOption({
+ 	.id = kOptionLocalNames,
+ 	.name = "Custom names",
+@@ -1645,6 +1651,10 @@ rpl::producer<QString> LinkRewritesValue() {
+ 	});
+ }
+ 
++bool RewritePreviewOnly() {
++	return RewritePreviewOnlyOption.value();
++}
++
+ void SetLocalNames(const QString &value) {
+ 	LocalNamesOption.set(value);
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 6f96117b15c9922f3b0071ebcf32ff7353f17668..2cffba746d316ea726a7b9a2684bb5a96f9c0780 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -102,6 +102,7 @@ extern const char kOptionUsernameAliases[];
+ extern const char kOptionNoPhoneInHeader[];
+ extern const char kOptionNftPurchasePrice[];
+ extern const char kOptionLinkRewrites[];
++extern const char kOptionRewritePreviewOnly[];
+ extern const char kOptionLocalNames[];
+ extern const char kOptionAppIcon[];
+ extern const char kOptionTrayIcon[];
+@@ -278,6 +279,7 @@ void SetUsernameAliases(const QString &value);
+ [[nodiscard]] QString LinkRewrites();
+ void SetLinkRewrites(const QString &value);
+ [[nodiscard]] rpl::producer<QString> LinkRewritesValue();
++[[nodiscard]] bool RewritePreviewOnly();
+ void SetLocalNames(const QString &value);
+ [[nodiscard]] rpl::producer<QString> LocalNamesValue();
+ [[nodiscard]] QString AppIcon();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 9e06e370c295c4dac4d7b244f1f9f1f03e11f152..847ecc03091cf95c9f89c4de3640429057b7303b 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -111,6 +111,7 @@ struct Spec {
+ 		Toggle(kOptionNoLinkWarning),
+ 		Toggle(kOptionCleanOpenedLinks),
+ 		Toggle(kOptionCleanSentLinks),
++		Toggle(kOptionRewritePreviewOnly),
+ 		Toggle(kOptionHideAllChats),
+ 		Toggle(kOptionHideCommunities),
+ 		Toggle(kOptionHideSimilar),

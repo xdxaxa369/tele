@@ -1,0 +1,5076 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 15:43:24 +0100
+Subject: [PATCH] fix: stop recording read receipts notifications and script
+ activity
+
+---
+ Telegram/CMakeLists.txt                       |   3 -
+ Telegram/Resources/tele_html/mtp_console.css  | 222 +----
+ Telegram/Resources/tele_html/mtp_console.html |   7 +-
+ Telegram/Resources/tele_html/mtp_console.js   | 764 +--------------
+ Telegram/SourceFiles/history/history.cpp      |   2 -
+ .../view/history_view_context_menu.cpp        |  19 +-
+ .../SourceFiles/settings/settings_tele.cpp    |  38 -
+ .../tele/scripting/tele_script_engine.cpp     | 117 +--
+ .../tele/scripting/tele_script_engine.h       |  14 -
+ .../tele/scripting/tele_script_hooks.cpp      | 147 +--
+ .../tele/scripting/tele_script_hooks.h        |  22 -
+ .../tele/scripting/tele_script_instance.cpp   |  69 +-
+ .../tele/scripting/tele_script_instance.h     |   1 -
+ .../tele/scripting/tele_script_manager.cpp    | 550 -----------
+ .../tele/scripting/tele_script_timing.h       |  22 -
+ .../tele/tele_gift_studio_menu.cpp            |  24 +-
+ .../SourceFiles/tele/tele_menu_registry.cpp   |   5 -
+ .../SourceFiles/tele/tele_mtp_console.cpp     |  40 -
+ .../tele/tele_mtp_console_requests.cpp        | 161 +---
+ .../tele/tele_mtp_console_requests.h          |  21 +-
+ Telegram/SourceFiles/tele/tele_notices.cpp    | 877 +-----------------
+ Telegram/SourceFiles/tele/tele_notices.h      |  68 +-
+ Telegram/SourceFiles/tele/tele_options.cpp    |  87 +-
+ Telegram/SourceFiles/tele/tele_options.h      |  11 -
+ .../SourceFiles/tele/tele_rate_limits.cpp     |  60 +-
+ Telegram/SourceFiles/tele/tele_read_log.cpp   | 293 ------
+ Telegram/SourceFiles/tele/tele_read_log.h     |  21 -
+ .../SourceFiles/tele/tele_settings_io.cpp     |   7 -
+ 28 files changed, 99 insertions(+), 3573 deletions(-)
+ delete mode 100644 Telegram/SourceFiles/tele/scripting/tele_script_timing.h
+ delete mode 100644 Telegram/SourceFiles/tele/tele_read_log.cpp
+ delete mode 100644 Telegram/SourceFiles/tele/tele_read_log.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index e554396a209d39c2400d0e76fb1773f084e0191b..06e38c7e4332442ee41c88fd936b8699f258cc8d 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3093,7 +3093,6 @@ PRIVATE
+     tele/scripting/tele_script_section.h
+     tele/scripting/tele_script_storage.cpp
+     tele/scripting/tele_script_storage.h
+-    tele/scripting/tele_script_timing.h
+     tele/scripting/tele_script_tl.cpp
+     tele/scripting/tele_script_tl.h
+     tele/scripting/tele_script_typings.cpp
+@@ -3473,8 +3472,6 @@ PRIVATE
+     tele/tele_reaction_order.h
+     tele/tele_reaction_strip.cpp
+     tele/tele_reaction_strip.h
+-    tele/tele_read_log.cpp
+-    tele/tele_read_log.h
+     tele/tele_recent_emoji.cpp
+     tele/tele_recent_emoji.h
+     tele/tele_recover_forwarded.cpp
+diff --git a/Telegram/Resources/tele_html/mtp_console.css b/Telegram/Resources/tele_html/mtp_console.css
+index 4ad2af2e3ec2b77b81483e12016f1ed8bfb738d4..695dde0b853769976e8dba1aaebe87e0aa843326 100644
+--- a/Telegram/Resources/tele_html/mtp_console.css
++++ b/Telegram/Resources/tele_html/mtp_console.css
+@@ -1,6 +1,4 @@
+-html[data-lower="1"] #method::placeholder,
+-html[data-lower="1"] #log-search::placeholder,
+-html[data-lower="1"] #console-filter::placeholder {
++html[data-lower="1"] #method::placeholder {
+ 	text-transform: lowercase;
+ }
+ [hidden] {
+@@ -30,81 +28,6 @@ html[data-lower="1"] #console-filter::placeholder {
+ 	color: var(--accent);
+ 	font-weight: 600;
+ }
+-#history {
+-	flex: 0 0 260px;
+-	display: flex;
+-	flex-direction: column;
+-	min-height: 0;
+-	border-right: 1px solid var(--divider);
+-}
+-#history-list {
+-	flex: 1 1 auto;
+-	overflow: auto;
+-	min-height: 0;
+-}
+-#history-empty {
+-	flex: 1 1 auto;
+-	padding: 16px 12px;
+-	color: var(--dim);
+-	font-size: 12px;
+-}
+-#history-foot {
+-	flex: 0 0 auto;
+-	padding: 8px 10px;
+-	border-top: 1px solid var(--divider);
+-}
+-.hrow {
+-	padding: 5px 10px 6px;
+-	border-bottom: 1px solid var(--divider);
+-	font-size: 12px;
+-	cursor: pointer;
+-	user-select: none;
+-}
+-.hrow:hover {
+-	background: var(--bg-over);
+-}
+-.hrow-top,
+-.hrow-bottom {
+-	display: flex;
+-	align-items: baseline;
+-	gap: 8px;
+-	white-space: nowrap;
+-}
+-.hrow-method {
+-	flex: 1 1 auto;
+-	min-width: 0;
+-	overflow: hidden;
+-	text-overflow: ellipsis;
+-}
+-.hrow-actions {
+-	flex: 0 0 auto;
+-	display: flex;
+-	gap: 8px;
+-	visibility: hidden;
+-}
+-.hrow:hover .hrow-actions {
+-	visibility: visible;
+-}
+-.hrow-actions .link {
+-	color: var(--dim);
+-}
+-.hrow-actions .link:hover {
+-	color: var(--accent);
+-}
+-.hrow-status {
+-	flex: 1 1 auto;
+-	min-width: 0;
+-	overflow: hidden;
+-	text-overflow: ellipsis;
+-	color: var(--syntax-type);
+-}
+-.hrow-status.fail {
+-	color: var(--attention);
+-}
+-.hrow-meta {
+-	flex: 0 0 auto;
+-	color: var(--dim);
+-}
+ #work {
+ 	flex: 1 1 0;
+ 	display: flex;
+@@ -876,99 +799,9 @@ body.tab-scripts .requests-only {
+ 	white-space: pre-wrap;
+ 	overflow-wrap: anywhere;
+ }
+-#log-tools {
+-	flex: 0 0 auto;
+-	display: flex;
+-	flex-wrap: wrap;
+-	align-items: center;
+-	gap: 6px 8px;
+-	padding: 6px 16px;
+-	border-bottom: 1px solid var(--divider);
+-}
+-#log-search {
+-	flex: 0 1 260px;
+-	min-width: 120px;
+-	font: inherit;
+-	font-size: 12px;
+-	color: var(--text);
+-	background: var(--td-filter-input-inactive-bg);
+-	border: 1px solid var(--border);
+-	padding: 2px 8px;
+-	outline: none;
+-}
+-#log-search:focus,
+-#console-filter:focus,
+ #repl-target:focus {
+ 	border-color: var(--accent);
+ }
+-#log-count {
+-	font-size: 12px;
+-	color: var(--dim);
+-	white-space: nowrap;
+-}
+-#log-box {
+-	position: relative;
+-	flex: 1 1 0;
+-	display: flex;
+-	min-height: 0;
+-}
+-#log {
+-	flex: 1 1 auto;
+-	min-width: 0;
+-	overflow: auto;
+-	padding: 4px 0 8px;
+-	font-size: 12px;
+-}
+-.lrow {
+-	display: grid;
+-	grid-template-columns: max-content 7ch minmax(0, 1fr);
+-	column-gap: 10px;
+-	padding: 0 16px;
+-}
+-.lrow:hover {
+-	background: var(--bg-over);
+-}
+-.lrow-time,
+-.lrow-level {
+-	color: var(--dim);
+-	white-space: nowrap;
+-}
+-.lrow-text {
+-	white-space: pre-wrap;
+-	overflow-wrap: anywhere;
+-}
+-.lvl-warning .lrow-level,
+-.lvl-warning .lrow-text {
+-	color: var(--syntax-invisible);
+-}
+-.lvl-error .lrow-level,
+-.lvl-error .lrow-text,
+-.lvl-fault .lrow-level,
+-.lvl-fault .lrow-text {
+-	color: var(--attention);
+-}
+-.lvl-fault .lrow-level {
+-	font-weight: 600;
+-}
+-.lrow mark {
+-	color: inherit;
+-	background: color-mix(in srgb, var(--accent) 30%, transparent);
+-	border-radius: 2px;
+-}
+-.log-empty {
+-	padding: 10px 16px;
+-	color: var(--dim);
+-}
+-#log-follow {
+-	position: absolute;
+-	right: 24px;
+-	bottom: 12px;
+-	color: var(--accent);
+-	background: var(--bg);
+-}
+-#log-follow:hover {
+-	background: var(--bg-over);
+-}
+ #play {
+ 	flex: 1 1 0;
+ 	display: flex;
+@@ -1045,20 +878,6 @@ body.tab-scripts .requests-only {
+ 	padding: 1px 4px;
+ 	outline: none;
+ }
+-#console-filter {
+-	flex: 1 1 120px;
+-	min-width: 60px;
+-	font: inherit;
+-	font-size: 12px;
+-	color: var(--text);
+-	background: var(--td-filter-input-inactive-bg);
+-	border: 1px solid var(--border);
+-	padding: 2px 8px;
+-	outline: none;
+-}
+-#console-levels .mode {
+-	padding: 1px 8px;
+-}
+ #console-box {
+ 	position: relative;
+ 	flex: 1 1 0;
+@@ -1071,16 +890,6 @@ body.tab-scripts .requests-only {
+ 	overflow: auto;
+ 	font-size: 12px;
+ }
+-#console-follow {
+-	position: absolute;
+-	right: 20px;
+-	bottom: 10px;
+-	color: var(--accent);
+-	background: var(--bg);
+-}
+-#console-follow:hover {
+-	background: var(--bg-over);
+-}
+ .crow {
+ 	display: grid;
+ 	grid-template-columns: 2ch minmax(0, 1fr) auto;
+@@ -1093,43 +902,16 @@ body.tab-scripts .requests-only {
+ 	text-align: center;
+ 	user-select: none;
+ }
+-.crow-input .crow-mark {
+-	color: var(--accent);
+-}
+-.crow-input {
+-	cursor: pointer;
+-}
+-.crow-input:hover {
+-	background: var(--bg-over);
+-}
+-.crow-code,
+ .crow-text {
+ 	margin: 0;
+ 	font: inherit;
+ 	white-space: pre-wrap;
+ 	overflow-wrap: anywhere;
+ }
+-.crow-time {
+-	color: var(--dim);
+-	font-size: 11px;
+-	white-space: nowrap;
+-	opacity: .8;
+-}
+-.crow.lvl-warning {
+-	background: color-mix(in srgb, var(--syntax-invisible) 10%, transparent);
+-}
+-.crow.lvl-error,
+-.crow.lvl-fault {
++.crow.lvl-error {
+ 	background: color-mix(in srgb, var(--attention) 8%, transparent);
+ }
+-.crow.lvl-warning .crow-mark,
+-.crow.lvl-warning .lrow-text {
+-	color: var(--syntax-invisible);
+-}
+ .crow.lvl-error .crow-mark,
+-.crow.lvl-fault .crow-mark,
+-.crow.lvl-error .lrow-text,
+-.crow.lvl-fault .lrow-text,
+ .crow.lvl-error .crow-text {
+ 	color: var(--attention);
+ }
+diff --git a/Telegram/Resources/tele_html/mtp_console.html b/Telegram/Resources/tele_html/mtp_console.html
+index 0b2b6fbd137839d9b84bf4b7168addf35750ee99..82b4d5bde73d01e49c0df3b8210cedcaad578c0c 100644
+--- a/Telegram/Resources/tele_html/mtp_console.html
++++ b/Telegram/Resources/tele_html/mtp_console.html
+@@ -20,7 +20,6 @@
+ <button id="cancel" class="ui danger requests-only" type="button" hidden>Cancel</button>
+ </header>
+ <main id="main">
+-<aside id="history"><div id="history-list"></div><div id="history-empty" class="ui">No requests yet.</div><div id="history-foot"><button id="history-clear" class="ui danger" type="button">Clear history</button></div></aside>
+ <section id="work">
+ <div id="editor">
+ <div id="text-pane"><pre id="highlight" aria-hidden="true"></pre><textarea id="input" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" wrap="soft"></textarea></div>
+@@ -40,15 +39,13 @@
+ <div id="script-pane" hidden>
+ <div id="script-head"></div>
+ <div id="script-details"></div>
+-<div id="log-tools"><div class="modes" id="log-levels"><button class="mode ui on" type="button" data-level="0">All</button><button class="mode ui" type="button" data-level="1" title="Warnings, errors and faults">Warnings</button><button class="mode ui" type="button" data-level="2" title="Errors and faults">Errors</button></div><input id="log-search" type="text" spellcheck="false" autocomplete="off" placeholder="Search the log"><span id="log-count" class="ui"></span><span class="grow"></span><button id="log-copy" class="ui" type="button">Copy</button></div>
+-<div id="log-box"><div id="log"></div><button id="log-follow" class="ui" type="button" hidden>Scroll to the end</button></div>
+ </div>
+ <div id="play">
+ <div id="play-editor-pane"><div id="play-tools"><button id="play-run" class="ui" type="button" title="Ctrl+Enter">&#9655; Run</button><span id="play-hint" class="ui">Ctrl+Enter runs the buffer or the selection</span></div><div id="play-editor"><div id="play-status" class="ui">Loading the editor&#8230;</div></div></div>
+ <div id="vsplit"></div>
+ <section id="play-console">
+-<div id="console-tools"><select id="repl-target" title="Where the code runs"></select><button id="console-clear" class="ui" type="button" title="Clear the console">Clear</button><input id="console-filter" type="text" spellcheck="false" autocomplete="off" placeholder="Filter"><div class="modes" id="console-levels"><button class="mode ui on" type="button" data-level="0">All</button><button class="mode ui" type="button" data-level="1" title="Warnings, errors and faults">Warnings</button><button class="mode ui" type="button" data-level="2" title="Errors and faults">Errors</button></div></div>
+-<div id="console-box"><div id="console-out"></div><button id="console-follow" class="ui" type="button" hidden>Scroll to the end</button></div>
++<div id="console-tools"><select id="repl-target" title="Where the code runs"></select><button id="console-clear" class="ui" type="button" title="Clear the console">Clear</button></div>
++<div id="console-box"><div id="console-out"></div></div>
+ <div id="console-prompt"><span class="crow-mark">&#8250;</span><div id="prompt-editor"></div></div>
+ </section>
+ </div>
+diff --git a/Telegram/Resources/tele_html/mtp_console.js b/Telegram/Resources/tele_html/mtp_console.js
+index 88d1bf8bdb93eee9466b42265a0e8f0dff9c9e94..4e4a2ddcb3491ffc20718aa5c787d62da126378c 100644
+--- a/Telegram/Resources/tele_html/mtp_console.js
++++ b/Telegram/Resources/tele_html/mtp_console.js
+@@ -784,63 +784,9 @@ function peerFits(kind, type) {
+ 	return true;
+ }
+ 
+-function collectPeerWords(value, type, out) {
+-	if (!value || !type) {
+-		return;
+-	} else if (value.v) {
+-		const element = vectorElement(type);
+-		for (const item of value.v) {
+-			collectPeerWords(item, element, out);
+-		}
+-		return;
+-	} else if (value.o !== undefined) {
+-		const combinator = combinatorOf(value.o, type === '!X');
+-		for (const field of value.f) {
+-			const param = paramOf(combinator, field[0]);
+-			if (param) {
+-				collectPeerWords(field[1], param.type, out);
+-			}
+-		}
+-		return;
+-	}
+-	const text = (value.w !== undefined) ? value.w : (value.n !== undefined) ? value.n : value.s;
+-	const lower = String(text || '').toLowerCase();
+-	if (text && isPeerType(type) && lower !== 'me' && lower !== '@me' && lower !== 'self') {
+-		out.push({ text: String(text), type: peerTypeOf(type) });
+-	}
+-}
+-
+-function historyPeers() {
+-	const result = [];
+-	for (const item of state.history) {
+-		let value = null;
+-		try {
+-			value = parseRequest(item.t);
+-		} catch (e) {
+-			continue;
+-		}
+-		collectPeerWords(value, '!X', result);
+-	}
+-	return result;
+-}
+-
+ function knownPeers(type) {
+ 	const result = [];
+ 	const seen = new Set();
+-	const named = new Map();
+-	for (const peer of state.peers) {
+-		named.set(peerToken(peer).toLowerCase(), peer);
+-		named.set(String(peer.id), peer);
+-	}
+-	for (const used of historyPeers()) {
+-		const key = used.text.toLowerCase();
+-		if (seen.has(key) || used.type !== type) {
+-			continue;
+-		}
+-		seen.add(key);
+-		const peer = named.get(key);
+-		result.push({ text: used.text, name: peer ? peer.n : '', kind: peer ? peer.k : '', recent: true });
+-	}
+ 	for (const peer of state.peers) {
+ 		const text = peerToken(peer);
+ 		const key = text.toLowerCase();
+@@ -848,7 +794,7 @@ function knownPeers(type) {
+ 			continue;
+ 		}
+ 		seen.add(key);
+-		result.push({ text: text, name: peer.n, kind: peer.k, recent: false });
++		result.push({ text: text, name: peer.n, kind: peer.k });
+ 	}
+ 	return result;
+ }
+@@ -1305,7 +1251,6 @@ function valueItems(type) {
+ 			items.push({
+ 				label: peer.text,
+ 				detail: peer.name || peer.kind || '',
+-				marker: peer.recent ? 'recent' : '',
+ 				insert: peer.text,
+ 				reopen: false,
+ 				exact: true,
+@@ -2513,7 +2458,6 @@ const state = {
+ 	ticker: 0,
+ 	result: null,
+ 	resultToken: 0,
+-	history: [],
+ 	nonce: 0,
+ 	flashTimer: 0,
+ 	forceComplete: false,
+@@ -2609,18 +2553,6 @@ function formatSize(size) {
+ 	return (size / 1024 / 1024).toFixed(1) + ' MB';
+ }
+ 
+-function formatTime(seconds) {
+-	const date = new Date(seconds * 1000);
+-	const now = new Date();
+-	const pad = function (value) {
+-		return String(value).padStart(2, '0');
+-	};
+-	if (date.toDateString() === now.toDateString()) {
+-		return pad(date.getHours()) + ':' + pad(date.getMinutes());
+-	}
+-	return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate());
+-}
+-
+ function applyTheme() {
+ 	const root = document.documentElement;
+ 	const night = getComputedStyle(root).getPropertyValue('--td-night').trim() === '1';
+@@ -2861,8 +2793,6 @@ function modalOk() {
+ 	hideModal();
+ 	if (!modal) {
+ 		return;
+-	} else if (modal.kind === 'clear') {
+-		post({ event: 'forget', index: -1 });
+ 	} else if (state.pending && state.pending.id === modal.id) {
+ 		const message = Object.assign({}, state.pending.message, { confirmed: true });
+ 		state.pending.message = message;
+@@ -2880,75 +2810,6 @@ function modalCancel() {
+ 	focusEditor();
+ }
+ 
+-function renderHistory() {
+-	const list = els.historyList;
+-	list.textContent = '';
+-	const items = Array.isArray(state.history) ? state.history : [];
+-	els.historyEmpty.style.display = items.length ? 'none' : 'block';
+-	els.historyClear.disabled = !items.length;
+-	items.forEach(function (item, index) {
+-		const row = el('div', 'hrow');
+-		row.title = item.t;
+-		const top = el('div', 'hrow-top');
+-		top.appendChild(span('hrow-method', item.m));
+-		const actions = span('hrow-actions');
+-		actions.appendChild(link('link ui', 'run', function () {
+-			loadHistory(index, true);
+-		}, 'Load and send again'));
+-		actions.appendChild(link('link', '\u00d7', function () {
+-			post({ event: 'forget', index: index });
+-		}, 'Forget'));
+-		top.appendChild(actions);
+-		const bottom = el('div', 'hrow-bottom');
+-		bottom.appendChild(span('hrow-status' + (item.ok ? '' : ' fail'), item.s));
+-		if (item.e) {
+-			bottom.appendChild(span('hrow-meta ui', item.e + ' ms'));
+-		}
+-		bottom.appendChild(span('hrow-meta', formatTime(item.d)));
+-		row.appendChild(top);
+-		row.appendChild(bottom);
+-		row.addEventListener('click', function () {
+-			loadHistory(index, false);
+-		});
+-		row.addEventListener('dblclick', function () {
+-			loadHistory(index, true);
+-		});
+-		list.appendChild(row);
+-	});
+-}
+-
+-function loadHistory(index, run) {
+-	const item = state.history[index];
+-	if (!item) {
+-		return;
+-	}
+-	hidePopup();
+-	clearError();
+-	if (state.mode === 'text') {
+-		els.input.value = item.t;
+-	} else {
+-		let value;
+-		try {
+-			value = parseRequest(item.t);
+-		} catch (e) {
+-			if (!e.parse) {
+-				throw e;
+-			}
+-			state.mode = 'text';
+-			updateModeUi();
+-			els.input.value = item.t;
+-			reportError(e);
+-			return;
+-		}
+-		renderValue(value);
+-	}
+-	updateHint();
+-	focusEditor();
+-	if (run) {
+-		send();
+-	}
+-}
+-
+ function currentValue() {
+ 	if (state.mode === 'form') {
+ 		return formRead();
+@@ -3096,7 +2957,7 @@ function send() {
+ 	}
+ 	clearError();
+ 	const id = ++state.nextId;
+-	const message = { event: 'send', id: id, request: value, text: requestText(value), confirmed: false };
++	const message = { event: 'send', id: id, request: value, confirmed: false };
+ 	startPending({ id: id, method: value.o, started: Date.now(), status: '', message: message });
+ 	post(message);
+ }
+@@ -3201,7 +3062,6 @@ function bindSplit() {
+ 		const rect = els.play.getBoundingClientRect();
+ 		const x = Math.min(Math.max(event.clientX - rect.left, 200), rect.width - 260);
+ 		els.playEditorPane.style.flexBasis = (x / rect.width * 100).toFixed(2) + '%';
+-		store('playSplit', x / rect.width);
+ 	});
+ }
+ 
+@@ -3346,62 +3206,24 @@ function toggleHelp(show) {
+ 	}
+ }
+ 
+-const kLogLevels = { info: 0, warning: 1, error: 2, fault: 3 };
+-const kLogLimit = 2000;
+-const kReplHistoryLimit = 100;
+-const kReplLimit = 500;
+-const kStoragePrefix = 'mtpConsole.';
+ const kPreviewEntries = 5;
+ const kPreviewString = 40;
+-const kDefaultPlayground = 'const self = tg.peers.self\nconsole.log(self)\n';
++const kDefaultPlayground = 'tg.peers.self\n';
+ 
+ const scripting = {
+ 	opened: false,
+ 	folder: '',
+ 	list: [],
+ 	selected: '',
+-	logs: new Map(),
+-	level: 0,
+-	search: '',
+-	follow: true,
+-	shown: 0,
+-	scrollFrame: 0,
+ 	target: '',
+ 	seq: 0,
+-	pending: new Map(),
+-	repl: [],
+-	cleared: new Map(),
+-	consoleLevel: 0,
+-	consoleSearch: '',
+-	consoleFollow: true,
+-	consoleFrame: 0,
+-	history: [],
+-	historyIndex: 0,
+-	draft: '',
+ 	monaco: null,
+ 	loading: false,
+ 	editor: null,
+ 	prompt: null,
+-	saveTimer: 0,
+ 	colors: null,
+ };
+ 
+-function loadStored(key, fallback) {
+-	try {
+-		const value = window.localStorage.getItem(kStoragePrefix + key);
+-		return (value === null) ? fallback : JSON.parse(value);
+-	} catch (e) {
+-		return fallback;
+-	}
+-}
+-
+-function store(key, value) {
+-	try {
+-		window.localStorage.setItem(kStoragePrefix + key, JSON.stringify(value));
+-	} catch (e) {
+-	}
+-}
+-
+ function uiText(text) {
+ 	return (document.documentElement.dataset.lower === '1') ? text.toLowerCase() : text;
+ }
+@@ -3414,7 +3236,6 @@ function setTab(tab) {
+ 	els.scripts.hidden = !scripts;
+ 	els.tabRequests.classList.toggle('on', !scripts);
+ 	els.tabScripts.classList.toggle('on', scripts);
+-	store('tab', state.tab);
+ 	hidePopup();
+ 	if (scripts) {
+ 		showScripts();
+@@ -3431,10 +3252,6 @@ function showScripts() {
+ 		renderTargets();
+ 		selectScript(scripting.selected);
+ 		loadMonaco();
+-	} else if (scripting.selected) {
+-		renderLog();
+-	} else {
+-		renderConsole();
+ 	}
+ 	if (!scripting.selected) {
+ 		focusPrompt();
+@@ -3654,76 +3471,15 @@ function renderTargets() {
+ 	select.value = scripting.target;
+ }
+ 
+-function ensureLog(id) {
+-	if (!scripting.logs.has(id)) {
+-		scripting.logs.set(id, null);
+-		post({ event: 'script-log', id: id });
+-	}
+-}
+-
+ function selectScript(id) {
+ 	scripting.selected = id;
+-	store('script', id);
+ 	for (const row of els.scriptList.children) {
+ 		row.classList.toggle('selected', row.dataset.id === id);
+ 	}
+ 	els.scriptPane.hidden = !id;
+ 	els.play.hidden = !!id;
+ 	if (id) {
+-		scripting.follow = true;
+-		ensureLog(id);
+ 		renderScriptHead();
+-		renderLog();
+-	} else {
+-		scripting.consoleFollow = true;
+-		ensureLog(scripting.target);
+-		renderConsole();
+-	}
+-}
+-
+-function normalizeLine(line) {
+-	const text = String((line && line.text) || '');
+-	const level = (line && kLogLevels[line.level] !== undefined) ? line.level : 'info';
+-	return {
+-		time: Number(line && line.time) || 0,
+-		level: level,
+-		text: text,
+-		lower: text.toLowerCase(),
+-		values: (line && Array.isArray(line.values)) ? line.values : null,
+-		row: null,
+-		crow: null,
+-	};
+-}
+-
+-function logTime(ms) {
+-	const date = new Date(ms);
+-	const pad = function (value, size) {
+-		return String(value).padStart(size || 2, '0');
+-	};
+-	return pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds())
+-		+ '.' + pad(date.getMilliseconds(), 3);
+-}
+-
+-function lineVisible(line) {
+-	return kLogLevels[line.level] >= scripting.level
+-		&& (!scripting.search || line.lower.indexOf(scripting.search) >= 0);
+-}
+-
+-function appendMarked(box, text, lower, query) {
+-	if (!query || lower.length !== text.length) {
+-		box.textContent = text;
+-		return;
+-	}
+-	let at = 0;
+-	for (let found = lower.indexOf(query); found >= 0; found = lower.indexOf(query, at)) {
+-		if (found > at) {
+-			box.appendChild(document.createTextNode(text.slice(at, found)));
+-		}
+-		box.appendChild(el('mark', '', text.slice(found, found + query.length)));
+-		at = found + query.length;
+-	}
+-	if (at < text.length) {
+-		box.appendChild(document.createTextNode(text.slice(at)));
+ 	}
+ }
+ 
+@@ -3931,351 +3687,23 @@ function treeNode(node, key) {
+ 	return wrap;
+ }
+ 
+-function appendValues(box, values) {
+-	values.forEach(function (node, index) {
+-		if (index > 0) {
+-			box.appendChild(document.createTextNode(' '));
+-		}
+-		box.appendChild((Array.isArray(node) && node[0] === 's') ? scalarNode(node, false, false) : treeNode(node, null));
+-	});
+-}
+-
+-function lineContent(line) {
+-	const text = span('lrow-text');
+-	if (line.values) {
+-		appendValues(text, line.values);
+-	} else {
+-		appendMarked(text, line.text, line.lower, scripting.selected ? scripting.search : scripting.consoleSearch);
+-	}
+-	return text;
+-}
+-
+-function logRow(line) {
+-	const row = el('div', 'lrow lvl-' + line.level);
+-	const time = span('lrow-time', logTime(line.time));
+-	time.title = new Date(line.time).toLocaleString();
+-	row.appendChild(time);
+-	row.appendChild(span('lrow-level', line.level));
+-	row.appendChild(lineContent(line));
+-	line.row = row;
+-	return row;
+-}
+-
+-function updateLogCount() {
+-	const lines = scripting.logs.get(scripting.selected);
+-	const total = lines ? lines.length : 0;
+-	const filtered = scripting.level > 0 || !!scripting.search;
+-	els.logCount.textContent = !lines
+-		? ''
+-		: filtered
+-		? scripting.shown + ' of ' + total + ' lines'
+-		: total + (total === 1 ? ' line' : ' lines');
+-}
+-
+-function logEmpty(text) {
+-	els.log.appendChild(el('div', 'log-empty ui', text));
+-}
+-
+-function renderLog() {
+-	const box = els.log;
+-	box.textContent = '';
+-	scripting.shown = 0;
+-	const lines = scripting.logs.get(scripting.selected);
+-	if (!lines) {
+-		logEmpty('Loading the log\u2026');
+-		updateLogCount();
+-		return;
+-	}
+-	const fragment = document.createDocumentFragment();
+-	for (const line of lines) {
+-		line.row = null;
+-		if (lineVisible(line)) {
+-			fragment.appendChild(logRow(line));
+-			++scripting.shown;
+-		}
+-	}
+-	box.appendChild(fragment);
+-	if (!scripting.shown) {
+-		logEmpty(lines.length ? 'No lines match the filter.' : 'The log is empty.');
+-	}
+-	updateLogCount();
+-	els.logFollow.hidden = scripting.follow;
+-	if (scripting.follow) {
+-		box.scrollTop = box.scrollHeight;
+-	}
+-}
+-
+-function scheduleLogScroll() {
+-	if (!scripting.scrollFrame) {
+-		scripting.scrollFrame = requestAnimationFrame(function () {
+-			scripting.scrollFrame = 0;
+-			if (scripting.follow) {
+-				els.log.scrollTop = els.log.scrollHeight;
+-			}
+-		});
+-	}
+-}
+-
+-function appendLogLine(id, raw) {
+-	const lines = scripting.logs.get(id);
+-	if (!lines) {
+-		return;
+-	}
+-	const line = normalizeLine(raw);
+-	lines.push(line);
+-	const dropped = (lines.length > kLogLimit) ? lines.splice(0, lines.length - kLogLimit) : [];
+-	for (const old of dropped) {
+-		if (old.row) {
+-			old.row.remove();
+-			old.row = null;
+-			--scripting.shown;
+-		}
+-		if (old.crow) {
+-			old.crow.remove();
+-			old.crow = null;
+-		}
+-	}
+-	if (els.scripts.hidden) {
+-		return;
+-	} else if (scripting.selected && id === scripting.selected) {
+-		if (lineVisible(line)) {
+-			const empty = els.log.querySelector('.log-empty');
+-			if (empty) {
+-				empty.remove();
+-			}
+-			els.log.appendChild(logRow(line));
+-			++scripting.shown;
+-			if (scripting.follow) {
+-				scheduleLogScroll();
+-			}
+-		}
+-		updateLogCount();
+-	} else if (!scripting.selected && id === scripting.target
+-		&& line.time >= (scripting.cleared.get(id) || 0)) {
+-		appendConsoleItem(line);
+-	}
+-}
+-
+-function setLogLevel(level) {
+-	scripting.level = level;
+-	for (const button of els.logLevels.children) {
+-		button.classList.toggle('on', Number(button.dataset.level) === level);
+-	}
+-	renderLog();
+-}
+-
+-function copyLog() {
+-	const lines = scripting.logs.get(scripting.selected) || [];
+-	const text = lines.filter(lineVisible).map(function (line) {
+-		return logTime(line.time) + ' ' + line.level + ' ' + line.text;
+-	}).join('\n');
+-	if (text) {
+-		copy(text);
+-	}
+-}
+-
+-function pushReplHistory(code) {
+-	const list = scripting.history;
+-	if (list[list.length - 1] !== code) {
+-		list.push(code);
+-	}
+-	if (list.length > kReplHistoryLimit) {
+-		list.splice(0, list.length - kReplHistoryLimit);
+-	}
+-	store('replHistory', list);
+-	scripting.historyIndex = list.length;
+-	scripting.draft = '';
+-}
+-
+-function replItem(kind, target, fields) {
+-	const item = { kind: kind, time: Date.now(), target: target, crow: null };
+-	for (const key of Object.keys(fields)) {
+-		item[key] = fields[key];
+-	}
+-	return item;
+-}
+-
+-function pushReplItem(item) {
+-	scripting.repl.push(item);
+-	if (scripting.repl.length > kReplLimit) {
+-		for (const old of scripting.repl.splice(0, scripting.repl.length - kReplLimit)) {
+-			if (old.crow) {
+-				old.crow.remove();
+-				old.crow = null;
+-			}
+-		}
+-	}
+-	if (!els.scripts.hidden && !scripting.selected && item.target === scripting.target) {
+-		appendConsoleItem(item);
+-	}
+-}
+-
+-function consoleItems() {
+-	const target = scripting.target;
+-	const since = scripting.cleared.get(target) || 0;
+-	const lines = (scripting.logs.get(target) || []).filter(function (line) {
+-		return line.time >= since;
+-	});
+-	const repl = scripting.repl.filter(function (item) {
+-		return item.target === target;
+-	});
+-	const result = [];
+-	let i = 0;
+-	let j = 0;
+-	while (i < lines.length || j < repl.length) {
+-		if (j >= repl.length || (i < lines.length && lines[i].time <= repl[j].time)) {
+-			result.push(lines[i++]);
+-		} else {
+-			result.push(repl[j++]);
+-		}
+-	}
+-	return result;
+-}
+-
+-function consoleVisible(item) {
+-	const level = (item.kind === 'input')
+-		? 0
+-		: (item.kind === 'result')
+-		? (item.ok ? 0 : 2)
+-		: kLogLevels[item.level];
+-	return (level >= scripting.consoleLevel)
+-		&& (!scripting.consoleSearch || item.lower.indexOf(scripting.consoleSearch) >= 0);
+-}
+-
+-function consoleRow(item) {
+-	let row;
+-	if (item.kind === 'input') {
+-		row = el('div', 'crow crow-input');
+-		row.appendChild(span('crow-mark', '\u203a'));
+-		const shown = item.code.replace(/\s+$/, '');
+-		const source = el('pre', 'crow-code', shown);
+-		row.appendChild(source);
+-		row.title = 'Click to put it into the prompt';
+-		row.addEventListener('click', function () {
+-			if (scripting.prompt && !window.getSelection().toString()) {
+-				scripting.prompt.setValue(item.code);
+-				scripting.historyIndex = scripting.history.length;
+-				focusPrompt();
+-			}
+-		});
+-		if (scripting.monaco) {
+-			scripting.monaco.editor.colorize(shown, 'typescript', { tabSize: 2 }).then(function (html) {
+-				source.innerHTML = html;
+-			}, function () {
+-			});
+-		}
+-	} else if (item.kind === 'result') {
+-		row = el('div', 'crow crow-result' + (item.ok ? '' : ' lvl-error'));
+-		row.appendChild(span('crow-mark', '\u2039'));
+-		const body = span('crow-body');
+-		if (item.tree) {
+-			body.appendChild(treeNode(item.tree, null));
+-		} else {
+-			body.appendChild(el('pre', 'crow-text', item.text));
+-		}
+-		row.appendChild(body);
+-	} else {
+-		row = el('div', 'crow lvl-' + item.level);
+-		row.appendChild(span('crow-mark', (item.level === 'info') ? '' : (item.level === 'warning') ? '!' : '\u00d7'));
+-		row.appendChild(lineContent(item));
+-	}
+-	const time = span('crow-time', logTime(item.time));
+-	time.title = new Date(item.time).toLocaleString();
+-	row.appendChild(time);
+-	item.crow = row;
+-	return row;
+-}
+-
+-function consoleEmpty(text) {
+-	els.consoleOut.appendChild(el('div', 'log-empty ui', text));
+-}
+-
+-function renderConsole() {
+-	const box = els.consoleOut;
+-	box.textContent = '';
+-	for (const line of scripting.logs.get(scripting.target) || []) {
+-		line.crow = null;
+-	}
+-	if (!scripting.logs.get(scripting.target)) {
+-		consoleEmpty('Loading the log\u2026');
+-	}
+-	const fragment = document.createDocumentFragment();
+-	for (const item of consoleItems()) {
+-		item.crow = null;
+-		if (consoleVisible(item)) {
+-			fragment.appendChild(consoleRow(item));
+-		}
+-	}
+-	box.appendChild(fragment);
+-	els.consoleFollow.hidden = scripting.consoleFollow;
+-	if (scripting.consoleFollow) {
+-		box.scrollTop = box.scrollHeight;
+-	}
+-}
+-
+-function scheduleConsoleScroll() {
+-	if (!scripting.consoleFrame) {
+-		scripting.consoleFrame = requestAnimationFrame(function () {
+-			scripting.consoleFrame = 0;
+-			if (scripting.consoleFollow) {
+-				els.consoleOut.scrollTop = els.consoleOut.scrollHeight;
+-			}
+-		});
+-	}
+-}
+-
+-function appendConsoleItem(item) {
+-	if (!consoleVisible(item)) {
+-		return;
+-	}
+-	const empty = els.consoleOut.querySelector('.log-empty');
+-	if (empty && scripting.logs.get(scripting.target)) {
+-		empty.remove();
+-	}
+-	els.consoleOut.appendChild(consoleRow(item));
+-	if (scripting.consoleFollow) {
+-		scheduleConsoleScroll();
+-	}
+-}
+-
+-function setConsoleLevel(level) {
+-	scripting.consoleLevel = level;
+-	for (const button of els.consoleLevels.children) {
+-		button.classList.toggle('on', Number(button.dataset.level) === level);
+-	}
+-	renderConsole();
+-}
+-
+ function setTarget(target) {
+ 	scripting.target = target;
+ 	els.replTarget.value = target;
+-	scripting.consoleFollow = true;
+-	ensureLog(target);
+-	if (!scripting.selected) {
+-		renderConsole();
+-	}
++	clearConsole();
+ }
+ 
+ function clearConsole() {
+-	const target = scripting.target;
+-	scripting.cleared.set(target, Date.now());
+-	scripting.repl = scripting.repl.filter(function (item) {
+-		return item.target !== target;
+-	});
+-	renderConsole();
+-	focusPrompt();
++	++scripting.seq;
++	els.consoleOut.textContent = '';
+ }
+ 
+ function runCode(code) {
+ 	if (!code.trim()) {
+ 		return false;
+ 	}
+-	const seq = ++scripting.seq;
+-	const target = scripting.target;
+-	scripting.pending.set(seq, target);
+-	post({ event: 'repl-eval', seq: seq, target: target, code: code });
+-	scripting.consoleFollow = true;
+-	pushReplItem(replItem('input', target, { code: code, lower: code.toLowerCase() }));
++	clearConsole();
++	post({ event: 'repl-eval', seq: scripting.seq, target: scripting.target, code: code });
+ 	return true;
+ }
+ 
+@@ -4297,48 +3725,24 @@ function runPrompt() {
+ 	}
+ 	const code = prompt.getValue();
+ 	if (runCode(code)) {
+-		pushReplHistory(code);
+ 		prompt.setValue('');
+ 	}
+ }
+ 
+ function replResult(data) {
+-	const seq = Number(data && data.seq);
+-	if (!scripting.pending.has(seq)) {
++	if (!data || Number(data.seq) !== scripting.seq) {
+ 		return;
+ 	}
+-	const target = scripting.pending.get(seq);
+-	scripting.pending.delete(seq);
+-	const text = String(data.text || '');
+-	pushReplItem(replItem('result', target, {
+-		ok: !!data.ok,
+-		text: text,
+-		lower: text.toLowerCase(),
+-		tree: Array.isArray(data.tree) ? data.tree : null,
+-	}));
+-}
+-
+-function setPromptText(text, atStart) {
+-	const prompt = scripting.prompt;
+-	const model = prompt.getModel();
+-	model.setValue(text);
+-	const line = atStart ? 1 : model.getLineCount();
+-	prompt.setPosition({ lineNumber: line, column: model.getLineMaxColumn(line) });
+-	prompt.revealPosition(prompt.getPosition());
+-}
+-
+-function walkReplHistory(delta) {
+-	const list = scripting.history;
+-	const index = scripting.historyIndex + delta;
+-	if (index < 0 || index > list.length) {
+-		return false;
+-	}
+-	if (scripting.historyIndex >= list.length) {
+-		scripting.draft = scripting.prompt.getValue();
++	const row = el('div', 'crow crow-result' + (data.ok ? '' : ' lvl-error'));
++	row.appendChild(span('crow-mark', '\u2039'));
++	const body = span('crow-body');
++	if (Array.isArray(data.tree)) {
++		body.appendChild(treeNode(data.tree, null));
++	} else {
++		body.appendChild(el('pre', 'crow-text', String(data.text || '')));
+ 	}
+-	scripting.historyIndex = index;
+-	setPromptText((index === list.length) ? scripting.draft : list[index], delta < 0);
+-	return true;
++	row.appendChild(body);
++	els.consoleOut.replaceChildren(row);
+ }
+ 
+ function fitPrompt() {
+@@ -4560,9 +3964,8 @@ function setupMonaco(monaco) {
+ 		fontSize: 13,
+ 		lineHeight: 20,
+ 	};
+-	const stored = loadStored('playground', null);
+ 	const editor = monaco.editor.create(els.playEditor, Object.assign({}, common, {
+-		model: monaco.editor.createModel((typeof stored === 'string') ? stored : kDefaultPlayground, 'typescript',
++		model: monaco.editor.createModel(kDefaultPlayground, 'typescript',
+ 			monaco.Uri.parse('file:///playground.ts')),
+ 		lineNumbers: 'on',
+ 		lineNumbersMinChars: 3,
+@@ -4598,22 +4001,6 @@ function setupMonaco(monaco) {
+ 	prompt.addCommand(KeyMod.Shift | KeyCode.Enter, function () {
+ 		prompt.trigger('keyboard', 'type', { text: '\n' });
+ 	}, idle);
+-	prompt.addCommand(KeyCode.UpArrow, function () {
+-		if (prompt.getPosition().lineNumber > 1 || !walkReplHistory(-1)) {
+-			prompt.trigger('keyboard', 'cursorUp', null);
+-		}
+-	}, idle + ' && !parameterHintsVisible');
+-	prompt.addCommand(KeyCode.DownArrow, function () {
+-		if (prompt.getPosition().lineNumber < prompt.getModel().getLineCount() || !walkReplHistory(1)) {
+-			prompt.trigger('keyboard', 'cursorDown', null);
+-		}
+-	}, idle + ' && !parameterHintsVisible');
+-	editor.onDidChangeModelContent(function () {
+-		clearTimeout(scripting.saveTimer);
+-		scripting.saveTimer = setTimeout(function () {
+-			store('playground', editor.getValue());
+-		}, 400);
+-	});
+ 	prompt.onDidContentSizeChange(fitPrompt);
+ 	prompt.onDidFocusEditorWidget(function () {
+ 		els.consolePrompt.classList.add('focused');
+@@ -4624,7 +4011,6 @@ function setupMonaco(monaco) {
+ 	fitPrompt();
+ 	if (!els.scripts.hidden && !scripting.selected) {
+ 		focusPrompt();
+-		renderConsole();
+ 	}
+ }
+ 
+@@ -4636,38 +4022,6 @@ function bindScripts() {
+ 		setTab('scripts');
+ 	});
+ 	els.scriptsFolder.addEventListener('click', openScriptsFolder);
+-	for (const button of els.logLevels.children) {
+-		button.addEventListener('click', function () {
+-			setLogLevel(Number(button.dataset.level));
+-		});
+-	}
+-	for (const button of els.consoleLevels.children) {
+-		button.addEventListener('click', function () {
+-			setConsoleLevel(Number(button.dataset.level));
+-		});
+-	}
+-	els.logSearch.addEventListener('input', function () {
+-		scripting.search = els.logSearch.value.toLowerCase();
+-		renderLog();
+-	});
+-	els.consoleFilter.addEventListener('input', function () {
+-		scripting.consoleSearch = els.consoleFilter.value.toLowerCase();
+-		renderConsole();
+-	});
+-	const bindFollow = function (box, button, key) {
+-		box.addEventListener('scroll', function () {
+-			scripting[key] = (box.scrollTop + box.clientHeight >= box.scrollHeight - 8);
+-			button.hidden = scripting[key];
+-		});
+-		button.addEventListener('click', function () {
+-			scripting[key] = true;
+-			button.hidden = true;
+-			box.scrollTop = box.scrollHeight;
+-		});
+-	};
+-	bindFollow(els.log, els.logFollow, 'follow');
+-	bindFollow(els.consoleOut, els.consoleFollow, 'consoleFollow');
+-	els.logCopy.addEventListener('click', copyLog);
+ 	els.replTarget.addEventListener('change', function () {
+ 		setTarget(els.replTarget.value);
+ 		focusPrompt();
+@@ -4680,17 +4034,6 @@ function bindScripts() {
+ 			focusPrompt();
+ 		}
+ 	});
+-	const split = Number(loadStored('playSplit', 0));
+-	if (split > 0.1 && split < 0.9) {
+-		els.playEditorPane.style.flexBasis = (split * 100).toFixed(2) + '%';
+-	}
+-	const history = loadStored('replHistory', []);
+-	scripting.history = Array.isArray(history) ? history.filter(function (item) {
+-		return typeof item === 'string';
+-	}).slice(-kReplHistoryLimit) : [];
+-	scripting.historyIndex = scripting.history.length;
+-	const selected = loadStored('script', '');
+-	scripting.selected = (typeof selected === 'string') ? selected : '';
+ }
+ 
+ function onScriptsKey(e, command, close) {
+@@ -4708,18 +4051,6 @@ function onScriptsKey(e, command, close) {
+ 			selectScript('');
+ 		}
+ 		focusPrompt();
+-	} else if (command && !e.shiftKey && (code === 'KeyF' || key === 'f' || key === 'F')) {
+-		const input = play ? els.consoleFilter : els.logSearch;
+-		input.focus();
+-		input.select();
+-	} else if (key === 'Escape' && document.activeElement === els.logSearch && els.logSearch.value) {
+-		els.logSearch.value = '';
+-		scripting.search = '';
+-		renderLog();
+-	} else if (key === 'Escape' && document.activeElement === els.consoleFilter && els.consoleFilter.value) {
+-		els.consoleFilter.value = '';
+-		scripting.consoleSearch = '';
+-		renderConsole();
+ 	} else {
+ 		return;
+ 	}
+@@ -4727,14 +4058,14 @@ function onScriptsKey(e, command, close) {
+ }
+ 
+ function init() {
+-	for (const id of ['send', 'cancel', 'history-list', 'history-empty', 'history-clear', 'work', 'editor',
++	for (const id of ['send', 'cancel', 'work', 'editor',
+ 		'text-pane', 'form-pane', 'input', 'method', 'form', 'hint', 'error', 'hsplit', 'pending', 'output', 'popup',
+ 		'confirm', 'confirm-text', 'confirm-ok', 'confirm-cancel', 'mode-text', 'mode-json', 'mode-form', 'check',
+ 		'help', 'help-panel', 'help-box', 'highlight', 'format', 'main', 'scripts', 'tab-requests', 'tab-scripts',
+-		'scripts-folder', 'script-list', 'script-pane', 'script-head', 'script-details', 'log-levels', 'log-search',
+-		'log-count', 'log-copy', 'log', 'log-follow', 'play', 'play-editor-pane', 'play-run', 'play-editor',
+-		'play-status', 'vsplit', 'play-console', 'repl-target', 'console-clear', 'console-filter', 'console-levels',
+-		'console-out', 'console-follow', 'console-prompt', 'prompt-editor']) {
++		'scripts-folder', 'script-list', 'script-pane', 'script-head', 'script-details',
++		'play', 'play-editor-pane', 'play-run', 'play-editor',
++		'play-status', 'vsplit', 'play-console', 'repl-target', 'console-clear',
++		'console-out', 'console-prompt', 'prompt-editor']) {
+ 		const key = id.replace(/-(\w)/g, function (all, letter) {
+ 			return letter.toUpperCase();
+ 		});
+@@ -4764,9 +4095,6 @@ function init() {
+ 		}
+ 	});
+ 	els.cancel.addEventListener('click', cancel);
+-	els.historyClear.addEventListener('click', function () {
+-		showModal('clear', 0, 'Clear the whole request history?', 'Clear', true);
+-	});
+ 	els.confirmOk.addEventListener('click', modalOk);
+ 	els.confirmCancel.addEventListener('click', modalCancel);
+ 	els.confirm.addEventListener('click', function (e) {
+@@ -4779,7 +4107,6 @@ function init() {
+ 	updateModeUi();
+ 	formRender(null);
+ 	renderPending();
+-	renderHistory();
+ 	renderPlaceholder();
+ 	updateHint();
+ 	fetchJson('schema.json').then(function (data) {
+@@ -4791,17 +4118,8 @@ function init() {
+ 		renderPending();
+ 		renderPlaceholder();
+ 	});
+-	fetchJson('history/' + (++state.nonce) + '.json').then(function (list) {
+-		state.history = Array.isArray(list) ? list : [];
+-		renderHistory();
+-	}).catch(function () {
+-	});
+ 	loadPeers();
+-	if (loadStored('tab', 'requests') === 'scripts') {
+-		setTab('scripts');
+-	} else {
+-		focusEditor();
+-	}
++	focusEditor();
+ }
+ 
+ window.MtpConsole = {
+@@ -4826,13 +4144,6 @@ window.MtpConsole = {
+ 		stopPending();
+ 		renderResult(data.id, data.method || pending.method, data);
+ 	},
+-	history: function (list) {
+-		state.history = Array.isArray(list) ? list : [];
+-		if (els.historyList) {
+-			renderHistory();
+-			loadPeers();
+-		}
+-	},
+ 	flash: function (data) {
+ 		if (els.flash) {
+ 			flash(String(data && data.text || ''), 5000);
+@@ -4856,11 +4167,6 @@ window.MtpConsole = {
+ 		}
+ 		scripting.folder = String(data.folder || '');
+ 		scripting.list = (Array.isArray(data.list) ? data.list : []).map(normalizeScript);
+-		for (const id of Array.from(scripting.logs.keys())) {
+-			if (id && !findScript(id)) {
+-				scripting.logs.delete(id);
+-			}
+-		}
+ 		const target = scripting.target;
+ 		renderScriptList();
+ 		renderTargets();
+@@ -4872,26 +4178,6 @@ window.MtpConsole = {
+ 			renderScriptHead();
+ 		}
+ 	},
+-	scriptLog: function (data) {
+-		if (!els.log || !data) {
+-			return;
+-		}
+-		const id = String(data.id || '');
+-		const lines = (Array.isArray(data.lines) ? data.lines : []).slice(-kLogLimit).map(normalizeLine);
+-		scripting.logs.set(id, lines);
+-		if (els.scripts.hidden) {
+-			return;
+-		} else if (scripting.selected && id === scripting.selected) {
+-			renderLog();
+-		} else if (!scripting.selected && id === scripting.target) {
+-			renderConsole();
+-		}
+-	},
+-	scriptLogAppend: function (data) {
+-		if (els.log && data && data.line) {
+-			appendLogLine(String(data.id || ''), data.line);
+-		}
+-	},
+ 	replResult: function (data) {
+ 		if (els.consoleOut) {
+ 			replResult(data);
+diff --git a/Telegram/SourceFiles/history/history.cpp b/Telegram/SourceFiles/history/history.cpp
+index f03f17ebed51d69f8cc5de87b96ec89b8312fe27..34a73faea70ced4286fef452df4b10652557eae9 100644
+--- a/Telegram/SourceFiles/history/history.cpp
++++ b/Telegram/SourceFiles/history/history.cpp
+@@ -90,7 +90,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_kept_chats.h"
+ #include "tele/tele_local_drafts.h"
+ #include "tele/tele_options.h"
+-#include "tele/tele_read_log.h"
+ #include "tele/tele_recover_forwarded.h"
+ 
+ #include "styles/style_dialogs.h"
+@@ -3905,7 +3904,6 @@ void History::setInboxReadTill(MsgId upTo) {
+ 
+ void History::setOutboxReadTill(MsgId upTo) {
+ 	if (_outboxReadBefore) {
+-		Tele::LogOutboxRead(this, *_outboxReadBefore - 1, upTo);
+ 		accumulate_max(*_outboxReadBefore, upTo + 1);
+ 	} else {
+ 		_outboxReadBefore = upTo + 1;
+diff --git a/Telegram/SourceFiles/history/view/history_view_context_menu.cpp b/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
+index 2924b7830adb1b588f7a768e031a635dc4bfb8dc..51f72e09401361d3d2a6f6f5c27d057c13775160 100644
+--- a/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
+@@ -139,7 +139,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_ghost.h"
+ #include "tele/tele_ghost_pending.h"
+ #include "tele/tele_protected.h"
+-#include "tele/tele_read_log.h"
+ #include "tele/tele_rich_quote.h"
+ #include "tele/tele_send_order.h"
+ #include "tele/tele_wallet_links.h"
+@@ -2786,11 +2785,7 @@ void AddWhoReactedAction(
+ 			false);
+ 		menu->addAction(Ui::WhenReadContextAction(
+ 			menu.get(),
+-			Tele::WithLoggedReadDate(item, Api::WhoReacted(
+-				item,
+-				context,
+-				st::defaultWhoRead,
+-				whoReadIds)),
++			Api::WhoReacted(item, context, st::defaultWhoRead, whoReadIds),
+ 			showOrPremium));
+ 		Tele::TagLastMenuAction(menu, u"info.read"_q);
+ 	} else {
+@@ -2814,17 +2809,7 @@ void MaybeAddWhenEditedForwardedAction(
+ 		not_null<Ui::PopupMenu*> menu,
+ 		not_null<HistoryItem*> item,
+ 		not_null<Window::SessionController*> controller) {
+-	const auto logged = Tele::LoggedReadDate(item);
+-	if (logged && !menu->empty()) {
+-		menu->addSeparator(&st::expandedMenuSeparator);
+-	}
+-	AddWhenEditedForwardedAuthorActionHelper(menu, item, controller, !logged);
+-	if (logged) {
+-		menu->addAction(Ui::WhenReadContextAction(
+-			menu.get(),
+-			Tele::LoggedReadContent(item, logged)));
+-		Tele::TagLastMenuAction(menu, u"info.read"_q);
+-	}
++	AddWhenEditedForwardedAuthorActionHelper(menu, item, controller, true);
+ }
+ 
+ void AddEditTagAction(
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index cf2885ede6ff797e6fdb266667b00ba715e4662b..1330b43e3f8dfb141c100a69e40a473fbff974a1 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3489,10 +3489,6 @@ void FillMessages(SectionBuilder &builder) {
+ 		::Tele::kOptionEditHistoryPersist,
+ 		{ u"restart"_q, u"save"_q },
+ 		::Tele::kOptionEditHistory);
+-	AddOptionToggle(
+-		builder,
+-		::Tele::kOptionReadLog,
+-		{ u"seen"_q, u"read receipt"_q });
+ 	AddOptionToggle(
+ 		builder,
+ 		::Tele::kOptionKeepDeleted,
+@@ -3929,40 +3925,6 @@ void FillSending(SectionBuilder &builder) {
+ 
+ void FillNotifications(SectionBuilder &builder) {
+ 	AddSkip(builder);
+-	AddGroupTitle(builder, u"Notification centre"_q);
+-	AddOptionToggle(
+-		builder,
+-		::Tele::kOptionNotices,
+-		{ u"notices"_q, u"history"_q, u"toasts"_q },
+-		{},
+-		[&] {
+-			AddOptionToggle(
+-				builder,
+-				::Tele::kOptionNoticesLogLimits,
+-				{ u"flood"_q, u"wait"_q, u"history"_q },
+-				::Tele::kOptionNotices);
+-			AddOptionToggle(
+-				builder,
+-				::Tele::kOptionNoticesTeleToasts,
+-				{ u"notices"_q, u"history"_q },
+-				::Tele::kOptionNotices);
+-			AddOptionToggle(
+-				builder,
+-				::Tele::kOptionNoticesCopies,
+-				{ u"copy"_q, u"clipboard"_q, u"history"_q },
+-				::Tele::kOptionNotices);
+-			AddOptionToggle(
+-				builder,
+-				::Tele::kOptionNoticesMentions,
+-				{ u"mention"_q, u"reply"_q, u"notices"_q, u"history"_q },
+-				::Tele::kOptionNotices);
+-			AddOptionToggle(
+-				builder,
+-				::Tele::kOptionNoticesScripts,
+-				{ u"scripts"_q, u"plugins"_q, u"notices"_q, u"history"_q },
+-				::Tele::kOptionNotices);
+-		});
+-	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Rate limits"_q);
+ 	AddOptionToggle(
+ 		builder,
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_engine.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_engine.cpp
+index b0b91a2bb501f09526bc0b84b6410d75d2cc389f..fb7e8e042b894d0f0b93ec38152246b607171db6 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_engine.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_engine.cpp
+@@ -8,7 +8,6 @@
+ #include "base/random.h"
+ 
+ #include <QtCore/QCryptographicHash>
+-#include <QtCore/QDateTime>
+ #include <QtCore/QDir>
+ #include <QtCore/QMessageAuthenticationCode>
+ #include <QtCore/QFile>
+@@ -36,8 +35,6 @@ constexpr auto kDrainBudget = crl::time(1000);
+ constexpr auto kTimerBudget = crl::time(500);
+ constexpr auto kMinInterval = crl::time(10);
+ constexpr auto kMaxJobs = 100000;
+-constexpr auto kMaxTimedHooks = 512;
+-constexpr auto kSlowCall = crl::profile_time(50'000);
+ 
+ constexpr auto kModuleExports = std::array<std::pair<const char*, const char*>, 3>{ {
+ 	{ "Message", "__teleMessage" },
+@@ -2006,9 +2003,6 @@ JSValue Engine::call(
+ 		std::span<JSValueConst> args,
+ 		crl::time budget,
+ 		const QString &where) {
+-	if (const auto root = _parent ? _parent : this; !root->_depth) {
+-		root->_timedTail = QString();
+-	}
+ 	enter(budget);
+ 	auto result = JS_Call(
+ 		_ctx,
+@@ -2024,69 +2018,11 @@ JSValue Engine::call(
+ 	return result;
+ }
+ 
+-JSValue Engine::timedCall(
+-		JSValueConst function,
+-		JSValueConst self,
+-		std::span<JSValueConst> args,
+-		crl::time budget,
+-		const QString &where) {
+-	const auto root = _parent ? _parent : this;
+-	if (root->_depth) {
+-		return call(function, self, args, budget, where);
+-	}
+-	const auto started = crl::profile();
+-	auto result = call(function, self, args, budget, where);
+-	root->record(where, crl::profile() - started);
+-	return result;
+-}
+-
+-const HookTimings &Engine::timings() const {
+-	return _parent ? _parent->_timings : _timings;
+-}
+-
+-void Engine::record(const QString &where, crl::profile_time duration) {
+-	auto i = _timings.hooks.find(where);
+-	if (i == end(_timings.hooks)) {
+-		if (_timings.hooks.size() >= kMaxTimedHooks) {
+-			return;
+-		}
+-		i = _timings.hooks.emplace(where, HookTiming()).first;
+-	}
+-	auto &timing = i->second;
+-	++timing.calls;
+-	timing.total += duration;
+-	timing.max = std::max(timing.max, duration);
+-	noteSlow(where, duration);
+-	_timedTail = where;
+-	_timedTailCall = duration;
+-}
+-
+-void Engine::extend(const QString &where, crl::profile_time extra) {
+-	const auto i = _timings.hooks.find(where);
+-	if (i == end(_timings.hooks)) {
+-		return;
+-	}
+-	const auto whole = _timedTailCall + extra;
+-	i->second.total += extra;
+-	i->second.max = std::max(i->second.max, whole);
+-	noteSlow(where, whole);
+-}
+-
+-void Engine::noteSlow(const QString &where, crl::profile_time duration) {
+-	if (duration >= kSlowCall) {
+-		_timings.slowName = where;
+-		_timings.slowDuration = duration;
+-		_timings.slowAt = QDateTime::currentSecsSinceEpoch();
+-	}
+-}
+-
+ void Engine::drain(bool flush) {
+ 	if (_parent) {
+ 		_parent->drain(flush);
+ 		return;
+ 	}
+-	const auto tail = _depth ? QString() : base::take(_timedTail);
+-	const auto started = tail.isEmpty() ? crl::profile_time() : crl::profile();
+ 	enter(kDrainBudget);
+ 	const auto bounded = (_kind == EngineKind::Script);
+ 	for (auto i = 0; i != kMaxJobs; i += bounded ? 1 : 0) {
+@@ -2108,9 +2044,6 @@ void Engine::drain(bool flush) {
+ 	if (flush) {
+ 		flushRejections();
+ 	}
+-	if (!tail.isEmpty()) {
+-		extend(tail, crl::profile() - started);
+-	}
+ }
+ 
+ void Engine::rejected(JSValueConst promise, JSValueConst reason, bool handled) {
+@@ -2540,49 +2473,11 @@ JSValue Engine::load(QString &error) {
+ }
+ 
+ JSValue Engine::Console(
+-		JSContext *ctx,
+-		JSValueConst self,
+-		int argc,
+-		JSValueConst *argv,
+-		int magic) {
+-	const auto engine = EngineOf(ctx);
+-	if (!engine) {
+-		return JS_UNDEFINED;
+-	}
+-	auto global = JS_GetGlobalObject(ctx);
+-	auto format = JS_GetPropertyStr(ctx, global, "__teleFormat");
+-	JS_FreeValue(ctx, global);
+-	auto result = JS_Call(ctx, format, JS_UNDEFINED, argc, argv);
+-	JS_FreeValue(ctx, format);
+-	if (JS_IsException(result)) {
+-		return result;
+-	}
+-	auto size = std::size_t();
+-	const auto text = JS_ToCStringLen(ctx, &size, result);
+-	auto line = text ? QString::fromUtf8(text, int(size)) : QString();
+-	if (text) {
+-		JS_FreeCString(ctx, text);
+-	}
+-	JS_FreeValue(ctx, result);
+-	auto values = QByteArray();
+-	const auto structured = ranges::any_of(
+-		std::span<JSValueConst>(argv, argc),
+-		[](JSValueConst value) { return JS_IsObject(value); });
+-	if (structured) {
+-		auto global = JS_GetGlobalObject(ctx);
+-		auto function = JS_GetPropertyStr(ctx, global, "__teleValues");
+-		JS_FreeValue(ctx, global);
+-		auto json = JS_Call(ctx, function, JS_UNDEFINED, argc, argv);
+-		JS_FreeValue(ctx, function);
+-		if (JS_IsException(json)) {
+-			JS_FreeValue(ctx, JS_GetException(ctx));
+-		} else if (const auto data = JS_ToCStringLen(ctx, &size, json)) {
+-			values = QByteArray(data, int(size));
+-			JS_FreeCString(ctx, data);
+-		}
+-		JS_FreeValue(ctx, json);
+-	}
+-	engine->log(LogLevel(magic), std::move(line), std::move(values));
++		JSContext*,
++		JSValueConst,
++		int,
++		JSValueConst*,
++		int) {
+ 	return JS_UNDEFINED;
+ }
+ 
+@@ -2653,7 +2548,7 @@ void Engine::fire(int id) {
+ 		_timers.erase(i);
+ 		JS_FreeValue(_ctx, released);
+ 	}
+-	auto result = timedCall(
++	auto result = call(
+ 		function,
+ 		JS_UNDEFINED,
+ 		{},
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_engine.h b/Telegram/SourceFiles/tele/scripting/tele_script_engine.h
+index 519b5d8411222e64adce83f04070acc9aab29bc7..1f79b4d3d768c76dd4ace3824506b537afa519fc 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_engine.h
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_engine.h
+@@ -1,7 +1,6 @@
+ #pragma once
+ 
+ #include "base/timer.h"
+-#include "tele/scripting/tele_script_timing.h"
+ 
+ #include <quickjs.h>
+ 
+@@ -57,13 +56,6 @@ public:
+ 		std::span<JSValueConst> args,
+ 		crl::time budget,
+ 		const QString &where);
+-	[[nodiscard]] JSValue timedCall(
+-		JSValueConst function,
+-		JSValueConst self,
+-		std::span<JSValueConst> args,
+-		crl::time budget,
+-		const QString &where);
+-	[[nodiscard]] const HookTimings &timings() const;
+ 	void drain(bool flush = true);
+ 	void report(const QString &where);
+ 	void log(LogLevel level, QString text, QByteArray values = {});
+@@ -149,9 +141,6 @@ private:
+ 	void enter(crl::time budget);
+ 	void leave();
+ 	void fire(int id);
+-	void record(const QString &where, crl::profile_time duration);
+-	void extend(const QString &where, crl::profile_time extra);
+-	void noteSlow(const QString &where, crl::profile_time duration);
+ 	[[nodiscard]] QString stringify(JSValueConst value);
+ 
+ 	const QString _entry;
+@@ -174,9 +163,6 @@ private:
+ 	std::map<QString, SourceLines> _sourceLines;
+ 	std::atomic<bool> _interrupted = false;
+ 	Fn<void(JSValueConst)> _fault;
+-	HookTimings _timings;
+-	QString _timedTail;
+-	crl::profile_time _timedTailCall = 0;
+ 
+ };
+ 
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_hooks.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_hooks.cpp
+index 072f340c8f102973712ce9ba3f804842c3f13df9..02d1a2fc35313e4069bd5814dc8dbb6d73795cd7 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_hooks.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_hooks.cpp
+@@ -64,7 +64,6 @@
+ #include <QtCore/QFileSystemWatcher>
+ #include <QtCore/QJsonDocument>
+ #include <QtCore/QJsonObject>
+-#include <QtCore/QDateTime>
+ #include <QtCore/QFileInfo>
+ #include <QtCore/QUrl>
+ #include <QtNetwork/QNetworkAccessManager>
+@@ -92,8 +91,6 @@ constexpr auto kRpcErrorId = std::uint32_t(0x2144ca19U);
+ constexpr auto kMaxWatched = 512;
+ constexpr auto kMaxPeekSize = qint64(1024 * 1024);
+ constexpr auto kMaxStampedFiles = 1024;
+-constexpr auto kMaxLogLines = 2000;
+-constexpr auto kMaxStructuredLines = 200;
+ constexpr auto kMaxUpdateSize = qint64(1024 * 1024);
+ constexpr auto kTransferTimeout = 30 * 1000;
+ constexpr auto kUpdatesFirstDelay = crl::time(60 * 1000);
+@@ -841,16 +838,6 @@ void ApplySend(Api::SendAction &action, const SendData &data, MsgId was) {
+ 		|| (method.name == "updates.getChannelDifference");
+ }
+ 
+-[[nodiscard]] QString LevelName(LogLevel level) {
+-	switch (level) {
+-	case LogLevel::Info: return u"info"_q;
+-	case LogLevel::Warning: return u"warning"_q;
+-	case LogLevel::Error: return u"error"_q;
+-	case LogLevel::Fault: return u"fault"_q;
+-	}
+-	return u"info"_q;
+-}
+-
+ [[nodiscard]] QStringList MigrateGrants(const QStringList &old) {
+ 	auto result = QStringList();
+ 	for (const auto &entry : old) {
+@@ -1056,15 +1043,12 @@ public:
+ 		const QString &target,
+ 		const QString &code,
+ 		Fn<void(bool, QString, QByteArray)> done);
+-	[[nodiscard]] std::vector<ScriptLogLine> log(const QString &id) const;
+-	void clearLog(const QString &id);
+ 	[[nodiscard]] int emit(
+ 		const QString &from,
+ 		const QString &fromName,
+ 		const QString &event,
+ 		const QByteArray &payload,
+ 		const QString &target);
+-	[[nodiscard]] rpl::producer<ScriptLogged> logChanges() const;
+ 	[[nodiscard]] rpl::producer<> changes() const;
+ 
+ private:
+@@ -1104,7 +1088,6 @@ private:
+ 		QString error;
+ 		QStringList requested;
+ 		std::unique_ptr<Instance> instance;
+-		std::deque<ScriptLogLine> log;
+ 		QString name;
+ 		ScriptMeta meta;
+ 		QStringList declared;
+@@ -1132,17 +1115,6 @@ private:
+ 	void watch(const std::vector<ScriptFile> &files);
+ 	void start(Entry &entry, bool interactive);
+ 	void notify(const QString &id, const QString &text);
+-	void append(
+-		const QString &id,
+-		LogLevel level,
+-		const QString &text,
+-		QByteArray values = {});
+-	void output(
+-		const QString &id,
+-		LogLevel level,
+-		const QString &name,
+-		const QString &text,
+-		QByteArray values);
+ 	[[nodiscard]] Fn<void(LogLevel, QString, QString, QByteArray)> outputFor(
+ 		const QString &id);
+ 	void failed(const QString &id);
+@@ -1209,9 +1181,7 @@ private:
+ 	base::Timer _refreshTimer;
+ 	base::Timer _pollTimer;
+ 	rpl::event_stream<> _changes;
+-	rpl::event_stream<ScriptLogged> _logged;
+ 	std::unique_ptr<Instance> _repl;
+-	std::deque<ScriptLogLine> _replLog;
+ 	rpl::lifetime _lifetime;
+ 
+ };
+@@ -1584,7 +1554,6 @@ void Host::start(Entry &entry, bool interactive) {
+ 		peek(entry);
+ 		entry.error = unmet;
+ 		entry.stamps = Collect(entry.file, {});
+-		append(id, LogLevel::Warning, u"can't start: "_q + unmet);
+ 		return;
+ 	}
+ 	auto instance = std::make_unique<Instance>(
+@@ -1609,10 +1578,6 @@ void Host::start(Entry &entry, bool interactive) {
+ 		if (!granted.covers(instance->permissions())) {
+ 			entry.approval = true;
+ 			entry.requested = instance->permissions().strings();
+-			LOG(("script %1: waiting for approval of %2"
+-				).arg(id, entry.requested.join(u", "_q)));
+-			append(id, LogLevel::Warning, u"waiting for approval of %1"_q.arg(
+-				entry.requested.join(u", "_q)));
+ 			if (!interactive) {
+ 				notify(id, Lower(u"Script %1 asks for more grants, "
+ 					"review them in Settings > tele > Scripts."_q
+@@ -1627,8 +1592,6 @@ void Host::start(Entry &entry, bool interactive) {
+ 		entry.instance = std::move(instance);
+ 	} else {
+ 		entry.error = instance->error();
+-		LOG(("script %1: can't start: %2").arg(id, entry.error));
+-		append(id, LogLevel::Fault, u"can't start: "_q + entry.error);
+ 		notify(id, Lower(u"Script %1: %2"_q).arg(
+ 			instance->name(),
+ 			entry.error));
+@@ -1637,54 +1600,11 @@ void Host::start(Entry &entry, bool interactive) {
+ 
+ Fn<void(LogLevel, QString, QString, QByteArray)> Host::outputFor(
+ 		const QString &id) {
+-	return [=](LogLevel level, QString name, QString text, QByteArray values) {
+-		output(id, level, name, text, std::move(values));
+-	};
+-}
+-
+-void Host::output(
+-		const QString &id,
+-		LogLevel level,
+-		const QString &name,
+-		const QString &text,
+-		QByteArray values) {
+-	append(id, level, text, std::move(values));
+-	if (level == LogLevel::Fault && !id.isEmpty()) {
+-		notify(id, Lower(u"Script %1: %2"_q).arg(name, text));
+-	}
+-}
+-
+-void Host::append(
+-		const QString &id,
+-		LogLevel level,
+-		const QString &text,
+-		QByteArray values) {
+-	auto line = ScriptLogLine{
+-		.time = QDateTime::currentMSecsSinceEpoch(),
+-		.level = LevelName(level),
+-		.text = text,
+-		.values = std::move(values),
+-	};
+-	auto &log = [&]() -> std::deque<ScriptLogLine>& {
+-		if (id.isEmpty()) {
+-			return _replLog;
++	return [=](LogLevel level, QString name, QString text, QByteArray) {
++		if (level == LogLevel::Fault && !id.isEmpty()) {
++			notify(id, Lower(u"Script %1: %2"_q).arg(name, text));
+ 		}
+-		const auto i = ranges::find(_entries, id, [](const Entry &e) {
+-			return e.file.id;
+-		});
+-		return (i != end(_entries)) ? i->log : _replLog;
+-	}();
+-	if (!id.isEmpty() && &log == &_replLog) {
+-		return;
+-	}
+-	log.push_back(line);
+-	while (log.size() > kMaxLogLines) {
+-		log.pop_front();
+-	}
+-	if (log.size() > kMaxStructuredLines) {
+-		log[log.size() - kMaxStructuredLines - 1].values = QByteArray();
+-	}
+-	_logged.fire({ .id = id, .line = std::move(line) });
++	};
+ }
+ 
+ int Host::emit(
+@@ -1706,31 +1626,6 @@ int Host::emit(
+ 	return count;
+ }
+ 
+-void Host::clearLog(const QString &id) {
+-	const auto i = ranges::find(_entries, id, [](const Entry &e) {
+-		return e.file.id;
+-	});
+-	if (i != end(_entries)) {
+-		i->log.clear();
+-	}
+-}
+-
+-std::vector<ScriptLogLine> Host::log(const QString &id) const {
+-	if (id.isEmpty()) {
+-		return { begin(_replLog), end(_replLog) };
+-	}
+-	const auto i = ranges::find(_entries, id, [](const Entry &e) {
+-		return e.file.id;
+-	});
+-	return (i != end(_entries))
+-		? std::vector<ScriptLogLine>(begin(i->log), end(i->log))
+-		: std::vector<ScriptLogLine>();
+-}
+-
+-rpl::producer<ScriptLogged> Host::logChanges() const {
+-	return _logged.events();
+-}
+-
+ void Host::reload(const QString &id) {
+ 	const auto i = ranges::find(_entries, id, [](const Entry &e) {
+ 		return e.file.id;
+@@ -3368,14 +3263,6 @@ void ClearScriptStorage(
+ 	}
+ }
+ 
+-HookTimings ScriptTimingInfo(
+-		not_null<Main::Session*> session,
+-		const QString &id) {
+-	const auto host = HostFor(session, id);
+-	const auto instance = host ? host->instanceFor(id) : nullptr;
+-	return instance ? instance->timings() : HookTimings();
+-}
+-
+ QString ScriptInstallTarget(const QString &fileName) {
+ 	const auto name = QFileInfo(fileName).fileName();
+ 	const auto lower = name.toLower();
+@@ -3615,26 +3502,6 @@ void SetScriptEnabled(
+ 	}
+ }
+ 
+-std::vector<ScriptLogLine> ScriptLog(
+-		not_null<Main::Session*> session,
+-		const QString &id) {
+-	if (const auto host = HostFor(session, id)) {
+-		return host->log(id);
+-	}
+-	return {};
+-}
+-
+-rpl::producer<ScriptLogged> ScriptLogChanges(
+-		not_null<Main::Session*> session) {
+-	const auto host = Host::Find(session);
+-	if (!host) {
+-		return rpl::never<ScriptLogged>();
+-	} else if (const auto app = Host::App()) {
+-		return rpl::merge(host->logChanges(), app->logChanges());
+-	}
+-	return host->logChanges();
+-}
+-
+ int EmitScriptEvent(
+ 		not_null<Main::Session*> session,
+ 		const QString &from,
+@@ -3646,12 +3513,6 @@ int EmitScriptEvent(
+ 	return host ? host->emit(from, fromName, event, payload, target) : 0;
+ }
+ 
+-void ClearScriptLog(not_null<Main::Session*> session, const QString &id) {
+-	if (const auto host = HostFor(session, id)) {
+-		host->clearLog(id);
+-	}
+-}
+-
+ void RescanScripts(not_null<Main::Session*> session) {
+ 	if (const auto host = Host::Find(session)) {
+ 		host->rescan();
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_hooks.h b/Telegram/SourceFiles/tele/scripting/tele_script_hooks.h
+index 4457da5eb16e78b9b52c24f05a5c74ff98a29c69..40eeb36174f518ba03d0f93d4c47a24269feef6e 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_hooks.h
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_hooks.h
+@@ -2,7 +2,6 @@
+ 
+ #include "data/data_types.h"
+ #include "mtproto/mtproto_response.h"
+-#include "tele/scripting/tele_script_timing.h"
+ #include "tele/scripting/tele_script_ui.h"
+ #include "tele/tele_notices.h"
+ 
+@@ -235,9 +234,6 @@ struct ScriptStorageUsage {
+ 	not_null<Main::Session*> session,
+ 	const QString &id);
+ void ClearScriptStorage(not_null<Main::Session*> session, const QString &id);
+-[[nodiscard]] HookTimings ScriptTimingInfo(
+-	not_null<Main::Session*> session,
+-	const QString &id);
+ 
+ [[nodiscard]] QString ScriptInstallTarget(const QString &fileName);
+ [[nodiscard]] QString InstallScript(
+@@ -291,24 +287,6 @@ void CheckScriptUpdates(
+ [[nodiscard]] rpl::producer<> ScriptsChanged(
+ 	not_null<Main::Session*> session);
+ 
+-struct ScriptLogLine {
+-	qint64 time = 0;
+-	QString level;
+-	QString text;
+-	QByteArray values;
+-};
+-
+-struct ScriptLogged {
+-	QString id;
+-	ScriptLogLine line;
+-};
+-
+-[[nodiscard]] std::vector<ScriptLogLine> ScriptLog(
+-	not_null<Main::Session*> session,
+-	const QString &id);
+-[[nodiscard]] rpl::producer<ScriptLogged> ScriptLogChanges(
+-	not_null<Main::Session*> session);
+-void ClearScriptLog(not_null<Main::Session*> session, const QString &id);
+ [[nodiscard]] int EmitScriptEvent(
+ 	not_null<Main::Session*> session,
+ 	const QString &from,
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_instance.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_instance.cpp
+index f1a3e7aed34e35d4c8a4946996a02a2d8db92824..08b09f8b08e1ae88ac33a4ffe086929e0e013063 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_instance.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_instance.cpp
+@@ -802,13 +802,8 @@ std::vector<QString> Instance::files() const {
+ 	return _engine ? _engine->files() : std::vector<QString>();
+ }
+ 
+-HookTimings Instance::timings() const {
+-	return _engine ? _engine->timings() : HookTimings();
+-}
+-
+ void Instance::log(LogLevel level, QString text, QByteArray values) {
+-	LOG(("%1").arg(u"script %1: %2"_q.arg(_name, text)));
+-	if (_output) {
++	if (level == LogLevel::Fault && _output) {
+ 		_output(level, _name, text, std::move(values));
+ 	}
+ }
+@@ -1113,7 +1108,6 @@ bool Instance::run() {
+ 		JS_FreeValue(ctx, result);
+ 	}
+ 	_started = true;
+-	log(LogLevel::Info, u"started"_q);
+ 	return true;
+ }
+ 
+@@ -1247,10 +1241,7 @@ void Instance::stop() {
+ 	}
+ 	_engine = nullptr;
+ 	_evaluations.clear();
+-	if (_started) {
+-		_started = false;
+-		log(LogLevel::Info, u"stopped"_q);
+-	}
++	_started = false;
+ }
+ 
+ JSValue Instance::invoke(
+@@ -1259,7 +1250,7 @@ JSValue Instance::invoke(
+ 		crl::time budget,
+ 		const QString &where) {
+ 	const auto errors = _engine->errors();
+-	auto result = _engine->timedCall(
++	auto result = _engine->call(
+ 		function,
+ 		JS_UNDEFINED,
+ 		args,
+@@ -5883,57 +5874,11 @@ JSValue Instance::NativeData(
+ 		return instance->disposer(id);
+ 	}
+ 	case 16: {
+-		const auto timings = instance->timings();
+-		auto sorted = std::vector<std::pair<QString, HookTiming>>();
+-		sorted.reserve(timings.hooks.size());
+-		for (const auto &[name, timing] : timings.hooks) {
+-			sorted.emplace_back(name, timing);
+-		}
+-		ranges::sort(sorted, ranges::greater(), [](const auto &pair) {
+-			return pair.second.total;
+-		});
+-		const auto ms = [&](crl::profile_time value) {
+-			return JS_NewFloat64(ctx, value / 1000.);
+-		};
+-		auto hooks = JS_NewArray(ctx);
+-		auto calls = std::int64_t();
+-		auto total = crl::profile_time();
+-		auto index = uint32_t();
+-		for (const auto &[name, timing] : sorted) {
+-			auto item = JS_NewObject(ctx);
+-			JS_SetPropertyStr(ctx, item, "name", NewString(ctx, name));
+-			JS_SetPropertyStr(
+-				ctx,
+-				item,
+-				"calls",
+-				JS_NewInt64(ctx, timing.calls));
+-			JS_SetPropertyStr(ctx, item, "total", ms(timing.total));
+-			JS_SetPropertyStr(ctx, item, "max", ms(timing.max));
+-			JS_SetPropertyUint32(ctx, hooks, index++, item);
+-			calls += timing.calls;
+-			total += timing.total;
+-		}
+ 		auto result = JS_NewObject(ctx);
+-		JS_SetPropertyStr(ctx, result, "hooks", hooks);
+-		JS_SetPropertyStr(ctx, result, "calls", JS_NewInt64(ctx, calls));
+-		JS_SetPropertyStr(ctx, result, "total", ms(total));
+-		if (timings.slowName.isEmpty()) {
+-			JS_SetPropertyStr(ctx, result, "lastSlow", JS_NULL);
+-		} else {
+-			auto slow = JS_NewObject(ctx);
+-			JS_SetPropertyStr(
+-				ctx,
+-				slow,
+-				"name",
+-				NewString(ctx, timings.slowName));
+-			JS_SetPropertyStr(ctx, slow, "duration", ms(timings.slowDuration));
+-			JS_SetPropertyStr(
+-				ctx,
+-				slow,
+-				"at",
+-				JS_NewInt64(ctx, timings.slowAt));
+-			JS_SetPropertyStr(ctx, result, "lastSlow", slow);
+-		}
++		JS_SetPropertyStr(ctx, result, "hooks", JS_NewArray(ctx));
++		JS_SetPropertyStr(ctx, result, "calls", JS_NewInt64(ctx, 0));
++		JS_SetPropertyStr(ctx, result, "total", JS_NewFloat64(ctx, 0.));
++		JS_SetPropertyStr(ctx, result, "lastSlow", JS_NULL);
+ 		return result;
+ 	}
+ 	}
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_instance.h b/Telegram/SourceFiles/tele/scripting/tele_script_instance.h
+index 10f3badd612d2263c6be4aab66d5a422079e3f5b..d7e54bd32bf95b614d9d57074f495271bd8fb314 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_instance.h
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_instance.h
+@@ -185,7 +185,6 @@ public:
+ 		const QString &fromName);
+ 	[[nodiscard]] QString error() const;
+ 	[[nodiscard]] std::vector<QString> files() const;
+-	[[nodiscard]] HookTimings timings() const;
+ 
+ 	[[nodiscard]] bool listens() const;
+ 	[[nodiscard]] std::vector<int> middlewares(std::string_view method) const;
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_manager.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_manager.cpp
+index 36cd8cb06540fba398bfe66d0ef9081c813c093d..772d23c7ea1ed444194a0fbda075899c10f5421e 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_manager.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_manager.cpp
+@@ -2,7 +2,6 @@
+ 
+ #include "tele/scripting/tele_script_fs.h"
+ 
+-#include "base/timer.h"
+ #include "core/file_utilities.h"
+ #include "lang/lang_keys.h"
+ #include "main/main_session.h"
+@@ -32,11 +31,9 @@
+ #include "ui/widgets/labels.h"
+ #include "ui/widgets/menu/menu_add_action_callback.h"
+ #include "ui/widgets/multi_select.h"
+-#include "ui/widgets/popup_menu.h"
+ #include "ui/widgets/scroll_area.h"
+ #include "ui/widgets/separate_panel.h"
+ #include "ui/wrap/padding_wrap.h"
+-#include "ui/wrap/slide_wrap.h"
+ #include "ui/wrap/vertical_layout.h"
+ #include "window/window_session_controller.h"
+ #include "styles/style_boxes.h"
+@@ -46,32 +43,18 @@
+ #include "styles/style_settings.h"
+ #include "styles/style_widgets.h"
+ 
+-#include <QtCore/QDateTime>
+ #include <QtCore/QDir>
+ #include <QtCore/QFile>
+ #include <QtCore/QFileInfo>
+ #include <QtCore/QUrl>
+-#include <QtGui/QClipboard>
+ #include <QtGui/QDesktopServices>
+-#include <QtGui/QGuiApplication>
+ 
+ namespace Tele::Scripting {
+ namespace {
+ 
+-constexpr auto kPreviewLines = 5;
+-constexpr auto kMaxLogLines = 2000;
+-constexpr auto kTrimLogLines = 200;
+ constexpr auto kShownPathLength = 44;
+ constexpr auto kMaxDownload = qint64(5 * 1024 * 1024);
+ constexpr auto kMaxUpdate = qint64(1024 * 1024);
+-constexpr auto kTimingRefresh = crl::time(1000);
+-
+-enum class LevelFilter : uchar {
+-	All,
+-	Info,
+-	Warnings,
+-	Errors,
+-};
+ 
+ enum class Filter : uchar {
+ 	All,
+@@ -171,36 +154,6 @@ enum class Filter : uchar {
+ 		: Lower(u"%1 MB"_q).arg(bytes / (1024. * 1024.), 0, 'f', 1);
+ }
+ 
+-[[nodiscard]] QString DurationText(crl::profile_time value) {
+-	const auto ms = value / 1000.;
+-	return (ms < 10.)
+-		? Lower(u"%1 ms"_q).arg(ms, 0, 'f', 1)
+-		: (ms < 1000.)
+-		? Lower(u"%1 ms"_q).arg(ms, 0, 'f', 0)
+-		: (ms < 60'000.)
+-		? Lower(u"%1 s"_q).arg(ms / 1000., 0, 'f', 1)
+-		: Lower(u"%1 min"_q).arg(ms / 60'000., 0, 'f', 1);
+-}
+-
+-[[nodiscard]] QString TimingText(const HookTimings &timings) {
+-	const auto slowest = ranges::max_element(
+-		timings.hooks,
+-		ranges::less(),
+-		[](const auto &pair) { return pair.second.max; });
+-	if (slowest == end(timings.hooks)) {
+-		return QString();
+-	}
+-	const auto &[name, timing] = *slowest;
+-	return Lower(Plural(
+-		u"Slowest: %1 %2 (max), %3 total in %4 call"_q,
+-		u"Slowest: %1 %2 (max), %3 total in %4 calls"_q,
+-		timing.calls)).arg(
+-			name,
+-			DurationText(timing.max),
+-			DurationText(timing.total),
+-			QString::number(timing.calls));
+-}
+-
+ [[nodiscard]] const style::color &IconBg(const QString &id) {
+ 	const auto colors = std::array{
+ 		&st::settingsIconBg1,
+@@ -377,332 +330,6 @@ void ScriptRow::paintEvent(QPaintEvent *e) {
+ 		st::normalFont->elided(StatusText(_state), available));
+ }
+ 
+-[[nodiscard]] QString LevelFilterId(LevelFilter filter) {
+-	switch (filter) {
+-	case LevelFilter::All: return u"all"_q;
+-	case LevelFilter::Info: return u"info"_q;
+-	case LevelFilter::Warnings: return u"warnings"_q;
+-	case LevelFilter::Errors: return u"errors"_q;
+-	}
+-	Unexpected("Filter in Tele::Scripting::LevelFilterId.");
+-}
+-
+-[[nodiscard]] LevelFilter LevelFilterFromId(const QString &id) {
+-	for (const auto filter : {
+-			LevelFilter::All,
+-			LevelFilter::Info,
+-			LevelFilter::Warnings,
+-			LevelFilter::Errors }) {
+-		if (LevelFilterId(filter) == id) {
+-			return filter;
+-		}
+-	}
+-	return LevelFilter::All;
+-}
+-
+-[[nodiscard]] bool IsError(const ScriptLogLine &line) {
+-	return (line.level == u"error"_q) || (line.level == u"fault"_q);
+-}
+-
+-[[nodiscard]] bool IsWarning(const ScriptLogLine &line) {
+-	return (line.level == u"warning"_q);
+-}
+-
+-[[nodiscard]] QString LineTime(const ScriptLogLine &line) {
+-	return QDateTime::fromMSecsSinceEpoch(line.time).toString(u"HH:mm:ss"_q);
+-}
+-
+-[[nodiscard]] QString CopyText(const ScriptLogLine &line) {
+-	return QDateTime::fromMSecsSinceEpoch(line.time).toString(
+-		u"HH:mm:ss.zzz"_q)
+-		+ u" ["_q
+-		+ line.level
+-		+ u"] "_q
+-		+ line.text;
+-}
+-
+-class LogView final : public Ui::RpWidget {
+-public:
+-	LogView(QWidget *parent, std::shared_ptr<Ui::Show> show, int limit);
+-
+-	void setLines(const std::vector<ScriptLogLine> &lines);
+-	void append(const ScriptLogLine &line);
+-	void setFilter(LevelFilter filter, const QString &query);
+-	[[nodiscard]] QString shownText() const;
+-
+-private:
+-	struct Row {
+-		int index = 0;
+-		int top = 0;
+-		int height = 0;
+-	};
+-
+-	int resizeGetHeight(int newWidth) override;
+-	void paintEvent(QPaintEvent *e) override;
+-	void mouseMoveEvent(QMouseEvent *e) override;
+-	void leaveEventHook(QEvent *e) override;
+-	void contextMenuEvent(QContextMenuEvent *e) override;
+-
+-	[[nodiscard]] bool shown(const ScriptLogLine &line) const;
+-	[[nodiscard]] int textLeft() const;
+-	[[nodiscard]] int rowHeight(const ScriptLogLine &line, int width) const;
+-	[[nodiscard]] int rowAt(int y) const;
+-	[[nodiscard]] int emptyHeight() const;
+-	void relayout();
+-	void setSelected(int selected);
+-	void copy(const QString &text);
+-
+-	const std::shared_ptr<Ui::Show> _show;
+-	const int _limit = 0;
+-	const style::font _font;
+-	std::deque<ScriptLogLine> _lines;
+-	std::vector<Row> _rows;
+-	LevelFilter _filter = LevelFilter::All;
+-	QString _query;
+-	int _selected = -1;
+-	base::unique_qptr<Ui::PopupMenu> _menu;
+-
+-};
+-
+-LogView::LogView(
+-	QWidget *parent,
+-	std::shared_ptr<Ui::Show> show,
+-	int limit)
+-: RpWidget(parent)
+-, _show(std::move(show))
+-, _limit(limit)
+-, _font(st::normalFont->monospace()) {
+-	setMouseTracking(true);
+-}
+-
+-void LogView::setLines(const std::vector<ScriptLogLine> &lines) {
+-	_lines = { begin(lines), end(lines) };
+-	relayout();
+-}
+-
+-void LogView::append(const ScriptLogLine &line) {
+-	_lines.push_back(line);
+-	if (int(_lines.size()) > kMaxLogLines) {
+-		_lines.erase(begin(_lines), begin(_lines) + kTrimLogLines);
+-		relayout();
+-		return;
+-	} else if (!shown(line)) {
+-		return;
+-	} else if (_limit > 0 || !width()) {
+-		relayout();
+-		return;
+-	}
+-	const auto top = _rows.empty()
+-		? 0
+-		: (_rows.back().top + _rows.back().height);
+-	const auto height = rowHeight(line, width());
+-	_rows.push_back({
+-		.index = int(_lines.size()) - 1,
+-		.top = top,
+-		.height = height,
+-	});
+-	resize(width(), top + height);
+-	update(0, top, width(), height);
+-}
+-
+-void LogView::setFilter(LevelFilter filter, const QString &query) {
+-	_filter = filter;
+-	_query = query.trimmed();
+-	relayout();
+-}
+-
+-QString LogView::shownText() const {
+-	auto result = QStringList();
+-	for (const auto &row : _rows) {
+-		result.push_back(CopyText(_lines[row.index]));
+-	}
+-	return result.join('\n');
+-}
+-
+-bool LogView::shown(const ScriptLogLine &line) const {
+-	const auto level = (_filter == LevelFilter::All)
+-		|| ((_filter == LevelFilter::Errors) && IsError(line))
+-		|| ((_filter == LevelFilter::Warnings) && IsWarning(line))
+-		|| ((_filter == LevelFilter::Info)
+-			&& !IsError(line)
+-			&& !IsWarning(line));
+-	return level
+-		&& (_query.isEmpty()
+-			|| line.text.contains(_query, Qt::CaseInsensitive));
+-}
+-
+-int LogView::textLeft() const {
+-	return st::boxRowPadding.left()
+-		+ _font->width(u"00:00:00"_q)
+-		+ _font->spacew * 2;
+-}
+-
+-int LogView::rowHeight(const ScriptLogLine &line, int width) const {
+-	const auto available = std::max(
+-		width - textLeft() - st::boxRowPadding.right(),
+-		_font->spacew);
+-	const auto text = QFontMetrics(_font->f).boundingRect(
+-		QRect(0, 0, available, 1 << 20),
+-		Qt::TextWrapAnywhere,
+-		line.text).height();
+-	return std::max(text, _font->height) + style::ConvertScale(6);
+-}
+-
+-int LogView::emptyHeight() const {
+-	return _font->height * 3;
+-}
+-
+-void LogView::relayout() {
+-	_rows.clear();
+-	const auto from = (_limit > 0)
+-		? [&] {
+-			auto count = 0;
+-			auto i = int(_lines.size());
+-			while (i > 0 && count < _limit) {
+-				if (shown(_lines[--i])) {
+-					++count;
+-				}
+-			}
+-			return i;
+-		}()
+-		: 0;
+-	auto top = 0;
+-	const auto w = width();
+-	for (auto i = from; i != int(_lines.size()); ++i) {
+-		if (shown(_lines[i])) {
+-			const auto height = w ? rowHeight(_lines[i], w) : 0;
+-			_rows.push_back({ .index = i, .top = top, .height = height });
+-			top += height;
+-		}
+-	}
+-	_selected = -1;
+-	if (w) {
+-		resize(w, _rows.empty() ? emptyHeight() : top);
+-	}
+-	update();
+-}
+-
+-int LogView::resizeGetHeight(int newWidth) {
+-	auto top = 0;
+-	for (auto &row : _rows) {
+-		row.top = top;
+-		row.height = rowHeight(_lines[row.index], newWidth);
+-		top += row.height;
+-	}
+-	return _rows.empty() ? emptyHeight() : top;
+-}
+-
+-int LogView::rowAt(int y) const {
+-	const auto i = ranges::upper_bound(_rows, y, ranges::less(), &Row::top);
+-	if (i == begin(_rows)) {
+-		return -1;
+-	}
+-	const auto index = int(i - begin(_rows)) - 1;
+-	const auto &row = _rows[index];
+-	return (y < row.top + row.height) ? index : -1;
+-}
+-
+-void LogView::setSelected(int selected) {
+-	if (_selected == selected) {
+-		return;
+-	}
+-	const auto repaint = [&](int index) {
+-		if (index >= 0 && index < int(_rows.size())) {
+-			update(0, _rows[index].top, width(), _rows[index].height);
+-		}
+-	};
+-	repaint(_selected);
+-	_selected = selected;
+-	repaint(_selected);
+-}
+-
+-void LogView::mouseMoveEvent(QMouseEvent *e) {
+-	setSelected(rowAt(e->pos().y()));
+-}
+-
+-void LogView::leaveEventHook(QEvent *e) {
+-	setSelected(-1);
+-}
+-
+-void LogView::copy(const QString &text) {
+-	QGuiApplication::clipboard()->setText(text);
+-	_show->showToast(Lower(u"Copied."_q));
+-}
+-
+-void LogView::contextMenuEvent(QContextMenuEvent *e) {
+-	const auto index = rowAt(e->pos().y());
+-	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+-	if (index >= 0) {
+-		const auto text = CopyText(_lines[_rows[index].index]);
+-		_menu->addAction(Lower(u"Copy the line"_q), [=] {
+-			copy(text);
+-		}, &st::menuIconCopy);
+-	}
+-	if (!_rows.empty()) {
+-		_menu->addAction(Lower(u"Copy everything shown"_q), [=] {
+-			copy(shownText());
+-		}, &st::menuIconCopy);
+-	}
+-	if (_menu->empty()) {
+-		_menu = nullptr;
+-		return;
+-	}
+-	_menu->popup(e->globalPos());
+-}
+-
+-void LogView::paintEvent(QPaintEvent *e) {
+-	auto p = QPainter(this);
+-	const auto clip = e->rect();
+-	p.setFont(_font);
+-	if (_rows.empty()) {
+-		p.setPen(st::windowSubTextFg);
+-		p.drawText(
+-			rect(),
+-			Qt::AlignCenter,
+-			(_lines.empty()
+-				? Lower(u"Nothing logged yet."_q)
+-				: Lower(u"Nothing found."_q)));
+-		return;
+-	}
+-	const auto left = st::boxRowPadding.left();
+-	const auto textX = textLeft();
+-	const auto textWidth = std::max(
+-		width() - textX - st::boxRowPadding.right(),
+-		_font->spacew);
+-	const auto bar = style::ConvertScale(3);
+-	const auto pad = style::ConvertScale(3);
+-	const auto first = ranges::upper_bound(
+-		_rows,
+-		clip.y(),
+-		ranges::less(),
+-		[](const Row &row) { return row.top + row.height; });
+-	for (auto i = first; i != end(_rows) && i->top < clip.y() + clip.height(); ++i) {
+-		const auto &line = _lines[i->index];
+-		const auto error = IsError(line);
+-		const auto warning = IsWarning(line);
+-		const auto rect = QRect(0, i->top, width(), i->height);
+-		if (error || warning) {
+-			auto color = (error ? st::boxTextFgError : st::settingsIconBg3)->c;
+-			p.fillRect(QRect(0, i->top, bar, i->height), color);
+-			color.setAlphaF(0.12);
+-			p.fillRect(rect, color);
+-		}
+-		if (int(i - begin(_rows)) == _selected) {
+-			p.fillRect(rect, st::windowBgOver);
+-		}
+-		p.setPen(st::windowSubTextFg);
+-		p.drawText(
+-			left,
+-			i->top + pad + _font->ascent,
+-			LineTime(line));
+-		p.setPen(error ? st::boxTextFgError : st::windowFg);
+-		p.drawText(
+-			QRect(textX, i->top + pad, textWidth, i->height - pad),
+-			Qt::TextWrapAnywhere,
+-			line.text);
+-	}
+-}
+-
+ struct Manager {
+ 	not_null<Main::Session*> session;
+ 	not_null<Ui::SeparatePanel*> panel;
+@@ -1732,69 +1359,6 @@ void AddStorage(
+ 	});
+ }
+ 
+-void AddTiming(
+-		std::shared_ptr<Manager> manager,
+-		not_null<Ui::VerticalLayout*> body,
+-		const QString &id) {
+-	const auto session = manager->session;
+-	const auto wrap = body->add(
+-		object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
+-			body,
+-			object_ptr<Ui::VerticalLayout>(body)));
+-	const auto inner = wrap->entity();
+-	Ui::AddSkip(inner);
+-	Ui::AddDivider(inner);
+-	Ui::AddSkip(inner);
+-	Ui::AddSubsectionTitle(inner, rpl::single(Lower(u"Time spent"_q)));
+-	const auto label = inner->add(
+-		object_ptr<Ui::FlatLabel>(inner, QString(), st::boxDividerLabel),
+-		st::boxRowPadding);
+-	const auto refresh = [=] {
+-		const auto text = TimingText(ScriptTimingInfo(session, id));
+-		if (!text.isEmpty()) {
+-			label->setText(text);
+-		}
+-		wrap->toggle(!text.isEmpty(), anim::type::instant);
+-	};
+-	refresh();
+-	wrap->lifetime().make_state<base::Timer>(refresh)->callEach(
+-		kTimingRefresh);
+-}
+-
+-void ShowLog(std::shared_ptr<Manager> manager, const QString &id);
+-
+-void AddLogPreview(
+-		std::shared_ptr<Manager> manager,
+-		not_null<Ui::VerticalLayout*> content,
+-		const QString &id) {
+-	const auto session = manager->session;
+-	Ui::AddSkip(content);
+-	Ui::AddDivider(content);
+-	Ui::AddSkip(content);
+-	Ui::AddSubsectionTitle(content, rpl::single(Lower(u"Log"_q)));
+-	const auto view = content->add(object_ptr<LogView>(
+-		content,
+-		manager->show,
+-		kPreviewLines));
+-	view->setLines(ScriptLog(session, id));
+-	ScriptLogChanges(
+-		session
+-	) | rpl::filter([=](const ScriptLogged &logged) {
+-		return logged.id == id;
+-	}) | rpl::on_next([=](const ScriptLogged &logged) {
+-		view->append(logged.line);
+-	}, view->lifetime());
+-	Ui::AddSkip(content);
+-	Settings::AddButtonWithIcon(
+-		content,
+-		rpl::single(Lower(u"Open the console"_q)),
+-		st::settingsButtonNoIcon
+-	)->setClickedCallback([=] {
+-		ShowLog(manager, id);
+-	});
+-	Ui::AddSkip(content);
+-}
+-
+ void FillScript(
+ 		std::shared_ptr<Manager> manager,
+ 		not_null<Ui::GenericBox*> box,
+@@ -1839,11 +1403,9 @@ void FillScript(
+ 		AddPermissions(manager, body, *state);
+ 		AddUpdates(manager, body, *state);
+ 		AddStorage(manager, body, *state);
+-		AddTiming(manager, body, id);
+ 		body->resizeToWidth(content->width());
+ 	};
+ 	rebuild();
+-	AddLogPreview(manager, content, id);
+ 	ScriptsChanged(session) | rpl::on_next([=] {
+ 		crl::on_main(content, rebuild);
+ 	}, content->lifetime());
+@@ -1861,118 +1423,6 @@ void ShowScript(std::shared_ptr<Manager> manager, const QString &id) {
+ 	}), Ui::LayerOption::KeepOther);
+ }
+ 
+-void ShowLog(std::shared_ptr<Manager> manager, const QString &id) {
+-	const auto state = FindScript(manager->session, id);
+-	if (!state) {
+-		return;
+-	}
+-	const auto session = manager->session;
+-	manager->show->showBox(Box([=](not_null<Ui::GenericBox*> box) {
+-		box->setWidth(st::boxWideWidth);
+-		box->setNoContentMargin(true);
+-		box->setTitle(rpl::single(Lower(u"%1: log"_q).arg(state->name)));
+-		const auto top = box->setPinnedToTopContent(
+-			object_ptr<Ui::VerticalLayout>(box));
+-		const auto search = top->add(object_ptr<Ui::MultiSelect>(
+-			top,
+-			st::defaultMultiSelect,
+-			rpl::single(Lower(u"Search the log"_q))));
+-		auto tabs = std::vector<Ui::SubTabs::Tab>();
+-		for (const auto &[filter, name] : {
+-				std::pair{ LevelFilter::All, u"All"_q },
+-				std::pair{ LevelFilter::Info, u"Info"_q },
+-				std::pair{ LevelFilter::Warnings, u"Warnings"_q },
+-				std::pair{ LevelFilter::Errors, u"Errors"_q } }) {
+-			tabs.push_back({
+-				.id = LevelFilterId(filter),
+-				.text = { Lower(name) },
+-			});
+-		}
+-		const auto subtabs = top->add(
+-			object_ptr<Ui::SubTabs>(
+-				top,
+-				st::defaultSubTabs,
+-				Ui::SubTabs::Options{
+-					.selected = LevelFilterId(LevelFilter::All),
+-					.centered = true,
+-				},
+-				std::move(tabs)),
+-			QMargins(
+-				0,
+-				st::boxRowPadding.left() / 2,
+-				0,
+-				st::boxRowPadding.left() / 2));
+-		const auto height = std::clamp(
+-			manager->panel->innerGeometry().height()
+-				- style::ConvertScale(320),
+-			style::ConvertScale(160),
+-			st::boxMaxListHeight);
+-		const auto area = box->addRow(
+-			object_ptr<Ui::FixedHeightWidget>(box, height),
+-			style::margins());
+-		const auto scroll = Ui::CreateChild<Ui::ScrollArea>(
+-			area,
+-			st::boxScroll);
+-		const auto view = scroll->setOwnedWidget(object_ptr<LogView>(
+-			scroll,
+-			manager->show,
+-			0));
+-		area->sizeValue(
+-		) | rpl::on_next([=](QSize size) {
+-			scroll->setGeometry(QRect(QPoint(), size));
+-			view->resizeToWidth(size.width());
+-		}, area->lifetime());
+-		struct State {
+-			LevelFilter filter = LevelFilter::All;
+-			QString query;
+-		};
+-		const auto shared = std::make_shared<State>();
+-		const auto toBottom = [=] {
+-			scroll->scrollToY(scroll->scrollTopMax());
+-		};
+-		const auto apply = [=] {
+-			view->setFilter(shared->filter, shared->query);
+-			toBottom();
+-		};
+-		search->setQueryChangedCallback([=](const QString &query) {
+-			shared->query = query;
+-			apply();
+-		});
+-		subtabs->activated(
+-		) | rpl::on_next([=](const QString &tab) {
+-			subtabs->setActiveTab(tab);
+-			shared->filter = LevelFilterFromId(tab);
+-			apply();
+-		}, subtabs->lifetime());
+-		view->setLines(ScriptLog(session, id));
+-		ScriptLogChanges(
+-			session
+-		) | rpl::filter([=](const ScriptLogged &logged) {
+-			return logged.id == id;
+-		}) | rpl::on_next([=](const ScriptLogged &logged) {
+-			const auto bottom = (scroll->scrollTop()
+-				>= scroll->scrollTopMax() - st::lineWidth * 4);
+-			view->append(logged.line);
+-			if (bottom) {
+-				toBottom();
+-			}
+-		}, view->lifetime());
+-		box->setFocusCallback([=] {
+-			search->setInnerFocus();
+-		});
+-		crl::on_main(view, toBottom);
+-		box->addButton(rpl::single(Lower(u"Copy"_q)), [=] {
+-			QGuiApplication::clipboard()->setText(view->shownText());
+-			Toast(manager, Lower(u"Copied."_q));
+-		});
+-		box->addButton(rpl::single(Lower(u"Clear"_q)), [=] {
+-			ClearScriptLog(session, id);
+-			view->setLines({});
+-		});
+-		box->addButton(tr::lng_close(), [=] { box->closeBox(); });
+-	}), Ui::LayerOption::KeepOther);
+-}
+-
+ } // namespace
+ 
+ void ShowScriptsManager(not_null<Window::SessionController*> controller) {
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_timing.h b/Telegram/SourceFiles/tele/scripting/tele_script_timing.h
+deleted file mode 100644
+index db82f41c44ecf7092273e454138dfada2aef857d..0000000000000000000000000000000000000000
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_timing.h
++++ /dev/null
+@@ -1,22 +0,0 @@
+-#pragma once
+-
+-#include "base/flat_map.h"
+-
+-#include <crl/crl_time.h>
+-
+-namespace Tele::Scripting {
+-
+-struct HookTiming {
+-	qint64 calls = 0;
+-	crl::profile_time total = 0;
+-	crl::profile_time max = 0;
+-};
+-
+-struct HookTimings {
+-	base::flat_map<QString, HookTiming> hooks;
+-	QString slowName;
+-	crl::profile_time slowDuration = 0;
+-	qint64 slowAt = 0;
+-};
+-
+-} // namespace Tele::Scripting
+diff --git a/Telegram/SourceFiles/tele/tele_gift_studio_menu.cpp b/Telegram/SourceFiles/tele/tele_gift_studio_menu.cpp
+index 8950bf27b2f388231d644269756c5d5837f23b93..335f02e2295a8d83de1590683d37b840882eecd0 100644
+--- a/Telegram/SourceFiles/tele/tele_gift_studio_menu.cpp
++++ b/Telegram/SourceFiles/tele/tele_gift_studio_menu.cpp
+@@ -3,15 +3,12 @@
+ #include "chat_helpers/compose/compose_show.h"
+ #include "data/data_star_gift.h"
+ #include "main/main_session.h"
+-#include "settings/sections/settings_information.h"
+ #include "settings/settings_common.h"
+ #include "tele/tele_ghost.h"
+ #include "tele/tele_gift_studio.h"
+ #include "tele/tele_launch_flags.h"
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_menu_layout.h"
+-#include "tele/tele_notices.h"
+-#include "tele/tele_notices_section.h"
+ #include "tele/tele_options.h"
+ #include "tele/tele_side_menu.h"
+ #include "tele/tele_streamer_mode.h"
+@@ -53,31 +50,12 @@ void AddMainMenuItems(
+ 	const auto streamer = custom || StreamerModeInMenu();
+ 	const auto studio = (custom || GiftStudioMainMenu())
+ 		&& !OfflineForLaunch();
+-	const auto notices = NoticesCentre();
+-	if (!ghost && !streamer && !studio && !notices) {
++	if (!ghost && !streamer && !studio) {
+ 		return;
+ 	}
+ 	menu->add(
+ 		object_ptr<Ui::PlainShadow>(menu),
+ 		{ 0, st::mainMenuSkip, 0, st::mainMenuSkip });
+-	MarkSideMenuItem(menu, u"notifications"_q);
+-	if (notices) {
+-		const auto button = Settings::AddButtonWithIcon(
+-			menu,
+-			rpl::single(Lower(u"Notifications"_q)),
+-			st::mainMenuButton,
+-			{ &st::menuIconNotifications });
+-		button->setClickedCallback([=] {
+-			ShowNotices(controller);
+-		});
+-		Settings::Badge::AddUnread(
+-			button,
+-			NoticesUnreadValue(
+-				&controller->session()
+-			) | rpl::map([](int count) {
+-				return Settings::Badge::UnreadBadge{ .count = count };
+-			}));
+-	}
+ 	MarkSideMenuItem(menu, u"ghost"_q);
+ 	if (ghost) {
+ 		AddGhostMenuToggle(menu);
+diff --git a/Telegram/SourceFiles/tele/tele_menu_registry.cpp b/Telegram/SourceFiles/tele/tele_menu_registry.cpp
+index 518e204d78a769a8c0e6505771a530d66663a144..78188e04b4c3383afc019757ec97cd3aa60d298d 100644
+--- a/Telegram/SourceFiles/tele/tele_menu_registry.cpp
++++ b/Telegram/SourceFiles/tele/tele_menu_registry.cpp
+@@ -1649,11 +1649,6 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 			u"night_mode"_q,
+ 			[] { return tr::lng_menu_night_mode(tr::now); },
+ 			st::menuIconNightMode),
+-		SideItem(
+-			u"notifications"_q,
+-			[] { return Lower(u"Notifications"_q); },
+-			st::menuIconNotifications,
+-			kOptionNotices),
+ 		SideItem(
+ 			u"ghost"_q,
+ 			[] { return Lower(u"Ghost mode"_q); },
+diff --git a/Telegram/SourceFiles/tele/tele_mtp_console.cpp b/Telegram/SourceFiles/tele/tele_mtp_console.cpp
+index 48e4a69035c10b55bff03d6141d66bd4eca7c4a4..eb4b3d65b8ead063738d8beb5a8cba55313f7cd8 100644
+--- a/Telegram/SourceFiles/tele/tele_mtp_console.cpp
++++ b/Telegram/SourceFiles/tele/tele_mtp_console.cpp
+@@ -78,21 +78,6 @@ constexpr auto kJson = "application/json; charset=utf-8";
+ 	return "text/plain; charset=utf-8";
+ }
+ 
+-[[nodiscard]] QJsonObject LogLineJson(const Scripting::ScriptLogLine &line) {
+-	auto result = QJsonObject{
+-		{ u"time"_q, double(line.time) },
+-		{ u"level"_q, line.level },
+-		{ u"text"_q, line.text },
+-	};
+-	if (!line.values.isEmpty()) {
+-		const auto values = QJsonDocument::fromJson(line.values);
+-		if (values.isArray()) {
+-			result.insert(u"values"_q, values.array());
+-		}
+-	}
+-	return result;
+-}
+-
+ [[nodiscard]] int NumberIn(std::string_view id, std::string_view prefix) {
+ 	if (!id.starts_with(prefix) || !id.ends_with(".json")) {
+ 		return -1;
+@@ -162,9 +147,6 @@ Console::Console(std::shared_ptr<Main::SessionShow> show)
+ 	.done = [=](QJsonObject result) {
+ 		notify(u"done"_q, result);
+ 	},
+-	.historyChanged = [=] {
+-		notify(u"history"_q, _requests.history());
+-	},
+ }) {
+ 	createPanel();
+ 	if (!createWebview(_session->local().resolveStorageIdOther())) {
+@@ -311,7 +293,6 @@ void Console::handle(const QJsonObject &message) {
+ 		_requests.send(
+ 			id,
+ 			message.value(u"request"_q),
+-			message.value(u"text"_q).toString(),
+ 			message.value(u"confirmed"_q).toBool());
+ 	} else if (event == u"cancel"_q) {
+ 		_requests.cancel(id);
+@@ -334,8 +315,6 @@ void Console::handle(const QJsonObject &message) {
+ 		} else {
+ 			OpenTl(_session, bytes);
+ 		}
+-	} else if (event == u"forget"_q) {
+-		_requests.forget(message.value(u"index"_q).toInt());
+ 	} else if (event == u"close"_q) {
+ 		RequestClose(this);
+ 	} else if (event.startsWith(u"script"_q) || event == u"repl-eval"_q) {
+@@ -353,25 +332,8 @@ void Console::handleScripts(const QString &event, const QJsonObject &message) {
+ 			) | rpl::on_next([=] {
+ 				sendScripts();
+ 			}, _scriptsLifetime);
+-			ScriptLogChanges(
+-				_session
+-			) | rpl::on_next([=](const ScriptLogged &logged) {
+-				notify(u"scriptLogAppend"_q, QJsonObject{
+-					{ u"id"_q, logged.id },
+-					{ u"line"_q, LogLineJson(logged.line) },
+-				});
+-			}, _scriptsLifetime);
+ 		}
+ 		sendScripts();
+-	} else if (event == u"script-log"_q) {
+-		auto lines = QJsonArray();
+-		for (const auto &line : ScriptLog(_session, id)) {
+-			lines.push_back(LogLineJson(line));
+-		}
+-		notify(u"scriptLog"_q, QJsonObject{
+-			{ u"id"_q, id },
+-			{ u"lines"_q, lines },
+-		});
+ 	} else if (event == u"script-toggle"_q) {
+ 		const auto enabled = message.value(u"enabled"_q).toBool();
+ 		SetScriptEnabled(_session, id, enabled);
+@@ -498,8 +460,6 @@ Webview::DataResult Console::serve(Webview::DataRequest request) {
+ 		}
+ 	} else if (id.starts_with("peers/")) {
+ 		return finish(_requests.peers(), kJson);
+-	} else if (id.starts_with("history/")) {
+-		return finish(ToJson(_requests.history()), kJson);
+ 	} else if (const auto number = NumberIn(id, "result/"); number > 0) {
+ 		auto result = _requests.result(number);
+ 		if (!result.isEmpty()) {
+diff --git a/Telegram/SourceFiles/tele/tele_mtp_console_requests.cpp b/Telegram/SourceFiles/tele/tele_mtp_console_requests.cpp
+index 41eb886b6c551202c9ade3bf46a961731c2103fd..a2c04e492be4148e82e60faacba3fd024d10a55f 100644
+--- a/Telegram/SourceFiles/tele/tele_mtp_console_requests.cpp
++++ b/Telegram/SourceFiles/tele/tele_mtp_console_requests.cpp
+@@ -1,7 +1,6 @@
+ #include "tele/tele_mtp_console_requests.h"
+ 
+ #include "apiwrap.h"
+-#include "base/unixtime.h"
+ #include "core/application.h"
+ #include "data/data_channel.h"
+ #include "data/data_chat.h"
+@@ -12,9 +11,6 @@
+ #include "history/history.h"
+ #include "main/main_session.h"
+ #include "main/session/session_show.h"
+-#include "storage/details/storage_file_utilities.h"
+-#include "storage/serialize_common.h"
+-#include "storage/storage_account.h"
+ #include "tele/tele_local_password.h"
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_mtp_dump.h"
+@@ -22,21 +18,14 @@
+ #include "tele/tele_view_tl.h"
+ #include "window/window_controller.h"
+ 
+-#include <QtCore/QFile>
+-#include <QtCore/QFileInfo>
+ #include <QtCore/QJsonDocument>
+ #include <QtCore/QRegularExpression>
+ 
+ namespace Tele {
+ namespace {
+ 
+-using namespace Storage::details;
+ using Value = TlRuntime::Value;
+ 
+-constexpr auto kMagic = quint32(0x7E1EC015);
+-constexpr auto kVersion = qint32(1);
+-constexpr auto kMaxHistory = 50;
+-constexpr auto kMaxResults = 8;
+ constexpr auto kChannelShift = int64(1000000000000);
+ constexpr auto kMaxPeers = 40;
+ 
+@@ -378,7 +367,6 @@ MtpConsoleRequests::MtpConsoleRequests(
+ , _session(&_show->session())
+ , _callbacks(std::move(callbacks))
+ , _api(&_session->mtp()) {
+-	readHistory();
+ }
+ 
+ QByteArray MtpConsoleRequests::SchemaJson() {
+@@ -394,7 +382,6 @@ QByteArray MtpConsoleRequests::SchemaJson() {
+ void MtpConsoleRequests::send(
+ 		int id,
+ 		const QJsonValue &request,
+-		const QString &text,
+ 		bool confirmed) {
+ 	if (_current.id) {
+ 		cancel(_current.id);
+@@ -409,7 +396,6 @@ void MtpConsoleRequests::send(
+ 	_current = Current{
+ 		.id = id,
+ 		.value = std::move(*value),
+-		.text = text,
+ 		.method = method,
+ 	};
+ 	const auto checked = serialize();
+@@ -691,18 +677,14 @@ void MtpConsoleRequests::received(
+ 	json += ",\"tree\":" + (parsed.json.empty()
+ 		? std::string("{\"err\":\"empty\"}")
+ 		: parsed.json) + '}';
+-	_results.push_back({
++	_result = Result{
+ 		.id = id,
+ 		.bytes = bytes,
+ 		.json = QByteArray::fromStdString(json),
+-	});
+-	if (_results.size() > kMaxResults) {
+-		_results.erase(begin(_results));
+-	}
++	};
+ 	const auto applied = applyUpdates(bytes);
+ 	const auto method = _current.method;
+ 	const auto resolved = _current.resolved;
+-	remember(u"ok"_q, true, elapsed);
+ 	_current = Current();
+ 	_callbacks.done(QJsonObject{
+ 		{ u"id"_q, id },
+@@ -722,10 +704,6 @@ void MtpConsoleRequests::failed(int id, const MTP::Error &error) {
+ 	}
+ 	const auto elapsed = int(crl::now() - _current.started);
+ 	const auto resolved = _current.resolved;
+-	remember(
+-		QString::number(error.code()) + ' ' + error.type(),
+-		false,
+-		elapsed);
+ 	_current = Current();
+ 	_callbacks.done(QJsonObject{
+ 		{ u"id"_q, id },
+@@ -753,65 +731,18 @@ bool MtpConsoleRequests::applyUpdates(const QByteArray &bytes) const {
+ 	return ApplyRawUpdates(_session, bytes);
+ }
+ 
+-void MtpConsoleRequests::remember(QString status, bool ok, int elapsed) {
+-	const auto text = _current.text;
+-	_history.erase(ranges::remove(_history, text, &Entry::text), end(_history));
+-	_history.insert(begin(_history), Entry{
+-		.text = text,
+-		.method = _current.method,
+-		.status = std::move(status),
+-		.date = base::unixtime::now(),
+-		.elapsed = elapsed,
+-		.ok = ok,
+-	});
+-	if (_history.size() > kMaxHistory) {
+-		_history.resize(kMaxHistory);
+-	}
+-	writeHistory();
+-	_callbacks.historyChanged();
+-}
+-
+-void MtpConsoleRequests::forget(int index) {
+-	if (index < 0) {
+-		_history.clear();
+-	} else if (index < int(_history.size())) {
+-		_history.erase(begin(_history) + index);
+-	} else {
+-		return;
+-	}
+-	writeHistory();
+-	_callbacks.historyChanged();
+-}
+-
+ QByteArray MtpConsoleRequests::result(int id) const {
+-	const auto i = ranges::find(_results, id, &Result::id);
+-	return (i != end(_results)) ? i->json : QByteArray();
++	return (_result.id == id) ? _result.json : QByteArray();
+ }
+ 
+ QByteArray MtpConsoleRequests::resultPart(int id, int from, int till) const {
+-	const auto i = ranges::find(_results, id, &Result::id);
+-	if (i == end(_results)
++	if (_result.id != id
+ 		|| from < 0
+ 		|| till <= from
+-		|| till > i->bytes.size()) {
++		|| till > _result.bytes.size()) {
+ 		return QByteArray();
+ 	}
+-	return i->bytes.mid(from, till - from);
+-}
+-
+-QJsonArray MtpConsoleRequests::history() const {
+-	auto result = QJsonArray();
+-	for (const auto &entry : _history) {
+-		result.push_back(QJsonObject{
+-			{ u"t"_q, entry.text },
+-			{ u"m"_q, entry.method },
+-			{ u"d"_q, double(entry.date) },
+-			{ u"e"_q, entry.elapsed },
+-			{ u"s"_q, entry.status },
+-			{ u"ok"_q, entry.ok },
+-		});
+-	}
+-	return result;
++	return _result.bytes.mid(from, till - from);
+ }
+ 
+ QByteArray MtpConsoleRequests::peers() const {
+@@ -844,84 +775,4 @@ QByteArray MtpConsoleRequests::peers() const {
+ 	return QJsonDocument(result).toJson(QJsonDocument::Compact);
+ }
+ 
+-QString MtpConsoleRequests::folder() const {
+-	const auto support = _session->local().supportModePath();
+-	return QFileInfo(support).absolutePath() + '/';
+-}
+-
+-void MtpConsoleRequests::readHistory() {
+-	auto file = FileReadDescriptor();
+-	const auto key = _session->local().peekLegacyLocalKey();
+-	if (!key
+-		|| !ReadEncryptedFile(file, u"tele_mtpconsole"_q, folder(), key)) {
+-		return;
+-	}
+-	auto magic = quint32();
+-	auto version = qint32();
+-	auto owner = quint64();
+-	auto count = quint32();
+-	file.stream >> magic >> version >> owner >> count;
+-	if (file.stream.status() != QDataStream::Ok
+-		|| magic != kMagic
+-		|| version != kVersion
+-		|| owner != _session->uniqueId()
+-		|| count > kMaxHistory) {
+-		return;
+-	}
+-	auto list = std::vector<Entry>();
+-	list.reserve(count);
+-	for (auto i = quint32(); i != count; ++i) {
+-		auto entry = Entry();
+-		auto date = qint32();
+-		auto elapsed = qint32();
+-		auto ok = qint32();
+-		file.stream
+-			>> entry.text
+-			>> entry.method
+-			>> entry.status
+-			>> date
+-			>> elapsed
+-			>> ok;
+-		if (file.stream.status() != QDataStream::Ok) {
+-			return;
+-		}
+-		entry.date = TimeId(date);
+-		entry.elapsed = int(elapsed);
+-		entry.ok = (ok != 0);
+-		list.push_back(std::move(entry));
+-	}
+-	_history = std::move(list);
+-}
+-
+-void MtpConsoleRequests::writeHistory() const {
+-	const auto key = _session->local().peekLegacyLocalKey();
+-	if (!key) {
+-		return;
+-	}
+-	auto size = sizeof(quint32) * 3 + sizeof(quint64);
+-	for (const auto &entry : _history) {
+-		size += Serialize::stringSize(entry.text)
+-			+ Serialize::stringSize(entry.method)
+-			+ Serialize::stringSize(entry.status)
+-			+ sizeof(qint32) * 3;
+-	}
+-	auto data = EncryptedDescriptor(size);
+-	data.stream
+-		<< kMagic
+-		<< kVersion
+-		<< quint64(_session->uniqueId())
+-		<< quint32(_history.size());
+-	for (const auto &entry : _history) {
+-		data.stream
+-			<< entry.text
+-			<< entry.method
+-			<< entry.status
+-			<< qint32(entry.date)
+-			<< qint32(entry.elapsed)
+-			<< qint32(entry.ok ? 1 : 0);
+-	}
+-	auto file = FileWriteDescriptor(u"tele_mtpconsole"_q, folder());
+-	file.writeEncrypted(data, key);
+-}
+-
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_mtp_console_requests.h b/Telegram/SourceFiles/tele/tele_mtp_console_requests.h
+index 9dc62dc80214dbea2cd106f16b67556fb78188ce..9269ffa18c8d0ebaa6d70c1b9aab4fed9b245d35 100644
+--- a/Telegram/SourceFiles/tele/tele_mtp_console_requests.h
++++ b/Telegram/SourceFiles/tele/tele_mtp_console_requests.h
+@@ -22,7 +22,6 @@ public:
+ 		Fn<void(int, QString)> status;
+ 		Fn<void(int, QString)> confirm;
+ 		Fn<void(QJsonObject)> done;
+-		Fn<void()> historyChanged;
+ 	};
+ 
+ 	MtpConsoleRequests(
+@@ -32,14 +31,11 @@ public:
+ 	void send(
+ 		int id,
+ 		const QJsonValue &request,
+-		const QString &text,
+ 		bool confirmed);
+ 	void cancel(int id);
+-	void forget(int index);
+ 
+ 	[[nodiscard]] QByteArray result(int id) const;
+ 	[[nodiscard]] QByteArray resultPart(int id, int from, int till) const;
+-	[[nodiscard]] QJsonArray history() const;
+ 	[[nodiscard]] QByteArray peers() const;
+ 
+ 	[[nodiscard]] static QByteArray SchemaJson();
+@@ -48,7 +44,6 @@ private:
+ 	struct Current {
+ 		int id = 0;
+ 		TlRuntime::Value value;
+-		QString text;
+ 		QString method;
+ 		mtpRequestId requestId = 0;
+ 		crl::time started = 0;
+@@ -59,14 +54,6 @@ private:
+ 		QByteArray bytes;
+ 		QByteArray json;
+ 	};
+-	struct Entry {
+-		QString text;
+-		QString method;
+-		QString status;
+-		TimeId date = 0;
+-		int elapsed = 0;
+-		bool ok = false;
+-	};
+ 
+ 	[[nodiscard]] TlRuntime::Request serialize() const;
+ 	[[nodiscard]] TlRuntime::Resolution resolve(
+@@ -80,19 +67,13 @@ private:
+ 	void failed(int id, const MTP::Error &error);
+ 	void finishLocal(int id, const QString &error);
+ 	[[nodiscard]] bool applyUpdates(const QByteArray &bytes) const;
+-	void remember(QString status, bool ok, int elapsed);
+-
+-	[[nodiscard]] QString folder() const;
+-	void readHistory();
+-	void writeHistory() const;
+ 
+ 	const std::shared_ptr<Main::SessionShow> _show;
+ 	const not_null<Main::Session*> _session;
+ 	const Callbacks _callbacks;
+ 	MTP::Sender _api;
+ 	Current _current;
+-	std::vector<Result> _results;
+-	std::vector<Entry> _history;
++	Result _result;
+ 	base::flat_set<QString> _tried;
+ 	mutable std::vector<std::pair<QString, QString>> _resolved;
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_notices.cpp b/Telegram/SourceFiles/tele/tele_notices.cpp
+index ce5329b5abfeb24d69776929d13c544053f4621b..b4de9b865fcbf8c5ead61aa0ec83882356143940 100644
+--- a/Telegram/SourceFiles/tele/tele_notices.cpp
++++ b/Telegram/SourceFiles/tele/tele_notices.cpp
+@@ -1,897 +1,80 @@
+ #include "tele/tele_notices.h"
+ 
+-#include "base/timer.h"
+-#include "base/unixtime.h"
+-#include "core/application.h"
+-#include "data/data_user.h"
+-#include "main/main_account.h"
+-#include "main/main_domain.h"
+-#include "main/main_session.h"
+-#include "storage/details/storage_file_utilities.h"
+-#include "storage/storage_account.h"
+-#include "tele/tele_lowercase.h"
+-#include "tele/tele_notices_mentions.h"
+-#include "tele/tele_options.h"
+ #include "tele/tele_rate_limits.h"
+-#include "tele/tele_server_notices.h"
+-#include "tele/tele_updater.h"
+ 
+-#include <QtCore/QJsonArray>
+-#include <QtCore/QJsonDocument>
+-#include <QtCore/QJsonObject>
++#include <QtGui/QImage>
+ 
+ namespace Tele {
+-namespace {
+-
+-using namespace Storage::details;
+-
+-constexpr auto kMagic = quint32(0x7E1E0A71);
+-constexpr auto kVersion = qint32(1);
+-constexpr auto kMaxNotices = 300;
+-constexpr auto kMaxMentions = 300;
+-constexpr auto kMaxAge = TimeId(30 * 24 * 60 * 60);
+-constexpr auto kMaxJsonSize = 32 * 1024 * 1024;
+-constexpr auto kWriteDelay = crl::time(1000);
+-constexpr auto kMergeTeleToasts = crl::time(10 * 1000);
+-constexpr auto kMaxServerNotices = 500;
+-constexpr auto kReleasesPrefix = "https://github.com/nitreojs/tele/releases/";
+-
+-struct ServerSeen {
+-	QString id;
+-	int rev = 0;
+-	bool toasted = false;
+-};
+-
+-struct PendingCrash {
+-	QString id;
+-	bool freeze = false;
+-};
+-
+-[[nodiscard]] std::vector<PendingCrash> &PendingCrashes() {
+-	static auto result = std::vector<PendingCrash>();
+-	return result;
+-}
+-
+-constexpr auto kKindNames = std::array{
+-	std::pair{ NoticeKind::Limit, "limit" },
+-	std::pair{ NoticeKind::Server, "server" },
+-	std::pair{ NoticeKind::Tele, "tele" },
+-	std::pair{ NoticeKind::Update, "update" },
+-	std::pair{ NoticeKind::Crash, "crash" },
+-	std::pair{ NoticeKind::Online, "online" },
+-	std::pair{ NoticeKind::Mention, "mention" },
+-	std::pair{ NoticeKind::Copy, "copy" },
+-	std::pair{ NoticeKind::Script, "script" },
+-	std::pair{ NoticeKind::Money, "money" },
+-};
+-
+-constexpr auto kToneNames = std::array{
+-	std::pair{ NoticeTone::None, "" },
+-	std::pair{ NoticeTone::Info, "info" },
+-	std::pair{ NoticeTone::Success, "success" },
+-	std::pair{ NoticeTone::Warning, "warning" },
+-	std::pair{ NoticeTone::Critical, "critical" },
+-};
+-
+-constexpr auto kEntityNames = std::array{
+-	std::pair{ EntityType::Bold, "bold" },
+-	std::pair{ EntityType::Semibold, "semibold" },
+-	std::pair{ EntityType::Italic, "italic" },
+-	std::pair{ EntityType::Underline, "underline" },
+-	std::pair{ EntityType::StrikeOut, "strikeout" },
+-	std::pair{ EntityType::Spoiler, "spoiler" },
+-	std::pair{ EntityType::Code, "code" },
+-	std::pair{ EntityType::Pre, "pre" },
+-	std::pair{ EntityType::Url, "url" },
+-	std::pair{ EntityType::CustomUrl, "link" },
+-	std::pair{ EntityType::CustomEmoji, "emoji" },
+-	std::pair{ EntityType::Blockquote, "blockquote" },
+-};
+-
+-template <typename Value, size_t Size>
+-[[nodiscard]] QString NameOf(
+-		const std::array<std::pair<Value, const char*>, Size> &names,
+-		Value value) {
+-	for (const auto &[known, name] : names) {
+-		if (known == value) {
+-			return QString::fromLatin1(name);
+-		}
+-	}
+-	return QString();
+-}
+-
+-template <typename Value, size_t Size>
+-[[nodiscard]] std::optional<Value> ValueOf(
+-		const std::array<std::pair<Value, const char*>, Size> &names,
+-		const QString &name) {
+-	for (const auto &[known, string] : names) {
+-		if (name == QLatin1String(string)) {
+-			return known;
+-		}
+-	}
+-	return std::nullopt;
+-}
+-
+-[[nodiscard]] bool LinkAllowed(const QString &url) {
+-	return url.startsWith(u"https://"_q, Qt::CaseInsensitive)
+-		|| url.startsWith(u"http://"_q, Qt::CaseInsensitive)
+-		|| url.startsWith(u"tg://"_q, Qt::CaseInsensitive);
+-}
+-
+-[[nodiscard]] TextWithEntities Sanitize(TextWithEntities text) {
+-	const auto size = int(text.text.size());
+-	auto &entities = text.entities;
+-	entities.erase(ranges::remove_if(entities, [&](const EntityInText &e) {
+-		return NameOf(kEntityNames, e.type()).isEmpty()
+-			|| e.offset() < 0
+-			|| e.length() <= 0
+-			|| e.offset() + e.length() > size
+-			|| (e.type() == EntityType::CustomUrl && !LinkAllowed(e.data()));
+-	}), entities.end());
+-	return text;
+-}
+-
+-[[nodiscard]] QJsonArray SerializeEntities(const EntitiesInText &entities) {
+-	auto result = QJsonArray();
+-	for (const auto &entity : entities) {
+-		result.push_back(QJsonArray{
+-			NameOf(kEntityNames, entity.type()),
+-			entity.offset(),
+-			entity.length(),
+-			entity.data(),
+-		});
+-	}
+-	return result;
+-}
+-
+-[[nodiscard]] EntitiesInText ParseEntities(const QJsonArray &list) {
+-	auto result = EntitiesInText();
+-	for (const auto &value : list) {
+-		const auto fields = value.toArray();
+-		const auto type = ValueOf(kEntityNames, fields.at(0).toString());
+-		if (type) {
+-			result.push_back(EntityInText(
+-				*type,
+-				fields.at(1).toInt(),
+-				fields.at(2).toInt(),
+-				fields.at(3).toString()));
+-		}
+-	}
+-	return result;
+-}
+-
+-[[nodiscard]] QJsonObject Serialize(const Notice &notice) {
+-	auto buttons = QJsonArray();
+-	for (const auto &button : notice.buttons) {
+-		buttons.push_back(QJsonArray{ button.text, button.url });
+-	}
+-	auto result = QJsonObject();
+-	result.insert(u"id"_q, QString::number(notice.id));
+-	result.insert(u"kind"_q, NameOf(kKindNames, notice.kind));
+-	result.insert(u"tone"_q, NameOf(kToneNames, notice.tone));
+-	result.insert(u"date"_q, notice.date);
+-	result.insert(u"key"_q, notice.key);
+-	result.insert(u"rev"_q, notice.rev);
+-	result.insert(u"title"_q, notice.title);
+-	result.insert(u"text"_q, notice.text.text);
+-	result.insert(u"entities"_q, SerializeEntities(notice.text.entities));
+-	if (notice.kind == NoticeKind::Copy) {
+-		result.insert(u"value"_q, notice.value.text);
+-		result.insert(
+-			u"ventities"_q,
+-			SerializeEntities(notice.value.entities));
+-	}
+-	result.insert(u"buttons"_q, buttons);
+-	result.insert(u"photo"_q, notice.photo);
+-	result.insert(u"pw"_q, notice.photoSize.width());
+-	result.insert(u"ph"_q, notice.photoSize.height());
+-	result.insert(u"peer"_q, QString::number(notice.peer));
+-	if (notice.kind == NoticeKind::Mention) {
+-		result.insert(u"from"_q, QString::number(notice.from));
+-		result.insert(u"msg"_q, QString::number(notice.msg));
+-		result.insert(u"topic"_q, QString::number(notice.topic));
+-		result.insert(u"source"_q, QString::number(notice.source));
+-		result.insert(u"smsg"_q, QString::number(notice.sourceMsg));
+-		if (notice.reply) {
+-			result.insert(u"reply"_q, *notice.reply);
+-		}
+-	}
+-	result.insert(u"unread"_q, notice.unread);
+-	return result;
+-}
+-
+-[[nodiscard]] std::optional<Notice> Parse(const QJsonObject &fields) {
+-	const auto kind = ValueOf(kKindNames, fields.value(u"kind"_q).toString());
+-	const auto tone = ValueOf(kToneNames, fields.value(u"tone"_q).toString());
+-	const auto id = fields.value(u"id"_q).toString().toULongLong();
+-	if (!kind || !tone || !id) {
+-		return std::nullopt;
+-	}
+-	auto result = Notice{
+-		.id = id,
+-		.kind = *kind,
+-		.tone = *tone,
+-		.date = TimeId(fields.value(u"date"_q).toInt()),
+-		.key = fields.value(u"key"_q).toString(),
+-		.rev = fields.value(u"rev"_q).toInt(),
+-		.title = fields.value(u"title"_q).toString(),
+-		.text = Sanitize({
+-			fields.value(u"text"_q).toString(),
+-			ParseEntities(fields.value(u"entities"_q).toArray()),
+-		}),
+-		.value = Sanitize({
+-			fields.value(u"value"_q).toString(),
+-			ParseEntities(fields.value(u"ventities"_q).toArray()),
+-		}),
+-		.photo = fields.value(u"photo"_q).toString(),
+-		.photoSize = QSize(
+-			fields.value(u"pw"_q).toInt(),
+-			fields.value(u"ph"_q).toInt()),
+-		.peer = fields.value(u"peer"_q).toString().toULongLong(),
+-		.from = fields.value(u"from"_q).toString().toULongLong(),
+-		.msg = fields.value(u"msg"_q).toString().toLongLong(),
+-		.topic = fields.value(u"topic"_q).toString().toLongLong(),
+-		.source = fields.value(u"source"_q).toString().toULongLong(),
+-		.sourceMsg = fields.value(u"smsg"_q).toString().toLongLong(),
+-		.unread = fields.value(u"unread"_q).toBool(),
+-	};
+-	if (result.kind == NoticeKind::Mention && fields.contains(u"reply"_q)) {
+-		result.reply = fields.value(u"reply"_q).toBool();
+-	}
+-	for (const auto &value : fields.value(u"buttons"_q).toArray()) {
+-		const auto button = value.toArray();
+-		const auto url = button.at(1).toString();
+-		if (LinkAllowed(url) && result.buttons.size() < 2) {
+-			result.buttons.push_back({ button.at(0).toString(), url });
+-		}
+-	}
+-	return result;
+-}
+-
+-[[nodiscard]] QString UpdateBuild(const QString &tag) {
+-	const auto index = tag.lastIndexOf(u"-tele."_q);
+-	return (index >= 0) ? tag.mid(index + 6) : tag;
+-}
+-
+-class Store final {
+-public:
+-	explicit Store(not_null<Main::Session*> session);
+-	~Store();
+-
+-	[[nodiscard]] static Store *Find(not_null<Main::Session*> session);
+-
+-	[[nodiscard]] const std::vector<Notice> &list() const;
+-	[[nodiscard]] const Notice *find(const QString &key) const;
+-	[[nodiscard]] rpl::producer<> changes() const;
+-	[[nodiscard]] rpl::producer<int> unreadValue() const;
+-
+-	void add(Notice notice);
+-	void addTele(Notice notice, const QString &where);
+-	void markRead();
+-	void markRead(uint64 id);
+-	void setText(uint64 id, TextWithEntities text);
+-	void remove(uint64 id);
+-	void clear();
+-	[[nodiscard]] QImage photo(const QString &name) const;
+-	void savePhoto(const QString &name, const QByteArray &bytes);
+-	[[nodiscard]] const ServerSeen *server(const QString &id) const;
+-	void setServer(ServerSeen seen);
+-	void deliverCrashes();
+-
+-private:
+-	[[nodiscard]] static base::flat_map<
+-		not_null<Main::Session*>,
+-		not_null<Store*>> &Registry();
+-
+-	[[nodiscard]] QString folder() const;
+-	void read();
+-	void write();
+-	void changed();
+-	void scheduleWrite();
+-	void trim();
+-	void removePhotos(const std::vector<QString> &names);
+-	void updateStatus(const UpdateStatus &status);
+-
+-	const not_null<Main::Session*> _session;
+-	std::vector<Notice> _list;
+-	std::vector<ServerSeen> _server;
+-	base::flat_map<QString, QByteArray> _photos;
+-	QString _updateTag;
+-	QString _teleWhere;
+-	uint64 _teleId = 0;
+-	crl::time _teleAt = 0;
+-	uint64 _lastId = 0;
+-	rpl::variable<int> _unread;
+-	rpl::event_stream<> _changes;
+-	base::Timer _writeTimer;
+-	rpl::lifetime _lifetime;
+-
+-};
+-
+-Store::Store(not_null<Main::Session*> session)
+-: _session(session)
+-, _writeTimer([=] { write(); }) {
+-	Registry().emplace(session, this);
+-	read();
+-	trim();
+-	_unread = int(ranges::count(_list, true, &Notice::unread));
+-	deliverCrashes();
+-	UpdateStatusValue(
+-	) | rpl::on_next([=](const UpdateStatus &status) {
+-		updateStatus(status);
+-	}, _lifetime);
+-}
+-
+-Store::~Store() {
+-	if (_writeTimer.isActive()) {
+-		write();
+-	}
+-	Registry().remove(_session);
+-}
+-
+-base::flat_map<
+-		not_null<Main::Session*>,
+-		not_null<Store*>> &Store::Registry() {
+-	static auto result = base::flat_map<
+-		not_null<Main::Session*>,
+-		not_null<Store*>>();
+-	return result;
+-}
+-
+-Store *Store::Find(not_null<Main::Session*> session) {
+-	const auto &registry = Registry();
+-	const auto i = registry.find(session);
+-	return (i != end(registry)) ? i->second.get() : nullptr;
+-}
+-
+-const std::vector<Notice> &Store::list() const {
+-	return _list;
+-}
+-
+-const Notice *Store::find(const QString &key) const {
+-	if (key.isEmpty()) {
+-		return nullptr;
+-	}
+-	const auto i = ranges::find(_list, key, &Notice::key);
+-	return (i != end(_list)) ? &*i : nullptr;
+-}
+-
+-rpl::producer<> Store::changes() const {
+-	return _changes.events();
+-}
+-
+-rpl::producer<int> Store::unreadValue() const {
+-	return _unread.value();
+-}
+-
+-void Store::add(Notice notice) {
+-	notice.id = ++_lastId;
+-	notice.unread = true;
+-	if (!notice.date) {
+-		notice.date = base::unixtime::now();
+-	}
+-	notice.text = Sanitize(std::move(notice.text));
+-	notice.value = Sanitize(std::move(notice.value));
+-	if (notice.buttons.size() > 2) {
+-		notice.buttons.resize(2);
+-	}
+-	auto removed = std::vector<QString>();
+-	if (!notice.key.isEmpty()) {
+-		const auto i = ranges::find(_list, notice.key, &Notice::key);
+-		if (i != end(_list)) {
+-			if (!i->photo.isEmpty() && i->photo != notice.photo) {
+-				removed.push_back(i->photo);
+-			}
+-			_list.erase(i);
+-		}
+-	}
+-	_list.insert(begin(_list), std::move(notice));
+-	removePhotos(removed);
+-	trim();
+-	changed();
+-}
+-
+-void Store::addTele(Notice notice, const QString &where) {
+-	const auto now = crl::now();
+-	const auto last = ranges::find(_list, _teleId, &Notice::id);
+-	const auto merge = (_teleWhere == where)
+-		&& (now - _teleAt < kMergeTeleToasts)
+-		&& (last != end(_list))
+-		&& (last->kind == notice.kind)
+-		&& (last->value == notice.value);
+-	if (merge) {
+-		_list.erase(last);
+-	}
+-	add(std::move(notice));
+-	_teleWhere = where;
+-	_teleId = _list.front().id;
+-	_teleAt = now;
+-}
+-
+-void Store::markRead() {
+-	auto any = false;
+-	for (auto &notice : _list) {
+-		any = std::exchange(notice.unread, false) || any;
+-	}
+-	if (any) {
+-		changed();
+-	}
+-}
+-
+-void Store::markRead(uint64 id) {
+-	const auto i = ranges::find(_list, id, &Notice::id);
+-	if (i != end(_list) && std::exchange(i->unread, false)) {
+-		changed();
+-	}
+-}
+-
+-void Store::setText(uint64 id, TextWithEntities text) {
+-	const auto i = ranges::find(_list, id, &Notice::id);
+-	if (i == end(_list)) {
+-		return;
+-	}
+-	text = Sanitize(std::move(text));
+-	if (i->text != text) {
+-		i->text = std::move(text);
+-		changed();
+-	}
+-}
+-
+-void Store::remove(uint64 id) {
+-	const auto i = ranges::find(_list, id, &Notice::id);
+-	if (i == end(_list)) {
+-		return;
+-	}
+-	const auto photo = i->photo;
+-	_list.erase(i);
+-	if (!photo.isEmpty()) {
+-		removePhotos({ photo });
+-	}
+-	changed();
+-}
+-
+-void Store::clear() {
+-	if (_list.empty()) {
+-		return;
+-	}
+-	auto photos = std::vector<QString>();
+-	for (const auto &notice : base::take(_list)) {
+-		if (!notice.photo.isEmpty()) {
+-			photos.push_back(notice.photo);
+-		}
+-	}
+-	removePhotos(photos);
+-	changed();
+-}
+-
+-QImage Store::photo(const QString &name) const {
+-	if (const auto i = _photos.find(name); i != end(_photos)) {
+-		auto image = QImage();
+-		image.loadFromData(i->second);
+-		return image;
+-	}
+-	auto file = FileReadDescriptor();
+-	const auto key = _session->local().peekLegacyLocalKey();
+-	if (name.isEmpty()
+-		|| !key
+-		|| !ReadEncryptedFile(file, name, folder(), key)) {
+-		return QImage();
+-	}
+-	auto bytes = QByteArray();
+-	file.stream >> bytes;
+-	if (file.stream.status() != QDataStream::Ok) {
+-		return QImage();
+-	}
+-	auto image = QImage();
+-	image.loadFromData(bytes);
+-	return image;
+-}
+-
+-void Store::savePhoto(const QString &name, const QByteArray &bytes) {
+-	const auto key = _session->local().peekLegacyLocalKey();
+-	if (!key || name.isEmpty()) {
+-		return;
+-	}
+-	_photos[name] = bytes;
+-	auto data = EncryptedDescriptor(sizeof(quint32) + bytes.size());
+-	data.stream << bytes;
+-	auto file = FileWriteDescriptor(name, folder());
+-	file.writeEncrypted(data, key);
+-}
+-
+-const ServerSeen *Store::server(const QString &id) const {
+-	const auto i = ranges::find(_server, id, &ServerSeen::id);
+-	return (i != end(_server)) ? &*i : nullptr;
+-}
+-
+-void Store::setServer(ServerSeen seen) {
+-	const auto i = ranges::find(_server, seen.id, &ServerSeen::id);
+-	if (i != end(_server)) {
+-		_server.erase(i);
+-	}
+-	_server.push_back(std::move(seen));
+-	if (_server.size() > kMaxServerNotices) {
+-		_server.erase(begin(_server));
+-	}
+-	scheduleWrite();
+-}
+-
+-void Store::deliverCrashes() {
+-	auto &pending = PendingCrashes();
+-	if (pending.empty() || !NoticesCentre()) {
+-		return;
+-	}
+-	for (const auto &crash : base::take(pending)) {
+-		const auto title = crash.freeze
+-			? (crash.id.isEmpty()
+-				? Lower(u"Freeze report sent"_q)
+-				: Lower(u"Freeze report #%1 sent"_q).arg(crash.id))
+-			: (crash.id.isEmpty()
+-				? Lower(u"Crash report sent"_q)
+-				: Lower(u"Crash report #%1 sent"_q).arg(crash.id));
+-		add({ .kind = NoticeKind::Crash, .title = title });
+-	}
+-}
+-
+-QString Store::folder() const {
+-	const auto support = _session->local().supportModePath();
+-	return QFileInfo(support).absolutePath() + '/';
+-}
+-
+-void Store::read() {
+-	auto file = FileReadDescriptor();
+-	const auto key = _session->local().peekLegacyLocalKey();
+-	if (!key || !ReadEncryptedFile(file, u"tele_notices"_q, folder(), key)) {
+-		return;
+-	}
+-	auto magic = quint32();
+-	auto version = qint32();
+-	auto owner = quint64();
+-	auto size = quint32();
+-	file.stream >> magic >> version >> owner >> size;
+-	if (file.stream.status() != QDataStream::Ok
+-		|| magic != kMagic
+-		|| version != kVersion
+-		|| owner != _session->uniqueId()
+-		|| size > kMaxJsonSize) {
+-		return;
+-	}
+-	auto json = QByteArray(int(size), Qt::Uninitialized);
+-	if (file.stream.readRawData(json.data(), json.size()) != json.size()) {
+-		return;
+-	}
+-	const auto object = QJsonDocument::fromJson(json).object();
+-	_lastId = object.value(u"last"_q).toString().toULongLong();
+-	_updateTag = object.value(u"update"_q).toString();
+-	for (const auto &value : object.value(u"server"_q).toArray()) {
+-		const auto fields = value.toArray();
+-		const auto id = fields.at(0).toString();
+-		if (!id.isEmpty() && int(_server.size()) < kMaxServerNotices) {
+-			_server.push_back({
+-				.id = id,
+-				.rev = fields.at(1).toInt(),
+-				.toasted = fields.at(2).toBool(),
+-			});
+-		}
+-	}
+-	for (const auto &value : object.value(u"list"_q).toArray()) {
+-		if (auto notice = Parse(value.toObject())) {
+-			_lastId = std::max(_lastId, notice->id);
+-			_list.push_back(std::move(*notice));
+-		}
+-	}
+-	ranges::stable_sort(_list, ranges::greater(), &Notice::date);
+-}
+-
+-void Store::write() {
+-	_writeTimer.cancel();
+-	const auto key = _session->local().peekLegacyLocalKey();
+-	if (!key) {
+-		return;
+-	}
+-	auto list = QJsonArray();
+-	for (const auto &notice : _list) {
+-		list.push_back(Serialize(notice));
+-	}
+-	auto server = QJsonArray();
+-	for (const auto &seen : _server) {
+-		server.push_back(QJsonArray{ seen.id, seen.rev, seen.toasted });
+-	}
+-	auto object = QJsonObject();
+-	object.insert(u"last"_q, QString::number(_lastId));
+-	object.insert(u"update"_q, _updateTag);
+-	object.insert(u"server"_q, server);
+-	object.insert(u"list"_q, list);
+-	const auto json = QJsonDocument(object).toJson(QJsonDocument::Compact);
+-	auto data = EncryptedDescriptor(
+-		sizeof(quint32) * 3 + sizeof(quint64) + json.size());
+-	data.stream
+-		<< kMagic
+-		<< kVersion
+-		<< quint64(_session->uniqueId())
+-		<< quint32(json.size());
+-	data.stream.writeRawData(json.constData(), json.size());
+-	auto file = FileWriteDescriptor(u"tele_notices"_q, folder());
+-	file.writeEncrypted(data, key);
+-}
+-
+-void Store::changed() {
+-	_unread = int(ranges::count(_list, true, &Notice::unread));
+-	_changes.fire({});
+-	scheduleWrite();
+-}
+-
+-void Store::scheduleWrite() {
+-	if (!_writeTimer.isActive()) {
+-		_writeTimer.callOnce(kWriteDelay);
+-	}
+-}
+-
+-void Store::trim() {
+-	const auto old = base::unixtime::now() - kMaxAge;
+-	auto removed = std::vector<QString>();
+-	auto mentions = 0;
+-	auto others = 0;
+-	for (auto i = begin(_list); i != end(_list);) {
+-		const auto mention = (i->kind == NoticeKind::Mention);
+-		auto &count = mention ? mentions : others;
+-		if (count < (mention ? kMaxMentions : kMaxNotices)
+-			&& i->date >= old) {
+-			++count;
+-			++i;
+-			continue;
+-		} else if (!i->photo.isEmpty()) {
+-			removed.push_back(i->photo);
+-		}
+-		i = _list.erase(i);
+-	}
+-	removePhotos(removed);
+-}
+-
+-void Store::removePhotos(const std::vector<QString> &names) {
+-	const auto base = folder();
+-	for (const auto &name : names) {
+-		if (ranges::contains(_list, name, &Notice::photo)) {
+-			continue;
+-		}
+-		_photos.remove(name);
+-		for (const auto suffix : { 's', '0', '1' }) {
+-			QFile::remove(base + name + suffix);
+-		}
+-	}
+-}
+-
+-void Store::updateStatus(const UpdateStatus &status) {
+-	using State = UpdateState;
+-	if ((status.state != State::Downloading && status.state != State::Ready)
+-		|| status.tag.isEmpty()
+-		|| status.tag == _updateTag
+-		|| !NoticesCentre()) {
+-		return;
+-	}
+-	_updateTag = status.tag;
+-	add({
+-		.kind = NoticeKind::Update,
+-		.key = u"update"_q,
+-		.title = Lower(u"tele %1 is out"_q).arg(UpdateBuild(status.tag)),
+-		.buttons = { {
+-			.text = Lower(u"What's new"_q),
+-			.url = QString::fromLatin1(kReleasesPrefix)
+-				+ u"tag/"_q
+-				+ status.tag,
+-		} },
+-	});
+-}
+-
+-[[nodiscard]] QString ToastWhere(std::source_location where) {
+-	return QString::fromLatin1(where.file_name())
+-		+ ':'
+-		+ QString::number(where.line());
+-}
+-
+-[[nodiscard]] const std::vector<Notice> &EmptyList() {
+-	static const auto result = std::vector<Notice>();
+-	return result;
+-}
+-
+-void DeliverCrashes() {
+-	if (!Core::IsAppLaunched()) {
+-		return;
+-	} else if (const auto session = Core::App().maybePrimarySession()) {
+-		if (const auto store = Store::Find(session)) {
+-			store->deliverCrashes();
+-		}
+-	}
+-}
+-
+-} // namespace
+ 
+ void SetupNotices(not_null<Main::Session*> session) {
+-	session->lifetime().make_state<Store>(session);
+ 	SetupRateLimits(session);
+-	SetupServerNotices(session);
+-	SetupNoticeMentions(session);
+ }
+ 
+-void Notify(not_null<Main::Session*> session, Notice notice) {
+-	if (!NoticesCentre()) {
+-		return;
+-	} else if (const auto store = Store::Find(session)) {
+-		store->add(std::move(notice));
+-	}
++void Notify(not_null<Main::Session*>, Notice) {
+ }
+ 
+ const Notice *FindNotice(
+-		not_null<Main::Session*> session,
+-		const QString &key) {
+-	const auto store = Store::Find(session);
+-	return store ? store->find(key) : nullptr;
++		not_null<Main::Session*>,
++		const QString &) {
++	return nullptr;
+ }
+ 
+-const std::vector<Notice> &Notices(not_null<Main::Session*> session) {
+-	const auto store = Store::Find(session);
+-	return store ? store->list() : EmptyList();
++const std::vector<Notice> &Notices(not_null<Main::Session*>) {
++	static const auto result = std::vector<Notice>();
++	return result;
+ }
+ 
+-rpl::producer<> NoticesChanges(not_null<Main::Session*> session) {
+-	const auto store = Store::Find(session);
+-	return store ? store->changes() : rpl::never<>();
++rpl::producer<> NoticesChanges(not_null<Main::Session*>) {
++	return rpl::never<>();
+ }
+ 
+-rpl::producer<int> NoticesUnreadValue(not_null<Main::Session*> session) {
+-	const auto store = Store::Find(session);
+-	return store ? store->unreadValue() : rpl::single(0);
++rpl::producer<int> NoticesUnreadValue(not_null<Main::Session*>) {
++	return rpl::single(0);
+ }
+ 
+-void MarkNoticesRead(not_null<Main::Session*> session) {
+-	if (const auto store = Store::Find(session)) {
+-		store->markRead();
+-	}
++void MarkNoticesRead(not_null<Main::Session*>) {
+ }
+ 
+-void MarkNoticeRead(not_null<Main::Session*> session, uint64 id) {
+-	if (const auto store = Store::Find(session)) {
+-		store->markRead(id);
+-	}
++void MarkNoticeRead(not_null<Main::Session*>, uint64) {
+ }
+ 
+-void SetNoticeText(
+-		not_null<Main::Session*> session,
+-		uint64 id,
+-		TextWithEntities text) {
+-	if (const auto store = Store::Find(session)) {
+-		store->setText(id, std::move(text));
+-	}
++void SetNoticeText(not_null<Main::Session*>, uint64, TextWithEntities) {
+ }
+ 
+-void RemoveNotice(not_null<Main::Session*> session, uint64 id) {
+-	if (const auto store = Store::Find(session)) {
+-		store->remove(id);
+-	}
++void RemoveNotice(not_null<Main::Session*>, uint64) {
+ }
+ 
+-void ClearNotices(not_null<Main::Session*> session) {
+-	if (const auto store = Store::Find(session)) {
+-		store->clear();
+-	}
++void ClearNotices(not_null<Main::Session*>) {
+ }
+ 
+-QImage NoticePhoto(not_null<Main::Session*> session, const QString &photo) {
+-	const auto store = Store::Find(session);
+-	return store ? store->photo(photo) : QImage();
++QImage NoticePhoto(not_null<Main::Session*>, const QString &) {
++	return QImage();
+ }
+ 
+ void SaveNoticePhoto(
+-		not_null<Main::Session*> session,
+-		const QString &photo,
+-		const QByteArray &bytes) {
+-	if (const auto store = Store::Find(session)) {
+-		store->savePhoto(photo, bytes);
+-	}
+-}
+-
+-int ServerNoticeRev(not_null<Main::Session*> session, const QString &id) {
+-	const auto store = Store::Find(session);
+-	const auto seen = store ? store->server(id) : nullptr;
+-	return seen ? seen->rev : -1;
+-}
+-
+-void SetServerNoticeRev(
+-		not_null<Main::Session*> session,
+-		const QString &id,
+-		int rev) {
+-	if (const auto store = Store::Find(session)) {
+-		const auto seen = store->server(id);
+-		store->setServer({
+-			.id = id,
+-			.rev = rev,
+-			.toasted = seen && seen->toasted,
+-		});
+-	}
++		not_null<Main::Session*>,
++		const QString &,
++		const QByteArray &) {
+ }
+ 
+-bool ServerNoticeToasted(
+-		not_null<Main::Session*> session,
+-		const QString &id) {
+-	const auto store = Store::Find(session);
+-	const auto seen = store ? store->server(id) : nullptr;
+-	return seen && seen->toasted;
++int ServerNoticeRev(not_null<Main::Session*>, const QString &) {
++	return -1;
+ }
+ 
+-void SetServerNoticeToasted(
+-		not_null<Main::Session*> session,
+-		const QString &id) {
+-	if (const auto store = Store::Find(session)) {
+-		const auto seen = store->server(id);
+-		store->setServer({
+-			.id = id,
+-			.rev = seen ? seen->rev : -1,
+-			.toasted = true,
+-		});
+-	}
++void SetServerNoticeRev(not_null<Main::Session*>, const QString &, int) {
+ }
+ 
+-void NoteCrashReportSent(const QByteArray &result, bool freeze) {
+-	const auto text = QString::fromUtf8(result).trimmed();
+-	PendingCrashes().push_back({
+-		.id = text.startsWith(u"Done "_q) ? text.mid(5).trimmed() : QString(),
+-		.freeze = freeze,
+-	});
+-	DeliverCrashes();
++bool ServerNoticeToasted(not_null<Main::Session*>, const QString &) {
++	return false;
+ }
+ 
+-void NoteCameOnline(not_null<UserData*> user) {
+-	Notify(&user->session(), {
+-		.kind = NoticeKind::Online,
+-		.title = user->name(),
+-		.text = { Lower(u"Came online"_q) },
+-		.peer = user->id.value,
+-	});
++void SetServerNoticeToasted(not_null<Main::Session*>, const QString &) {
+ }
+ 
+-void LogTeleToast(
+-		Main::Session *session,
+-		const QString &title,
+-		const TextWithEntities &text,
+-		std::source_location where) {
+-	if (!NoticesCentre() || !NoticesTeleToasts()) {
+-		return;
+-	} else if (!session && Core::IsAppLaunched()) {
+-		session = Core::App().maybePrimarySession();
+-	}
+-	const auto store = session ? Store::Find(session) : nullptr;
+-	if (!store || (title.isEmpty() && text.text.trimmed().isEmpty())) {
+-		return;
+-	}
+-	store->addTele({
+-		.kind = NoticeKind::Tele,
+-		.title = title,
+-		.text = text,
+-	}, ToastWhere(where));
++void NoteCrashReportSent(const QByteArray &, bool) {
+ }
+ 
+-void LogCopiedToast(
+-		Main::Session *session,
+-		const QString &title,
+-		const TextWithEntities &text,
+-		TextWithEntities copied,
+-		std::source_location where) {
+-	if (!NoticesCentre() || !NoticesCopies()) {
+-		return;
+-	} else if (!session && Core::IsAppLaunched()) {
+-		session = Core::App().maybePrimarySession();
+-	}
+-	const auto store = session ? Store::Find(session) : nullptr;
+-	if (!store || copied.text.isEmpty()) {
+-		return;
+-	}
+-	const auto titled = !title.isEmpty();
+-	store->addTele({
+-		.kind = NoticeKind::Copy,
+-		.title = titled ? title : text.text,
+-		.text = titled ? text : TextWithEntities(),
+-		.value = std::move(copied),
+-	}, ToastWhere(where));
++void NoteCameOnline(not_null<UserData*>) {
+ }
+ 
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_notices.h b/Telegram/SourceFiles/tele/tele_notices.h
+index 214af6e6e0e66fc3a20fc212dc1a307fa7e2db22..1ebe11ca88381d5ce818d1da89dd1dedaef329dd 100644
+--- a/Telegram/SourceFiles/tele/tele_notices.h
++++ b/Telegram/SourceFiles/tele/tele_notices.h
+@@ -3,8 +3,6 @@
+ #include "ui/text/text_entity.h"
+ #include "ui/toast/toast.h"
+ 
+-#include <source_location>
+-
+ class UserData;
+ 
+ namespace Main {
+@@ -110,47 +108,10 @@ void SetServerNoticeToasted(
+ void NoteCrashReportSent(const QByteArray &result, bool freeze);
+ void NoteCameOnline(not_null<UserData*> user);
+ 
+-void LogTeleToast(
+-	Main::Session *session,
+-	const QString &title,
+-	const TextWithEntities &text,
+-	std::source_location where);
+-void LogCopiedToast(
+-	Main::Session *session,
+-	const QString &title,
+-	const TextWithEntities &text,
+-	TextWithEntities copied,
+-	std::source_location where);
+-
+-[[nodiscard]] inline Main::Session *TeleToastSession(
+-		Main::Session &session) {
+-	return &session;
+-}
+-
+-[[nodiscard]] inline Main::Session *TeleToastSession(
+-		not_null<Main::Session*> session) {
+-	return session;
+-}
+-
+-template <typename Target>
+-[[nodiscard]] Main::Session *TeleToastSessionOf(const Target &target) {
+-	if constexpr (requires { TeleToastSession(target->session()); }) {
+-		return TeleToastSession(target->session());
+-	} else {
+-		return nullptr;
+-	}
+-}
+-
+ template <typename Target>
+ decltype(auto) ShowTeleToast(
+ 		const Target &target,
+-		Ui::Toast::Config &&config,
+-		std::source_location where = std::source_location::current()) {
+-	LogTeleToast(
+-		TeleToastSessionOf(target),
+-		config.title,
+-		config.text,
+-		where);
++		Ui::Toast::Config &&config) {
+ 	if constexpr (requires { target->showToast(std::move(config)); }) {
+ 		return target->showToast(std::move(config));
+ 	} else {
+@@ -162,9 +123,7 @@ template <typename Target>
+ decltype(auto) ShowTeleToast(
+ 		const Target &target,
+ 		TextWithEntities &&text,
+-		crl::time duration = 0,
+-		std::source_location where = std::source_location::current()) {
+-	LogTeleToast(TeleToastSessionOf(target), QString(), text, where);
++		crl::time duration = 0) {
+ 	if constexpr (requires { target->showToast(std::move(text), duration); }) {
+ 		return target->showToast(std::move(text), duration);
+ 	} else {
+@@ -179,13 +138,7 @@ template <typename Target>
+ decltype(auto) ShowTeleToast(
+ 		const Target &target,
+ 		const QString &text,
+-		crl::time duration = 0,
+-		std::source_location where = std::source_location::current()) {
+-	LogTeleToast(
+-		TeleToastSessionOf(target),
+-		QString(),
+-		TextWithEntities{ text },
+-		where);
++		crl::time duration = 0) {
+ 	if constexpr (requires { target->showToast(text, duration); }) {
+ 		return target->showToast(text, duration);
+ 	} else {
+@@ -197,14 +150,7 @@ template <typename Target>
+ decltype(auto) ShowCopiedToast(
+ 		const Target &target,
+ 		Ui::Toast::Config &&config,
+-		TextWithEntities copied,
+-		std::source_location where = std::source_location::current()) {
+-	LogCopiedToast(
+-		TeleToastSessionOf(target),
+-		config.title,
+-		config.text,
+-		std::move(copied),
+-		where);
++		const TextWithEntities &) {
+ 	if constexpr (requires { target->showToast(std::move(config)); }) {
+ 		return target->showToast(std::move(config));
+ 	} else {
+@@ -216,13 +162,11 @@ template <typename Target>
+ decltype(auto) ShowCopiedToast(
+ 		const Target &target,
+ 		const QString &text,
+-		TextWithEntities copied,
+-		std::source_location where = std::source_location::current()) {
++		const TextWithEntities &copied) {
+ 	return ShowCopiedToast(
+ 		target,
+ 		Ui::Toast::Config{ .text = { text } },
+-		std::move(copied),
+-		where);
++		copied);
+ }
+ 
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 6e883f23cc6fd10137bc6f15535799c69cf172f8..608482f7e4b23dc05a5bcc77acb5f70c104c6e0e 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -148,7 +148,6 @@ const char kOptionHiddenWords[] = "tele-hidden-words";
+ const char kOptionMessageSeconds[] = "tele-message-seconds";
+ const char kOptionEditHistory[] = "tele-edit-history";
+ const char kOptionEditHistoryPersist[] = "tele-edit-history-persist";
+-const char kOptionReadLog[] = "tele-read-log";
+ const char kOptionKeepDeleted[] = "tele-keep-deleted";
+ const char kOptionKeepDeletedBots[] = "tele-keep-deleted-bots";
+ const char kOptionKeepDeletedSaved[] = "tele-keep-deleted-saved";
+@@ -231,13 +230,7 @@ const char kOptionOnlineNotify[] = "tele-online-notify";
+ const char kOptionPeekLastSeen[] = "tele-peek-last-seen";
+ const char kOptionObservedActivity[] = "tele-observed-activity";
+ const char kOptionTypingHiddenLastSeen[] = "tele-typing-hidden-last-seen";
+-const char kOptionNotices[] = "tele-notices";
+ const char kOptionNoticesLimits[] = "tele-notices-limits";
+-const char kOptionNoticesLogLimits[] = "tele-notices-log-limits";
+-const char kOptionNoticesTeleToasts[] = "tele-notices-tele-toasts";
+-const char kOptionNoticesCopies[] = "tele-notices-copies";
+-const char kOptionNoticesMentions[] = "tele-notices-mentions";
+-const char kOptionNoticesScripts[] = "tele-notices-scripts";
+ const char kOptionSilenceChats[] = "tele-silence-chats";
+ const char kOptionMuteFolders[] = "tele-mute-folders";
+ const char kOptionVoiceQuality[] = "tele-voice-quality";
+@@ -1195,14 +1188,6 @@ base::options::toggle EditHistoryPersistOption({
+ 	.name = "Keep after restart",
+ });
+ 
+-base::options::toggle ReadLogOption({
+-	.id = kOptionReadLog,
+-	.name = "Remember read times",
+-	.description = "The message menu keeps showing when a private chat read "
+-		"your message.",
+-	.defaultValue = true,
+-});
+-
+ base::options::toggle KeepDeletedOption({
+ 	.id = kOptionKeepDeleted,
+ 	.name = "Keep deleted messages",
+@@ -1700,14 +1685,6 @@ base::options::toggle TypingHiddenLastSeenOption({
+ 	.name = "Typing in the chat list with a hidden last seen",
+ });
+ 
+-base::options::toggle NoticesOption({
+-	.id = kOptionNotices,
+-	.name = "Notification centre",
+-	.description = "A list of tele toasts, rate limits and server notices, "
+-		"opened from the main menu.",
+-	.defaultValue = true,
+-});
+-
+ base::options::toggle NoticesLimitsOption({
+ 	.id = kOptionNoticesLimits,
+ 	.name = "Rate-limit toasts and bar",
+@@ -1717,40 +1694,6 @@ base::options::toggle NoticesLimitsOption({
+ 	.defaultValue = false,
+ });
+ 
+-base::options::toggle NoticesLogLimitsOption({
+-	.id = kOptionNoticesLogLimits,
+-	.name = "Log rate limits",
+-	.defaultValue = true,
+-});
+-
+-base::options::toggle NoticesTeleToastsOption({
+-	.id = kOptionNoticesTeleToasts,
+-	.name = "Log tele toasts",
+-	.defaultValue = true,
+-});
+-
+-base::options::toggle NoticesCopiesOption({
+-	.id = kOptionNoticesCopies,
+-	.name = "Log copy toasts",
+-	.description = "Keeps the copied value; click it to copy it again.",
+-	.defaultValue = true,
+-});
+-
+-base::options::toggle NoticesMentionsOption({
+-	.id = kOptionNoticesMentions,
+-	.name = "Log mentions and replies",
+-	.description = "From groups, including muted ones.",
+-	.defaultValue = true,
+-});
+-
+-base::options::toggle NoticesScriptsOption({
+-	.id = kOptionNoticesScripts,
+-	.name = "Log script notices",
+-	.description = "Toasts and notifications from scripts, their faults "
+-		"and grant requests.",
+-	.defaultValue = true,
+-});
+-
+ base::options::toggle SilenceChatsOption({
+ 	.id = kOptionSilenceChats,
+ 	.name = "Silence chats completely",
+@@ -3458,10 +3401,6 @@ rpl::producer<bool> EditHistoryPersistValue() {
+ 	}) | rpl::distinct_until_changed();
+ }
+ 
+-bool ReadLog() {
+-	return ReadLogOption.value();
+-}
+-
+ bool KeepDeletedMessages() {
+ 	return KeepDeletedOption.value();
+ }
+@@ -4120,41 +4059,23 @@ bool TypingHiddenLastSeen() {
+ }
+ 
+ bool NoticesCentre() {
+-	return NoticesOption.value();
++	return false;
+ }
+ 
+ rpl::producer<bool> NoticesCentreValue() {
+-	return rpl::single(
+-		rpl::empty
+-	) | rpl::then(
+-		NoticesOption.changes()
+-	) | rpl::map([] {
+-		return NoticesOption.value();
+-	});
++	return rpl::single(false);
+ }
+ 
+ bool NoticesLimits() {
+ 	return NoticesLimitsOption.value();
+ }
+ 
+-bool NoticesLogLimits() {
+-	return NoticesLogLimitsOption.value();
+-}
+-
+-bool NoticesTeleToasts() {
+-	return NoticesTeleToastsOption.value();
+-}
+-
+-bool NoticesCopies() {
+-	return NoticesCopiesOption.value();
+-}
+-
+ bool NoticesMentions() {
+-	return NoticesMentionsOption.value();
++	return false;
+ }
+ 
+ bool NoticesScripts() {
+-	return NoticesScriptsOption.value();
++	return false;
+ }
+ 
+ bool SilenceChats() {
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 6acd086f2352ef316e4c6956ac0a3d6d441d53bc..052367e36cd42c078a35372b7b6bcdade2f96d1a 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -143,7 +143,6 @@ extern const char kOptionForwardOriginalDate[];
+ extern const char kOptionHideStakingOffer[];
+ extern const char kOptionEditHistory[];
+ extern const char kOptionEditHistoryPersist[];
+-extern const char kOptionReadLog[];
+ extern const char kOptionKeepDeleted[];
+ extern const char kOptionKeepDeletedBots[];
+ extern const char kOptionKeepDeletedSaved[];
+@@ -226,13 +225,7 @@ extern const char kOptionOnlineNotify[];
+ extern const char kOptionPeekLastSeen[];
+ extern const char kOptionObservedActivity[];
+ extern const char kOptionTypingHiddenLastSeen[];
+-extern const char kOptionNotices[];
+ extern const char kOptionNoticesLimits[];
+-extern const char kOptionNoticesLogLimits[];
+-extern const char kOptionNoticesTeleToasts[];
+-extern const char kOptionNoticesCopies[];
+-extern const char kOptionNoticesMentions[];
+-extern const char kOptionNoticesScripts[];
+ extern const char kOptionSilenceChats[];
+ extern const char kOptionMuteFolders[];
+ extern const char kOptionVoiceQuality[];
+@@ -538,7 +531,6 @@ void SetHiddenWords(const QString &value);
+ [[nodiscard]] rpl::producer<bool> EditHistoryValue();
+ [[nodiscard]] bool EditHistoryPersist();
+ [[nodiscard]] rpl::producer<bool> EditHistoryPersistValue();
+-[[nodiscard]] bool ReadLog();
+ [[nodiscard]] bool KeepDeletedMessages();
+ [[nodiscard]] bool KeepDeletedBots();
+ [[nodiscard]] bool KeepDeletedSaved();
+@@ -670,9 +662,6 @@ void SetMergeCustomSeparator(const QString &value);
+ [[nodiscard]] bool NoticesCentre();
+ [[nodiscard]] rpl::producer<bool> NoticesCentreValue();
+ [[nodiscard]] bool NoticesLimits();
+-[[nodiscard]] bool NoticesLogLimits();
+-[[nodiscard]] bool NoticesTeleToasts();
+-[[nodiscard]] bool NoticesCopies();
+ [[nodiscard]] bool NoticesMentions();
+ [[nodiscard]] bool NoticesScripts();
+ [[nodiscard]] bool SilenceChats();
+diff --git a/Telegram/SourceFiles/tele/tele_rate_limits.cpp b/Telegram/SourceFiles/tele/tele_rate_limits.cpp
+index f2a1f08775d42348876d2996754d0fff5ed2b237..c01793366d0bd711cf51db12200c583e94d0bba4 100644
+--- a/Telegram/SourceFiles/tele/tele_rate_limits.cpp
++++ b/Telegram/SourceFiles/tele/tele_rate_limits.cpp
+@@ -1,15 +1,12 @@
+ #include "tele/tele_rate_limits.h"
+ 
+ #include "base/timer.h"
+-#include "base/unixtime.h"
+ #include "dialogs/suggestions/suggestion.h"
+ #include "dialogs/ui/dialogs_top_bar_suggestion_content.h"
+ #include "main/main_session.h"
+ #include "mtproto/mtp_instance.h"
+ #include "tele/tele_flood_wait.h"
+ #include "tele/tele_lowercase.h"
+-#include "tele/tele_notices.h"
+-#include "tele/tele_notices_section.h"
+ #include "tele/tele_options.h"
+ #include "ui/toast/toast.h"
+ #include "ui/widgets/labels.h"
+@@ -24,7 +21,6 @@ constexpr auto kToastFrom = 5;
+ constexpr auto kBarFrom = 60;
+ constexpr auto kExpiryToastFrom = 30;
+ constexpr auto kToastDuration = 10 * crl::time(1000);
+-constexpr auto kEpisodeGap = 60 * crl::time(1000);
+ constexpr auto kResendSlack = crl::time(1000);
+ constexpr auto kTick = crl::time(250);
+ 
+@@ -39,9 +35,7 @@ enum class Action : uchar {
+ };
+ 
+ struct Limit {
+-	QString key;
+ 	Action action = Action::Other;
+-	QString episode;
+ 	crl::time started = 0;
+ 	crl::time deadline = 0;
+ 	base::flat_set<mtpRequestId> requests;
+@@ -51,11 +45,6 @@ struct Limit {
+ 	bool dismissed = false;
+ };
+ 
+-struct Ended {
+-	QString episode;
+-	crl::time at = 0;
+-};
+-
+ struct BarState {
+ 	QString title;
+ 	QString text;
+@@ -184,10 +173,6 @@ struct BarState {
+ 	return NoticesLimits();
+ }
+ 
+-[[nodiscard]] bool Logged() {
+-	return NoticesCentre() && NoticesLogLimits();
+-}
+-
+ class RateLimits final {
+ public:
+ 	explicit RateLimits(not_null<Main::Session*> session);
+@@ -209,12 +194,10 @@ private:
+ 	void resent(const FloodWait &event);
+ 	void tick();
+ 	void finish(const Limit &limit);
+-	void log(const Limit &limit);
+ 	void toast(Limit &limit, crl::time now);
+ 
+ 	const not_null<Main::Session*> _session;
+ 	std::vector<Limit> _limits;
+-	base::flat_map<QString, Ended> _ended;
+ 	base::Timer _timer;
+ 	rpl::event_stream<> _barChanges;
+ 	rpl::event_stream<> _barTicks;
+@@ -300,7 +283,7 @@ void RateLimits::dismissBar() {
+ }
+ 
+ void RateLimits::wait(const FloodWait &event) {
+-	if ((!Shown() && !Logged())
++	if (!Shown()
+ 		|| event.seconds <= 0
+ 		|| !Tracked(event)) {
+ 		return;
+@@ -309,26 +292,15 @@ void RateLimits::wait(const FloodWait &event) {
+ 	if (action == Action::Other) {
+ 		return;
+ 	}
+-	const auto key = QString::number(int(action));
+ 	const auto now = crl::now();
+ 	const auto deadline = now + event.seconds * crl::time(1000);
+-	auto i = ranges::find(_limits, key, &Limit::key);
++	auto i = ranges::find(_limits, action, &Limit::action);
+ 	if (i == end(_limits)) {
+-		const auto ended = _ended.find(key);
+-		const auto recent = (ended != end(_ended))
+-			&& (now - ended->second.at < kEpisodeGap);
+ 		_limits.push_back({
+-			.key = key,
+ 			.action = action,
+-			.episode = (recent
+-				? ended->second.episode
+-				: QString::number(base::unixtime::now())),
+ 			.started = now,
+ 			.deadline = deadline,
+ 		});
+-		if (ended != end(_ended)) {
+-			_ended.erase(ended);
+-		}
+ 		i = end(_limits) - 1;
+ 	} else if (deadline > i->deadline) {
+ 		i->deadline = deadline;
+@@ -336,9 +308,6 @@ void RateLimits::wait(const FloodWait &event) {
+ 	if (event.requestId) {
+ 		i->requests.emplace(event.requestId);
+ 	}
+-	if (Logged()) {
+-		log(*i);
+-	}
+ 	const auto wait = i->deadline - i->started;
+ 	if (Shown() && wait >= kToastFrom * crl::time(1000)) {
+ 		toast(*i, now);
+@@ -394,21 +363,11 @@ void RateLimits::tick() {
+ }
+ 
+ void RateLimits::finish(const Limit &limit) {
+-	const auto now = crl::now();
+-	_ended[limit.key] = Ended{ .episode = limit.episode, .at = now };
+ 	if (const auto strong = limit.toast.get()) {
+ 		strong->hideAnimated();
+ 	}
+ 	_barChanges.fire({});
+ 	const auto total = Seconds(limit.deadline - limit.started);
+-	if (Logged()) {
+-		Notify(_session, {
+-			.kind = NoticeKind::Limit,
+-			.key = u"limit-end:"_q + limit.episode + ':' + limit.key,
+-			.title = Again(limit),
+-			.text = { Lower(u"After %1"_q).arg(Duration(total)) },
+-		});
+-	}
+ 	if (Shown() && total >= kExpiryToastFrom) {
+ 		if (const auto window = _session->tryResolveWindow()) {
+ 			window->showToast(Again(limit));
+@@ -416,16 +375,6 @@ void RateLimits::finish(const Limit &limit) {
+ 	}
+ }
+ 
+-void RateLimits::log(const Limit &limit) {
+-	Notify(_session, {
+-		.kind = NoticeKind::Limit,
+-		.key = u"limit:"_q + limit.episode + ':' + limit.key,
+-		.title = Limited(limit),
+-		.text = { Lower(u"For %1"_q).arg(
+-			Duration(Seconds(limit.deadline - limit.started))) },
+-	});
+-}
+-
+ void RateLimits::toast(Limit &limit, crl::time now) {
+ 	if (limit.toast.get()) {
+ 		return;
+@@ -478,13 +427,10 @@ Dialogs::TopBarSuggestions::Spec MakeRateLimitSpec() {
+ 				return;
+ 			}
+ 			const auto content = args.context.ensureContent();
+-			const auto findController = args.context.findController;
+ 			const auto recompute = args.recompute;
+ 			content->setRightIcon(RightIcon::Close);
+ 			content->setLeadingWidget(nullptr);
+-			content->setClickedCallback([=] {
+-				ShowNotices(findController());
+-			});
++			content->setClickedCallback(nullptr);
+ 			content->setHideCallback([=] {
+ 				if (const auto limits = RateLimits::Find(session)) {
+ 					limits->dismissBar();
+diff --git a/Telegram/SourceFiles/tele/tele_read_log.cpp b/Telegram/SourceFiles/tele/tele_read_log.cpp
+deleted file mode 100644
+index 45627c95edd8d6a16d3bab65c6b989ff5ad9c58f..0000000000000000000000000000000000000000
+--- a/Telegram/SourceFiles/tele/tele_read_log.cpp
++++ /dev/null
+@@ -1,293 +0,0 @@
+-#include "tele/tele_read_log.h"
+-
+-#include "api/api_updates.h"
+-#include "api/api_who_reacted.h"
+-#include "base/timer.h"
+-#include "base/unixtime.h"
+-#include "data/data_session.h"
+-#include "data/data_user.h"
+-#include "history/history.h"
+-#include "history/history_item.h"
+-#include "main/main_session.h"
+-#include "storage/details/storage_file_utilities.h"
+-#include "storage/storage_account.h"
+-#include "tele/tele_options.h"
+-#include "ui/controls/who_reacted_context_action.h"
+-
+-namespace Tele {
+-namespace {
+-
+-using namespace Storage::details;
+-
+-constexpr auto kMagic = quint32(0x7E1E4EAD);
+-constexpr auto kVersion = qint32(1);
+-constexpr auto kMaxEntries = 200;
+-constexpr auto kMaxChats = 1000;
+-constexpr auto kWriteDelay = crl::time(5000);
+-
+-struct Entry {
+-	MsgId till = 0;
+-	TimeId date = 0;
+-};
+-
+-class State final {
+-public:
+-	explicit State(not_null<Main::Session*> session);
+-	~State();
+-
+-	[[nodiscard]] static State &Get(not_null<Main::Session*> session);
+-
+-	void add(PeerId peer, MsgId was, MsgId till, TimeId date);
+-	[[nodiscard]] TimeId find(PeerId peer, MsgId id) const;
+-
+-private:
+-	[[nodiscard]] static base::flat_map<
+-		not_null<Main::Session*>,
+-		not_null<State*>> &Registry();
+-
+-	[[nodiscard]] QString folder() const;
+-	void read();
+-	void write() const;
+-	void dropOldestChat();
+-
+-	const not_null<Main::Session*> _session;
+-	base::flat_map<PeerId, std::vector<Entry>> _chats;
+-	base::Timer _writeTimer;
+-	rpl::lifetime _lifetime;
+-
+-};
+-
+-State::State(not_null<Main::Session*> session)
+-: _session(session)
+-, _writeTimer([=] { write(); }) {
+-	Registry().emplace(session, this);
+-	read();
+-
+-	session->data().sessionDataAboutToBeCleared(
+-	) | rpl::on_next([=] {
+-		if (_writeTimer.isActive()) {
+-			_writeTimer.cancel();
+-			write();
+-		}
+-	}, _lifetime);
+-}
+-
+-State::~State() {
+-	Registry().remove(_session);
+-}
+-
+-base::flat_map<
+-		not_null<Main::Session*>,
+-		not_null<State*>> &State::Registry() {
+-	static auto result = base::flat_map<
+-		not_null<Main::Session*>,
+-		not_null<State*>>();
+-	return result;
+-}
+-
+-State &State::Get(not_null<Main::Session*> session) {
+-	const auto &registry = Registry();
+-	const auto i = registry.find(session);
+-	return (i != end(registry))
+-		? *i->second
+-		: *session->lifetime().make_state<State>(session);
+-}
+-
+-QString State::folder() const {
+-	const auto support = _session->local().supportModePath();
+-	return QFileInfo(support).absolutePath() + '/';
+-}
+-
+-void State::read() {
+-	auto file = FileReadDescriptor();
+-	const auto key = _session->local().peekLegacyLocalKey();
+-	if (!key || !ReadEncryptedFile(file, u"tele_readlog"_q, folder(), key)) {
+-		return;
+-	}
+-	auto magic = quint32();
+-	auto version = qint32();
+-	auto owner = quint64();
+-	auto count = quint32();
+-	file.stream >> magic >> version >> owner >> count;
+-	if (file.stream.status() != QDataStream::Ok
+-		|| magic != kMagic
+-		|| version != kVersion
+-		|| owner != _session->uniqueId()
+-		|| count > kMaxChats) {
+-		return;
+-	}
+-	auto chats = base::flat_map<PeerId, std::vector<Entry>>();
+-	chats.reserve(count);
+-	for (auto i = quint32(); i != count; ++i) {
+-		auto peer = quint64();
+-		auto size = quint32();
+-		file.stream >> peer >> size;
+-		if (file.stream.status() != QDataStream::Ok || size > kMaxEntries) {
+-			return;
+-		}
+-		auto list = std::vector<Entry>();
+-		list.reserve(size);
+-		for (auto j = quint32(); j != size; ++j) {
+-			auto till = qint64();
+-			auto date = qint32();
+-			file.stream >> till >> date;
+-			if (file.stream.status() != QDataStream::Ok
+-				|| (!list.empty() && MsgId(till) <= list.back().till)) {
+-				return;
+-			}
+-			list.push_back({ MsgId(till), TimeId(date) });
+-		}
+-		if (peer && !list.empty()) {
+-			chats.emplace(PeerId(PeerIdHelper(peer)), std::move(list));
+-		}
+-	}
+-	_chats = std::move(chats);
+-}
+-
+-void State::write() const {
+-	const auto key = _session->local().peekLegacyLocalKey();
+-	if (!key) {
+-		return;
+-	}
+-	auto size = sizeof(quint32) * 3 + sizeof(quint64);
+-	for (const auto &[peer, list] : _chats) {
+-		size += sizeof(quint64) + sizeof(quint32);
+-		size += list.size() * (sizeof(qint64) + sizeof(qint32));
+-	}
+-	auto data = EncryptedDescriptor(size);
+-	data.stream
+-		<< kMagic
+-		<< kVersion
+-		<< quint64(_session->uniqueId())
+-		<< quint32(_chats.size());
+-	for (const auto &[peer, list] : _chats) {
+-		data.stream << quint64(peer.value) << quint32(list.size());
+-		for (const auto &entry : list) {
+-			data.stream << qint64(entry.till.bare) << qint32(entry.date);
+-		}
+-	}
+-	auto file = FileWriteDescriptor(u"tele_readlog"_q, folder());
+-	file.writeEncrypted(data, key);
+-}
+-
+-void State::dropOldestChat() {
+-	auto oldest = end(_chats);
+-	for (auto i = begin(_chats); i != end(_chats); ++i) {
+-		if (oldest == end(_chats)
+-			|| i->second.back().date < oldest->second.back().date) {
+-			oldest = i;
+-		}
+-	}
+-	if (oldest != end(_chats)) {
+-		_chats.erase(oldest);
+-	}
+-}
+-
+-void State::add(PeerId peer, MsgId was, MsgId till, TimeId date) {
+-	if (!_chats.contains(peer) && _chats.size() >= kMaxChats) {
+-		dropOldestChat();
+-	}
+-	auto &list = _chats[peer];
+-	const auto last = list.empty() ? MsgId() : list.back().till;
+-	if (till <= last) {
+-		return;
+-	}
+-	if (was > last) {
+-		list.push_back({ was, 0 });
+-	}
+-	list.push_back({ till, date });
+-	if (list.size() > kMaxEntries) {
+-		const auto drop = int(list.size()) - kMaxEntries + 1;
+-		const auto edge = list[drop - 1].till;
+-		list.erase(begin(list), begin(list) + drop);
+-		list.insert(begin(list), Entry{ edge, 0 });
+-	}
+-	_writeTimer.callOnce(kWriteDelay);
+-}
+-
+-TimeId State::find(PeerId peer, MsgId id) const {
+-	const auto i = _chats.find(peer);
+-	if (i == end(_chats)) {
+-		return 0;
+-	}
+-	const auto &list = i->second;
+-	const auto j = ranges::lower_bound(list, id, ranges::less(), &Entry::till);
+-	return (j != end(list)) ? j->date : 0;
+-}
+-
+-[[nodiscard]] UserData *LoggedUser(not_null<History*> history) {
+-	const auto user = history->peer->asUser();
+-	return (!user || user->isSelf() || user->isBot() || user->isServiceUser())
+-		? nullptr
+-		: user;
+-}
+-
+-[[nodiscard]] Ui::WhoReadParticipant Participant(
+-		not_null<PeerData*> peer,
+-		TimeId date) {
+-	return {
+-		.name = peer->name(),
+-		.date = Api::FormatReadDate(date, QDateTime::currentDateTime()),
+-		.id = peer->id.value,
+-	};
+-}
+-
+-} // namespace
+-
+-void LogOutboxRead(not_null<History*> history, MsgId was, MsgId till) {
+-	if (till <= was || !ReadLog()) {
+-		return;
+-	}
+-	const auto user = LoggedUser(history);
+-	const auto session = &history->session();
+-	if (!user || session->updates().requestingDifference()) {
+-		return;
+-	}
+-	State::Get(session).add(user->id, was, till, base::unixtime::now());
+-}
+-
+-TimeId LoggedReadDate(not_null<HistoryItem*> item) {
+-	const auto history = item->history();
+-	const auto user = LoggedUser(history);
+-	if (!user
+-		|| !ReadLog()
+-		|| !item->out()
+-		|| !item->isRegular()
+-		|| item->unread(history)) {
+-		return 0;
+-	}
+-	return State::Get(&history->session()).find(user->id, item->id);
+-}
+-
+-rpl::producer<Ui::WhoReadContent> LoggedReadContent(
+-		not_null<HistoryItem*> item,
+-		TimeId date) {
+-	return rpl::single(Ui::WhoReadContent{
+-		.participants = { Participant(item->history()->peer, date) },
+-		.type = Ui::WhoReadType::Seen,
+-		.fullReadCount = 1,
+-	});
+-}
+-
+-rpl::producer<Ui::WhoReadContent> WithLoggedReadDate(
+-		not_null<HistoryItem*> item,
+-		rpl::producer<Ui::WhoReadContent> content) {
+-	const auto date = LoggedReadDate(item);
+-	if (!date) {
+-		return content;
+-	}
+-	const auto peer = item->history()->peer;
+-	return std::move(
+-		content
+-	) | rpl::map([=](Ui::WhoReadContent value) {
+-		if (value.state != Ui::WhoReadState::Unknown
+-			&& value.participants.empty()) {
+-			value.participants.push_back(Participant(peer, date));
+-			value.state = Ui::WhoReadState::Empty;
+-			value.fullReadCount = 1;
+-		}
+-		return value;
+-	});
+-}
+-
+-} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_read_log.h b/Telegram/SourceFiles/tele/tele_read_log.h
+deleted file mode 100644
+index ae445f978f5f9185d9d692a3ef11e4e4e837fad4..0000000000000000000000000000000000000000
+--- a/Telegram/SourceFiles/tele/tele_read_log.h
++++ /dev/null
+@@ -1,21 +0,0 @@
+-#pragma once
+-
+-class History;
+-class HistoryItem;
+-
+-namespace Ui {
+-struct WhoReadContent;
+-} // namespace Ui
+-
+-namespace Tele {
+-
+-void LogOutboxRead(not_null<History*> history, MsgId was, MsgId till);
+-[[nodiscard]] TimeId LoggedReadDate(not_null<HistoryItem*> item);
+-[[nodiscard]] rpl::producer<Ui::WhoReadContent> LoggedReadContent(
+-	not_null<HistoryItem*> item,
+-	TimeId date);
+-[[nodiscard]] rpl::producer<Ui::WhoReadContent> WithLoggedReadDate(
+-	not_null<HistoryItem*> item,
+-	rpl::producer<Ui::WhoReadContent> content);
+-
+-} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index e65e5790ee086b8d0b76f8db7641ba72f4052101..c312e413f634d28dc7cfd6281cf457652622eb94 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -265,7 +265,6 @@ struct Spec {
+ 		Toggle(kOptionForwardOriginalDate),
+ 		Toggle(kOptionEditHistory),
+ 		Toggle(kOptionEditHistoryPersist),
+-		Toggle(kOptionReadLog),
+ 		Toggle(kOptionKeepDeleted),
+ 		Toggle(kOptionKeepDeletedBots),
+ 		Toggle(kOptionKeepDeletedSaved),
+@@ -346,13 +345,7 @@ struct Spec {
+ 		Toggle(kOptionPeekLastSeen),
+ 		Toggle(kOptionObservedActivity),
+ 		Toggle(kOptionTypingHiddenLastSeen),
+-		Toggle(kOptionNotices),
+ 		Toggle(kOptionNoticesLimits),
+-		Toggle(kOptionNoticesLogLimits),
+-		Toggle(kOptionNoticesTeleToasts),
+-		Toggle(kOptionNoticesCopies),
+-		Toggle(kOptionNoticesMentions),
+-		Toggle(kOptionNoticesScripts),
+ 		Toggle(kOptionSilenceChats),
+ 		Toggle(kOptionMuteFolders),
+ 		Toggle(kOptionVoiceQuality),

@@ -1,0 +1,646 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sat, 3 Oct 2026 15:23:13 +0300
+Subject: [PATCH] feat: report freezes
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ Telegram/SourceFiles/core/application.cpp     |   2 +
+ .../SourceFiles/core/crash_report_window.cpp  |   4 +-
+ Telegram/SourceFiles/core/sandbox.cpp         |   3 +-
+ .../SourceFiles/platform/win/webauthn_win.cpp |  37 +-
+ Telegram/SourceFiles/tele/tele_crash.cpp      |  16 +-
+ Telegram/SourceFiles/tele/tele_crash.h        |   4 +-
+ .../SourceFiles/tele/tele_freeze_watchdog.cpp | 395 ++++++++++++++++++
+ .../SourceFiles/tele/tele_freeze_watchdog.h   |  22 +
+ 9 files changed, 464 insertions(+), 21 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_freeze_watchdog.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_freeze_watchdog.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 7e7be5b3d7716d42ebeff75050af46b89ae8939f..72240a24cd192b44a66b8691ec4d265c8965a60d 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3068,6 +3068,8 @@ PRIVATE
+     tele/tele_field_resize.h
+     tele/tele_folders.cpp
+     tele/tele_folders.h
++    tele/tele_freeze_watchdog.cpp
++    tele/tele_freeze_watchdog.h
+     tele/tele_full_preview.cpp
+     tele/tele_full_preview.h
+     tele/tele_gif_video.cpp
+diff --git a/Telegram/SourceFiles/core/application.cpp b/Telegram/SourceFiles/core/application.cpp
+index ea32bbbfb79a806e643e56882e3cc3abfa405115..277c365d007aa6f3deb78113810844113eed3079 100644
+--- a/Telegram/SourceFiles/core/application.cpp
++++ b/Telegram/SourceFiles/core/application.cpp
+@@ -116,6 +116,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_list_keys.h"
+ #include "tele/tele_mtp_console.h"
+ #include "tele/tele_counters.h"
++#include "tele/tele_freeze_watchdog.h"
+ 
+ #include <QtCore/QStandardPaths>
+ #include <QtCore/QMimeDatabase>
+@@ -375,6 +376,7 @@ void Application::run() {
+ 	Tele::StartReduceMotion();
+ 	Tele::StartListKeys();
+ 	Tele::StartMtpConsole();
++	Tele::StartFreezeWatchdog();
+ 
+ 	if (MediaControlsManager::Supported()) {
+ 		_mediaControlsManager = std::make_unique<MediaControlsManager>();
+diff --git a/Telegram/SourceFiles/core/crash_report_window.cpp b/Telegram/SourceFiles/core/crash_report_window.cpp
+index 75860f6616b2af99c80a85bbb24d867dfd217bb0..4160f7fa96399f04341c3a31e16f50ba63e6ee9d 100644
+--- a/Telegram/SourceFiles/core/crash_report_window.cpp
++++ b/Telegram/SourceFiles/core/crash_report_window.cpp
+@@ -17,6 +17,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "platform/platform_specific.h"
+ #include "base/zlib_help.h"
+ #include "tele/tele_crash.h"
++#include "tele/tele_freeze_watchdog.h"
+ #include "tele/tele_lowercase.h"
+ 
+ #include <QtWidgets/QFileDialog>
+@@ -404,7 +405,7 @@ LastCrashedWindow::LastCrashedWindow(
+ 	if (_sendingState == SendingNoReport) {
+ 		_label.setText(Tele::Lower(u"Last time tele was not closed properly."_q));
+ 	} else {
+-		_label.setText(Tele::CrashTitle(_teleNotes));
++		_label.setText(Tele::CrashTitle(_dumpraw, _teleNotes));
+ 	}
+ 
+ 	if (_updaterData) {
+@@ -1084,6 +1085,7 @@ void LastCrashedWindow::sendingProgress(qint64 uploaded, qint64 total) {
+ 
+ void LastCrashedWindow::closeEvent(QCloseEvent *e) {
+ 	deleteLater();
++	Tele::ForgetFreezeReport();
+ 
+ 	if (CrashReports::Restart() == CrashReports::CantOpen) {
+ 		new NotStartedWindow();
+diff --git a/Telegram/SourceFiles/core/sandbox.cpp b/Telegram/SourceFiles/core/sandbox.cpp
+index 969ecdf2dbedea508567bb3d0919d28865692a23..5a731ad5c9a6b3806d6028b76f2b762fa5cc3b4b 100644
+--- a/Telegram/SourceFiles/core/sandbox.cpp
++++ b/Telegram/SourceFiles/core/sandbox.cpp
+@@ -24,6 +24,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "base/invoke_queued.h"
+ #include "base/options.h"
+ #include "ui/window_palette.h"
++#include "tele/tele_freeze_watchdog.h"
+ #include "ui/style/style_core_palette.h"
+ 
+ #ifdef Q_OS_MACOS
+@@ -483,7 +484,7 @@ void Sandbox::singleInstanceChecked() {
+ 		new NotStartedWindow();
+ 		return;
+ 	}
+-	const auto result = CrashReports::Start();
++	const auto result = Tele::WithFreezeReport(CrashReports::Start());
+ 	v::match(result, [&](CrashReports::Status status) {
+ 		if (status == CrashReports::CantOpen) {
+ 			new NotStartedWindow();
+diff --git a/Telegram/SourceFiles/platform/win/webauthn_win.cpp b/Telegram/SourceFiles/platform/win/webauthn_win.cpp
+index 4c9bdd4ba247ca351cba1c5c9bca3b937eb2f71a..3a728a77e0b004ac5de1096f023750b9e9a53275 100644
+--- a/Telegram/SourceFiles/platform/win/webauthn_win.cpp
++++ b/Telegram/SourceFiles/platform/win/webauthn_win.cpp
+@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "core/application.h"
+ #include "data/data_passkey_deserialize.h"
+ #include "lang/lang_keys.h"
++#include "tele/tele_freeze_watchdog.h"
+ #include "webauthn/webauthn_common.h"
+ #include "window/window_controller.h"
+ 
+@@ -196,14 +197,18 @@ void RegisterViaNative(
+ 	const auto hwnd = NativeParentWindow();
+ 
+ 	auto attestation = (PWEBAUTHN_CREDENTIAL_ATTESTATION)(nullptr);
+-	auto hr = (HRESULT)(WebAuthNAuthenticatorMakeCredential)(
+-		hwnd,
+-		&rpInfo,
+-		&userInfo,
+-		&credParamsList,
+-		&clientData,
+-		&options,
+-		&attestation);
++	auto hr = HRESULT();
++	{
++		const auto pause = Tele::FreezeWatchdogPause();
++		hr = (WebAuthNAuthenticatorMakeCredential)(
++			hwnd,
++			&rpInfo,
++			&userInfo,
++			&credParamsList,
++			&clientData,
++			&options,
++			&attestation);
++	}
+ 
+ 	if (SUCCEEDED(hr) && attestation) {
+ 		auto result = RegisterResult();
+@@ -290,12 +295,16 @@ void LoginViaNative(
+ 	const auto hwnd = NativeParentWindow();
+ 
+ 	auto assertion = (PWEBAUTHN_ASSERTION)(nullptr);
+-	auto hr = (HRESULT)(WebAuthNAuthenticatorGetAssertion)(
+-		hwnd,
+-		rpId.c_str(),
+-		&clientData,
+-		&options,
+-		&assertion);
++	auto hr = HRESULT();
++	{
++		const auto pause = Tele::FreezeWatchdogPause();
++		hr = (WebAuthNAuthenticatorGetAssertion)(
++			hwnd,
++			rpId.c_str(),
++			&clientData,
++			&options,
++			&assertion);
++	}
+ 
+ 	if (SUCCEEDED(hr) && assertion) {
+ 		auto result = LoginResult();
+diff --git a/Telegram/SourceFiles/tele/tele_crash.cpp b/Telegram/SourceFiles/tele/tele_crash.cpp
+index 10ed6205e57528a4abcb77c6d4a6140316393e1e..603b7ad428dbae61e0a0ec7fdb9b82e2a7740b78 100644
+--- a/Telegram/SourceFiles/tele/tele_crash.cpp
++++ b/Telegram/SourceFiles/tele/tele_crash.cpp
+@@ -1,6 +1,7 @@
+ #include "tele/tele_crash.h"
+ 
+ #include "base/zlib_help.h"
++#include "tele/tele_freeze_watchdog.h"
+ #include "tele/tele_launch_flags.h"
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_options.h"
+@@ -121,14 +122,21 @@ QByteArray WithReportNotes(QByteArray report, const QStringList &notes) {
+ 	return report.prepend(header);
+ }
+ 
+-QString CrashTitle(const QStringList &notes) {
+-	const auto title = Lower(u"Last time tele crashed :("_q);
+-	if (notes.isEmpty()) {
++QString CrashTitle(const QByteArray &report, const QStringList &notes) {
++	const auto freeze = FreezeReportSeconds(report);
++	const auto title = Lower((freeze >= 0)
++		? u"Last time tele froze"_q
++		: u"Last time tele crashed :("_q);
++	auto lines = notes;
++	if (freeze > 0) {
++		lines.push_front(u"not responding for %1 s"_q.arg(freeze));
++	}
++	if (lines.isEmpty()) {
+ 		return title;
+ 	}
+ 	return u"<div>%1</div><div style=\"font-weight: normal; color: #808080;\">%2</div>"_q.arg(
+ 		title.toHtmlEscaped(),
+-		Lower(notes.join(u", "_q)).toHtmlEscaped());
++		Lower(lines.join(u", "_q)).toHtmlEscaped());
+ }
+ 
+ QString CrashId(const QString &minidumpName) {
+diff --git a/Telegram/SourceFiles/tele/tele_crash.h b/Telegram/SourceFiles/tele/tele_crash.h
+index 39e72197b8c34bd033f1f87714421512700a6870..d437b2ca61cb1dcadd8ec2a95bef2b0b634c1a1d 100644
+--- a/Telegram/SourceFiles/tele/tele_crash.h
++++ b/Telegram/SourceFiles/tele/tele_crash.h
+@@ -21,7 +21,9 @@ struct CrashDumpZip {
+ [[nodiscard]] QByteArray WithReportNotes(
+ 	QByteArray report,
+ 	const QStringList &notes);
+-[[nodiscard]] QString CrashTitle(const QStringList &notes);
++[[nodiscard]] QString CrashTitle(
++	const QByteArray &report,
++	const QStringList &notes);
+ [[nodiscard]] QString CrashId(const QString &minidumpName);
+ 
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_freeze_watchdog.cpp b/Telegram/SourceFiles/tele/tele_freeze_watchdog.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..abf9901827dcce889a25e636bf99bd90c74cfe30
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_freeze_watchdog.cpp
+@@ -0,0 +1,395 @@
++#include "tele/tele_freeze_watchdog.h"
++
++#include "core/application.h"
++#include "core/launcher.h"
++#include "core/version.h"
++#include "tele/tele_build.h"
++#include "tele/tele_crash.h"
++
++#include <QtCore/QSaveFile>
++#include <QtCore/QTimer>
++#include <QtCore/QUuid>
++
++#include <atomic>
++#include <chrono>
++#include <condition_variable>
++#include <mutex>
++#include <thread>
++
++#ifdef Q_OS_WIN
++#include <windows.h>
++#include <dbghelp.h>
++#elif !defined Q_OS_MAC && !defined TDESKTOP_DISABLE_CRASH_REPORTS
++#include <client/linux/handler/exception_handler.h>
++#endif
++
++namespace Tele {
++namespace {
++
++constexpr auto kMaxMarkerSize = qint64(64 * 1024);
++constexpr char kFreezeNote[] = "Tele-Note: freeze ";
++
++[[nodiscard]] QString MarkerPath() {
++	return cWorkingDir() + u"tdata/freeze"_q;
++}
++
++std::atomic<int> Paused = 0;
++
++#ifndef Q_OS_MAC
++
++using Clock = std::chrono::steady_clock;
++using WallClock = std::chrono::system_clock;
++
++constexpr auto kTick = std::chrono::seconds(1);
++constexpr auto kFreeze = std::chrono::seconds(15);
++constexpr auto kSleepGap = std::chrono::seconds(5);
++constexpr auto kMaxDumps = 3;
++
++struct State {
++	std::atomic<uint64> heartbeat = 0;
++	std::mutex mutex;
++	std::condition_variable wake;
++	bool stopped = false;
++	bool watching = false;
++	QString dumps;
++	QString marker;
++	QByteArray header;
++#ifdef Q_OS_WIN
++	DWORD mainThreadId = 0;
++#endif
++};
++
++[[nodiscard]] QByteArray Header() {
++	const auto version = cAlphaVersion()
++		? u"%1 alpha"_q.arg(cAlphaVersion())
++		: (AppBetaVersion ? u"%1 beta"_q : u"%1"_q).arg(AppVersion);
++	const auto fields = std::vector<std::pair<QString, QString>>{
++		{ u"ApiId"_q, QString::number(ApiId) },
++		{ u"Binary"_q, cExeName() },
++		{
++			u"Launched"_q,
++			QDateTime::currentDateTime().toString(u"dd.MM.yyyy hh:mm:ss"_q),
++		},
++		{ u"Platform"_q, CrashReports::PlatformString() },
++		{ u"Tele"_q, QString::number(BuildNumber()) },
++		{
++			u"UserTag"_q,
++			QString::number(Core::Launcher::Instance().installationTag(), 16),
++		},
++		{ u"Version"_q, version },
++	};
++	auto result = QByteArray();
++	for (const auto &[key, value] : fields) {
++		result.append(key.toUtf8()).append(": ").append(value.toUtf8());
++		result.append('\n');
++	}
++	return result;
++}
++
++[[nodiscard]] qint64 Seconds(Clock::duration duration) {
++	return std::chrono::duration_cast<std::chrono::seconds>(duration).count();
++}
++
++#ifdef Q_OS_WIN
++
++using MiniDumpWriteDumpFn = BOOL(WINAPI*)(
++	HANDLE,
++	DWORD,
++	HANDLE,
++	MINIDUMP_TYPE,
++	PMINIDUMP_EXCEPTION_INFORMATION,
++	PMINIDUMP_USER_STREAM_INFORMATION,
++	PMINIDUMP_CALLBACK_INFORMATION);
++
++[[nodiscard]] QString WriteDump(const State &state) {
++	static const auto write = [] {
++		const auto module = LoadLibraryW(L"dbghelp.dll");
++		return module
++			? reinterpret_cast<MiniDumpWriteDumpFn>(
++				GetProcAddress(module, "MiniDumpWriteDump"))
++			: nullptr;
++	}();
++	static const auto thread = OpenThread(
++		THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION,
++		FALSE,
++		state.mainThreadId);
++	if (!write || !thread) {
++		return QString();
++	}
++	QDir().mkpath(state.dumps);
++	const auto name = QUuid::createUuid().toString(QUuid::WithoutBraces)
++		+ u".dmp"_q;
++	const auto path = QDir::toNativeSeparators(
++		state.dumps + '/' + name).toStdWString();
++	const auto file = CreateFileW(
++		path.c_str(),
++		GENERIC_WRITE,
++		0,
++		nullptr,
++		CREATE_NEW,
++		FILE_ATTRIBUTE_NORMAL,
++		nullptr);
++	if (file == INVALID_HANDLE_VALUE) {
++		return QString();
++	}
++	auto context = CONTEXT();
++	context.ContextFlags = CONTEXT_FULL;
++	auto captured = false;
++	if (SuspendThread(thread) != DWORD(-1)) {
++		captured = (GetThreadContext(thread, &context) != FALSE);
++		ResumeThread(thread);
++	}
++	auto record = EXCEPTION_RECORD();
++	record.ExceptionCode = EXCEPTION_BREAKPOINT;
++#if defined _M_X64
++	record.ExceptionAddress = reinterpret_cast<PVOID>(context.Rip);
++#elif defined _M_ARM64
++	record.ExceptionAddress = reinterpret_cast<PVOID>(context.Pc);
++#elif defined _M_IX86
++	record.ExceptionAddress = reinterpret_cast<PVOID>(context.Eip);
++#endif
++	auto pointers = EXCEPTION_POINTERS{ &record, &context };
++	auto exception = MINIDUMP_EXCEPTION_INFORMATION{
++		state.mainThreadId,
++		&pointers,
++		FALSE,
++	};
++	const auto written = write(
++		GetCurrentProcess(),
++		GetCurrentProcessId(),
++		file,
++		MiniDumpNormal,
++		captured ? &exception : nullptr,
++		nullptr,
++		nullptr);
++	CloseHandle(file);
++	if (!written) {
++		DeleteFileW(path.c_str());
++		return QString();
++	}
++	return name;
++}
++
++#elif !defined TDESKTOP_DISABLE_CRASH_REPORTS
++
++bool DumpWritten(
++		const google_breakpad::MinidumpDescriptor &descriptor,
++		void *context,
++		bool succeeded) {
++	if (succeeded) {
++		*static_cast<QString*>(context) = QFileInfo(
++			QFile::decodeName(descriptor.path())).fileName();
++	}
++	return succeeded;
++}
++
++[[nodiscard]] QString WriteDump(const State &state) {
++	QDir().mkpath(state.dumps);
++	auto result = QString();
++	google_breakpad::ExceptionHandler::WriteMinidump(
++		QFile::encodeName(state.dumps).toStdString(),
++		DumpWritten,
++		&result);
++	return result;
++}
++
++#else
++
++[[nodiscard]] QString WriteDump(const State &state) {
++	return QString();
++}
++
++#endif
++
++void WriteMarker(
++		const State &state,
++		const QString &dump,
++		const QDateTime &started,
++		qint64 seconds) {
++	const auto duration = QByteArray::number(seconds);
++	auto text = state.header;
++	if (!dump.isEmpty()) {
++		text.append("Minidump: ").append(dump.toUtf8()).append('\n');
++	}
++	text.append("Froze: ");
++	text.append(started.toString(u"dd.MM.yyyy hh:mm:ss"_q).toUtf8());
++	text.append('\n');
++	text.append(kFreezeNote).append(duration).append(" s\n\n");
++	text.append("Main thread was not responding for ").append(duration);
++	text.append(" s\n");
++	auto file = QSaveFile(state.marker);
++	if (file.open(QIODevice::WriteOnly)) {
++		file.write(text);
++		file.commit();
++	}
++}
++
++void Watch(const std::shared_ptr<State> &state) {
++	auto beat = state->heartbeat.load();
++	auto changed = Clock::now();
++	auto lastMono = changed;
++	auto lastWall = WallClock::now();
++	auto episode = false;
++	auto dumps = 0;
++	auto dump = QString();
++	auto started = QDateTime();
++	auto written = Clock::time_point();
++	while (true) {
++		{
++			auto lock = std::unique_lock(state->mutex);
++			if (state->wake.wait_for(lock, kTick, [&] {
++				return state->stopped;
++			})) {
++				return;
++			}
++		}
++		const auto mono = Clock::now();
++		const auto wall = WallClock::now();
++		const auto monoStep = mono - lastMono;
++		const auto wallStep = std::chrono::duration_cast<Clock::duration>(
++			wall - lastWall);
++		lastMono = mono;
++		lastWall = wall;
++		const auto drift = (wallStep > monoStep)
++			? (wallStep - monoStep)
++			: (monoStep - wallStep);
++		const auto slept = (monoStep > kSleepGap) || (drift > kSleepGap);
++
++		const auto current = state->heartbeat.load();
++		if (current != beat) {
++			beat = current;
++			if (episode) {
++				episode = false;
++				WriteMarker(*state, dump, started, Seconds(mono - changed));
++			}
++			changed = mono;
++			continue;
++		} else if (slept || Paused.load()) {
++			if (!episode) {
++				changed = mono;
++			}
++			continue;
++		}
++		const auto frozen = mono - changed;
++		if (episode) {
++			if (mono - written >= kFreeze) {
++				written = mono;
++				WriteMarker(*state, dump, started, Seconds(frozen));
++			}
++			continue;
++		} else if (frozen < kFreeze || dumps == kMaxDumps) {
++			continue;
++		}
++		++dumps;
++		episode = true;
++		started = QDateTime::currentDateTime().addSecs(-Seconds(frozen));
++		dump = WriteDump(*state);
++		WriteMarker(*state, dump, started, Seconds(frozen));
++		written = lastMono = Clock::now();
++		lastWall = WallClock::now();
++	}
++}
++
++void Stop(const std::shared_ptr<State> &state) {
++	{
++		const auto lock = std::lock_guard(state->mutex);
++		state->stopped = true;
++	}
++	state->wake.notify_all();
++}
++
++#endif
++
++} // namespace
++
++FreezeWatchdogPause::FreezeWatchdogPause() {
++	++Paused;
++}
++
++FreezeWatchdogPause::~FreezeWatchdogPause() {
++	--Paused;
++}
++
++void StartFreezeWatchdog() {
++#ifndef Q_OS_MAC
++	static auto started = false;
++	if (started || !CollectCrashReports()) {
++		return;
++	}
++	started = true;
++
++	const auto state = std::make_shared<State>();
++	state->dumps = cWorkingDir() + u"tdata/dumps"_q;
++	state->marker = MarkerPath();
++	state->header = Header();
++#ifdef Q_OS_WIN
++	state->mainThreadId = GetCurrentThreadId();
++#endif
++
++	const auto app = QCoreApplication::instance();
++	const auto timer = new QTimer(app);
++	timer->setInterval(kTick);
++	timer->callOnTimeout([=] {
++		if (Core::Quitting()) {
++			timer->stop();
++			Stop(state);
++			return;
++		}
++		++state->heartbeat;
++		if (!state->watching) {
++			state->watching = true;
++			std::thread([=] { Watch(state); }).detach();
++		}
++	});
++	QObject::connect(app, &QCoreApplication::aboutToQuit, timer, [=] {
++		timer->stop();
++		Stop(state);
++	});
++	timer->start();
++#endif
++}
++
++CrashReports::StartResult WithFreezeReport(
++		CrashReports::StartResult result) {
++	if (!CollectCrashReports()) {
++		return result;
++	}
++	const auto crash = std::get_if<QByteArray>(&result);
++	if (crash && !crash->isEmpty()) {
++		ForgetFreezeReport();
++		return result;
++	} else if (!crash
++		&& std::get<CrashReports::Status>(result) == CrashReports::CantOpen) {
++		return result;
++	}
++	auto file = QFile(MarkerPath());
++	if (!file.open(QIODevice::ReadOnly)) {
++		return result;
++	}
++	auto report = file.read(kMaxMarkerSize);
++	file.close();
++	if (FreezeReportSeconds(report) < 0) {
++		ForgetFreezeReport();
++		return result;
++	}
++	return CrashReports::StartResult(std::move(report));
++}
++
++int FreezeReportSeconds(const QByteArray &report) {
++	const auto prefix = QByteArray(kFreezeNote);
++	for (const auto &line : report.split('\n')) {
++		const auto trimmed = line.trimmed();
++		if (trimmed.startsWith(prefix)) {
++			return trimmed.mid(prefix.size()).split(' ').front().toInt();
++		}
++	}
++	return -1;
++}
++
++void ForgetFreezeReport() {
++	if (CollectCrashReports()) {
++		QFile::remove(MarkerPath());
++	}
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_freeze_watchdog.h b/Telegram/SourceFiles/tele/tele_freeze_watchdog.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..d5713e6dff9c3e476ba5dec517df3cc230d0cc40
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_freeze_watchdog.h
+@@ -0,0 +1,22 @@
++#pragma once
++
++#include "core/crash_reports.h"
++
++namespace Tele {
++
++void StartFreezeWatchdog();
++[[nodiscard]] CrashReports::StartResult WithFreezeReport(
++	CrashReports::StartResult result);
++[[nodiscard]] int FreezeReportSeconds(const QByteArray &report);
++void ForgetFreezeReport();
++
++class FreezeWatchdogPause final {
++public:
++	FreezeWatchdogPause();
++	FreezeWatchdogPause(const FreezeWatchdogPause &) = delete;
++	FreezeWatchdogPause &operator=(const FreezeWatchdogPause &) = delete;
++	~FreezeWatchdogPause();
++
++};
++
++} // namespace Tele

@@ -1,0 +1,630 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 30 Sep 2026 06:03:31 +0300
+Subject: [PATCH] feat: mute folders and silence chats completely
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ .../data/notify/data_notify_settings.cpp      |   7 +
+ Telegram/SourceFiles/main/main_session.cpp    |   2 +
+ Telegram/SourceFiles/menu/menu_mute.cpp       |   3 +
+ Telegram/SourceFiles/menu/menu_mute.h         |   1 +
+ Telegram/SourceFiles/tele/tele_mute.cpp       | 401 ++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_mute.h         |  32 ++
+ .../ui/widgets/chat_filters_tabs_strip.cpp    |   2 +
+ .../window/notifications_manager.cpp          |   2 +
+ .../window/window_filters_menu.cpp            |   2 +
+ 10 files changed, 454 insertions(+)
+ create mode 100644 Telegram/SourceFiles/tele/tele_mute.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_mute.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index fe1f81de8b92ee3e904fb3e602502ba2bb2b4690..1aeea3ffe0c9ab115d4ed66045086214a19688e8 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3090,6 +3090,8 @@ PRIVATE
+     tele/tele_mtp_inspector.h
+     tele/tele_mtp_log.cpp
+     tele/tele_mtp_log.h
++    tele/tele_mute.cpp
++    tele/tele_mute.h
+     tele/tele_new_settings.cpp
+     tele/tele_new_settings.h
+     tele/tele_no_ai.cpp
+diff --git a/Telegram/SourceFiles/data/notify/data_notify_settings.cpp b/Telegram/SourceFiles/data/notify/data_notify_settings.cpp
+index 27c033ab525df4da36289bd2c63dec4f3f29aa11..86944f0e4bf3cc81c42d05181846e303455804ff 100644
+--- a/Telegram/SourceFiles/data/notify/data_notify_settings.cpp
++++ b/Telegram/SourceFiles/data/notify/data_notify_settings.cpp
+@@ -25,6 +25,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "history/history.h"
+ #include "main/main_session.h"
+ #include "main/main_session.h"
++#include "tele/tele_mute.h"
+ #include "window/notifications_manager.h"
+ 
+ namespace Data {
+@@ -513,6 +514,9 @@ void NotifySettings::unmuteByFinished() {
+ bool NotifySettings::isMuted(
+ 		not_null<const Thread*> thread,
+ 		crl::time *changesIn) const {
++	if (Tele::MutedByFolder(thread->peer())) {
++		return MutedFromUntil(std::numeric_limits<TimeId>::max(), changesIn);
++	}
+ 	const auto topic = thread->asTopic();
+ 	const auto until = topic ? topic->notify().muteUntil() : std::nullopt;
+ 	return until
+@@ -547,6 +551,9 @@ bool NotifySettings::soundUnknown(not_null<const Thread*> thread) const {
+ bool NotifySettings::isMuted(
+ 		not_null<const PeerData*> peer,
+ 		crl::time *changesIn) const {
++	if (Tele::MutedByFolder(peer)) {
++		return MutedFromUntil(std::numeric_limits<TimeId>::max(), changesIn);
++	}
+ 	if (const auto until = peer->notify().muteUntil()) {
+ 		return MutedFromUntil(*until, changesIn);
+ 	} else if (const auto community = CommunityFallback(peer)) {
+diff --git a/Telegram/SourceFiles/main/main_session.cpp b/Telegram/SourceFiles/main/main_session.cpp
+index bdd2fdba4b266b2b7e11545fc533d49c9724ce3d..0db484e2b12d1263af3921db7c2987226860906b 100644
+--- a/Telegram/SourceFiles/main/main_session.cpp
++++ b/Telegram/SourceFiles/main/main_session.cpp
+@@ -70,6 +70,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_bookmarks.h"
+ #include "tele/tele_communities.h"
+ #include "tele/tele_local_pins.h"
++#include "tele/tele_mute.h"
+ #include "tele/tele_no_ai.h"
+ #include "tele/tele_online_notify.h"
+ #include "tele/tele_protected.h"
+@@ -294,6 +295,7 @@ Session::Session(
+ 	Tele::SetupBookmarks(this);
+ 	Tele::SetupNoAi(this);
+ 	Tele::SetupOnlineNotify(this);
++	Tele::SetupMute(this);
+ }
+ 
+ void Session::appConfigRefreshed() {
+diff --git a/Telegram/SourceFiles/menu/menu_mute.cpp b/Telegram/SourceFiles/menu/menu_mute.cpp
+index cc482fed32129c4f17634310f64f546f29cf47aa..2121eed6ed20fbafa352a61e31e051d27fed6cb0 100644
+--- a/Telegram/SourceFiles/menu/menu_mute.cpp
++++ b/Telegram/SourceFiles/menu/menu_mute.cpp
+@@ -16,6 +16,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "lang/lang_keys.h"
+ #include "main/main_session.h"
+ #include "main/main_session_settings.h"
++#include "tele/tele_mute.h"
+ #include "ui/boxes/choose_time.h"
+ #include "ui/boxes/confirm_box.h"
+ #include "ui/boxes/time_picker_box.h"
+@@ -255,6 +256,7 @@ Descriptor ThreadDescriptor(not_null<Data::Thread*> thread) {
+ 		.updateSound = updateSound,
+ 		.updateMutePeriod = updateMutePeriod,
+ 		.volumeController = Data::ThreadRingtonesVolumeController(thread),
++		.thread = thread,
+ 	};
+ }
+ 
+@@ -373,6 +375,7 @@ void FillMuteMenu(
+ 			menu->menu(),
+ 			menu->st().menu,
+ 			descriptor));
++	Tele::AddSilenceAction(menu, descriptor.thread);
+ }
+ 
+ void SetupMuteMenu(
+diff --git a/Telegram/SourceFiles/menu/menu_mute.h b/Telegram/SourceFiles/menu/menu_mute.h
+index d214af65117aaa89bd822be25b30ac99d547274e..55086cb13dd6e59fefda68d812d98f84d326cb46 100644
+--- a/Telegram/SourceFiles/menu/menu_mute.h
++++ b/Telegram/SourceFiles/menu/menu_mute.h
+@@ -35,6 +35,7 @@ struct Descriptor {
+ 	Fn<void(Data::NotifySound)> updateSound;
+ 	Fn<void(TimeId)> updateMutePeriod;
+ 	Data::VolumeController volumeController;
++	Data::Thread *thread = nullptr;
+ };
+ 
+ [[nodiscard]] Descriptor ThreadDescriptor(not_null<Data::Thread*> thread);
+diff --git a/Telegram/SourceFiles/tele/tele_mute.cpp b/Telegram/SourceFiles/tele/tele_mute.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..778b1fb2a2f4b70105b496268a3a5d96ef1dcf1c
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_mute.cpp
+@@ -0,0 +1,401 @@
++#include "tele/tele_mute.h"
++
++#include "core/application.h"
++#include "data/data_channel.h"
++#include "data/data_chat_filters.h"
++#include "data/data_forum.h"
++#include "data/data_peer.h"
++#include "data/data_session.h"
++#include "data/data_thread.h"
++#include "data/data_user.h"
++#include "data/notify/data_notify_settings.h"
++#include "dialogs/dialogs_key.h"
++#include "history/history.h"
++#include "main/main_session.h"
++#include "storage/details/storage_file_utilities.h"
++#include "storage/storage_account.h"
++#include "tele/tele_lowercase.h"
++#include "ui/widgets/menu/menu_add_action_callback.h"
++#include "ui/widgets/menu/menu_toggle.h"
++#include "ui/widgets/popup_menu.h"
++#include "window/notifications_manager.h"
++#include "styles/style_menu_icons.h"
++
++namespace Tele {
++namespace {
++
++using namespace Storage::details;
++
++constexpr auto kMagic = quint32(0x7E1E3C7E);
++constexpr auto kVersion = qint32(1);
++constexpr auto kMaxFolders = 1024;
++constexpr auto kMaxPeers = 65536;
++
++class State final : public base::has_weak_ptr {
++public:
++	explicit State(not_null<Main::Session*> session);
++	~State();
++
++	[[nodiscard]] static State *Find(not_null<Main::Session*> session);
++
++	[[nodiscard]] bool folderMuted(FilterId id) const;
++	void toggleFolder(FilterId id);
++	[[nodiscard]] bool mutedByFolder(not_null<const PeerData*> peer) const;
++	[[nodiscard]] bool silenced(PeerId id) const;
++	void setSilenced(not_null<History*> history, bool silenced);
++
++private:
++	[[nodiscard]] static base::flat_map<
++		not_null<Main::Session*>,
++		not_null<State*>> &Registry();
++
++	[[nodiscard]] QString folder() const;
++	void read();
++	void write() const;
++	void rebuild();
++	void forgetRemoved();
++	void schedule(History *history);
++	void flush();
++	void refresh(not_null<History*> history);
++
++	const not_null<Main::Session*> _session;
++	base::flat_set<FilterId> _folders;
++	base::flat_set<PeerId> _silenced;
++	std::vector<Data::ChatFilter> _filters;
++	base::flat_set<not_null<History*>> _pending;
++	bool _refreshAll = false;
++	bool _scheduled = false;
++	bool _cleared = false;
++	rpl::lifetime _lifetime;
++
++};
++
++State::State(not_null<Main::Session*> session)
++: _session(session) {
++	Registry().emplace(session, this);
++	read();
++	rebuild();
++
++	const auto owner = &session->data();
++	owner->chatsFilters().changed(
++	) | rpl::on_next([=] {
++		forgetRemoved();
++		if (!_folders.empty() || !_filters.empty()) {
++			rebuild();
++			schedule(nullptr);
++		}
++	}, _lifetime);
++
++	owner->chatListEntryRefreshes(
++	) | rpl::on_next([=](const Data::Session::ChatListEntryRefresh &event) {
++		if (!_filters.empty() && event.existenceChanged) {
++			if (const auto history = event.key.history()) {
++				schedule(history);
++			}
++		}
++	}, _lifetime);
++
++	owner->sessionDataAboutToBeCleared(
++	) | rpl::on_next([=] {
++		_cleared = true;
++		_filters.clear();
++		_pending.clear();
++	}, _lifetime);
++}
++
++State::~State() {
++	Registry().remove(_session);
++}
++
++base::flat_map<
++		not_null<Main::Session*>,
++		not_null<State*>> &State::Registry() {
++	static auto result = base::flat_map<
++		not_null<Main::Session*>,
++		not_null<State*>>();
++	return result;
++}
++
++State *State::Find(not_null<Main::Session*> session) {
++	const auto &registry = Registry();
++	const auto i = registry.find(session);
++	return (i != end(registry)) ? i->second.get() : nullptr;
++}
++
++bool State::folderMuted(FilterId id) const {
++	return _folders.contains(id);
++}
++
++void State::toggleFolder(FilterId id) {
++	if (!_folders.remove(id)) {
++		_folders.emplace(id);
++	}
++	write();
++	rebuild();
++	schedule(nullptr);
++}
++
++bool State::mutedByFolder(not_null<const PeerData*> peer) const {
++	if (_filters.empty()) {
++		return false;
++	}
++	const auto history = _session->data().historyLoaded(peer->id);
++	if (!history) {
++		return false;
++	}
++	for (const auto &filter : _filters) {
++		if (filter.contains(history)) {
++			return true;
++		}
++	}
++	return false;
++}
++
++bool State::silenced(PeerId id) const {
++	return _silenced.contains(id);
++}
++
++void State::setSilenced(not_null<History*> history, bool silenced) {
++	if (silenced) {
++		_silenced.emplace(history->peer->id);
++		Core::App().notifications().clearIncomingFromHistory(history);
++	} else {
++		_silenced.remove(history->peer->id);
++	}
++	write();
++}
++
++void State::rebuild() {
++	using Flag = Data::ChatFilter::Flag;
++	_filters.clear();
++	if (_cleared || _folders.empty()) {
++		return;
++	}
++	for (const auto &filter : _session->data().chatsFilters().list()) {
++		if (!filter.id() || !_folders.contains(filter.id())) {
++			continue;
++		}
++		_filters.push_back(Data::ChatFilter(
++			filter.id(),
++			filter.title(),
++			filter.iconEmoji(),
++			filter.colorIndex(),
++			filter.flags() & ~Flag::NoMuted,
++			filter.always(),
++			filter.pinned(),
++			filter.never()));
++	}
++}
++
++void State::forgetRemoved() {
++	const auto filters = &_session->data().chatsFilters();
++	if (_folders.empty() || !filters->loaded()) {
++		return;
++	}
++	const auto &list = filters->list();
++	auto removed = false;
++	for (auto i = begin(_folders); i != end(_folders);) {
++		if (ranges::contains(list, *i, &Data::ChatFilter::id)) {
++			++i;
++		} else {
++			i = _folders.erase(i);
++			removed = true;
++		}
++	}
++	if (removed) {
++		write();
++	}
++}
++
++void State::schedule(History *history) {
++	if (_cleared) {
++		return;
++	} else if (history) {
++		_pending.emplace(history);
++	} else {
++		_refreshAll = true;
++	}
++	if (_scheduled) {
++		return;
++	}
++	_scheduled = true;
++	crl::on_main(this, [=] {
++		flush();
++	});
++}
++
++void State::flush() {
++	_scheduled = false;
++	if (_cleared) {
++		return;
++	}
++	auto pending = base::take(_pending);
++	if (base::take(_refreshAll)) {
++		const auto owner = &_session->data();
++		const auto add = [&](auto peer) {
++			if (const auto history = owner->historyLoaded(peer->id)) {
++				pending.emplace(history);
++			}
++		};
++		owner->enumerateUsers(add);
++		owner->enumerateGroups(add);
++		owner->enumerateBroadcasts(add);
++	}
++	for (const auto &history : pending) {
++		refresh(history);
++	}
++}
++
++void State::refresh(not_null<History*> history) {
++	const auto settings = &_session->data().notifySettings();
++	const auto muted = settings->isMuted(history->peer);
++	const auto was = history->muted();
++	history->setMuted(muted);
++	if (was != muted) {
++		if (muted) {
++			Core::App().notifications().clearIncomingFromHistory(history);
++		}
++	} else if (const auto forum = history->peer->forum()) {
++		settings->forumParentMuteUpdated(forum);
++	}
++}
++
++QString State::folder() const {
++	const auto support = _session->local().supportModePath();
++	return QFileInfo(support).absolutePath() + '/';
++}
++
++void State::read() {
++	auto file = FileReadDescriptor();
++	const auto key = _session->local().peekLegacyLocalKey();
++	if (!key || !ReadEncryptedFile(file, u"tele_mute"_q, folder(), key)) {
++		return;
++	}
++	auto magic = quint32();
++	auto version = qint32();
++	auto owner = quint64();
++	auto folders = quint32();
++	file.stream >> magic >> version >> owner >> folders;
++	if (file.stream.status() != QDataStream::Ok
++		|| magic != kMagic
++		|| version != kVersion
++		|| owner != _session->uniqueId()
++		|| folders > kMaxFolders) {
++		return;
++	}
++	auto folderIds = base::flat_set<FilterId>();
++	for (auto i = quint32(); i != folders; ++i) {
++		auto id = qint32();
++		file.stream >> id;
++		if (file.stream.status() != QDataStream::Ok) {
++			return;
++		} else if (id) {
++			folderIds.emplace(FilterId(id));
++		}
++	}
++	auto peers = quint32();
++	file.stream >> peers;
++	if (file.stream.status() != QDataStream::Ok || peers > kMaxPeers) {
++		return;
++	}
++	auto peerIds = base::flat_set<PeerId>();
++	for (auto i = quint32(); i != peers; ++i) {
++		auto id = quint64();
++		file.stream >> id;
++		if (file.stream.status() != QDataStream::Ok) {
++			return;
++		} else if (id) {
++			peerIds.emplace(PeerId(id));
++		}
++	}
++	_folders = std::move(folderIds);
++	_silenced = std::move(peerIds);
++}
++
++void State::write() const {
++	const auto key = _session->local().peekLegacyLocalKey();
++	if (!key) {
++		return;
++	}
++	const auto size = sizeof(quint32) * 4
++		+ sizeof(quint64)
++		+ _folders.size() * sizeof(qint32)
++		+ _silenced.size() * sizeof(quint64);
++	auto data = EncryptedDescriptor(size);
++	data.stream
++		<< kMagic
++		<< kVersion
++		<< quint64(_session->uniqueId())
++		<< quint32(_folders.size());
++	for (const auto id : _folders) {
++		data.stream << qint32(id);
++	}
++	data.stream << quint32(_silenced.size());
++	for (const auto id : _silenced) {
++		data.stream << quint64(id.value);
++	}
++	auto file = FileWriteDescriptor(u"tele_mute"_q, folder());
++	file.writeEncrypted(data, key);
++}
++
++} // namespace
++
++void SetupMute(not_null<Main::Session*> session) {
++	session->lifetime().make_state<State>(session);
++}
++
++bool MutedByFolder(not_null<const PeerData*> peer) {
++	const auto state = State::Find(&peer->session());
++	return state && state->mutedByFolder(peer);
++}
++
++bool SilencedCompletely(not_null<const Data::Thread*> thread) {
++	const auto state = State::Find(&thread->session());
++	return state && state->silenced(thread->peer()->id);
++}
++
++void AddMuteFolderAction(
++		not_null<Main::Session*> session,
++		FilterId id,
++		const Ui::Menu::MenuCallback &addAction) {
++	const auto state = State::Find(session);
++	if (!id || !state) {
++		return;
++	}
++	const auto muted = state->folderMuted(id);
++	addAction(
++		Lower(muted ? u"Unmute folder"_q : u"Mute folder"_q),
++		crl::guard(session, [=] {
++			if (const auto state = State::Find(session)) {
++				state->toggleFolder(id);
++			}
++		}),
++		muted ? &st::menuIconUnmute : &st::menuIconMute);
++}
++
++void AddSilenceAction(not_null<Ui::PopupMenu*> menu, Data::Thread *thread) {
++	const auto history = thread ? thread->asHistory() : nullptr;
++	const auto state = history ? State::Find(&history->session()) : nullptr;
++	if (!state) {
++		return;
++	}
++	const auto session = &history->session();
++	const auto silenced = state->silenced(history->peer->id);
++	auto item = base::make_unique_q<Ui::Menu::Toggle>(
++		menu->menu(),
++		menu->st().menu,
++		Lower(u"Silence completely"_q),
++		crl::guard(session, [=] {
++			if (const auto state = State::Find(session)) {
++				state->setSilenced(history, !silenced);
++			}
++		}),
++		&st::menuIconBlock,
++		&st::menuIconBlock);
++	item->setCheckable(true);
++	item->setChecked(silenced);
++	FitMenuToggle(item.get());
++	menu->addAction(std::move(item));
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_mute.h b/Telegram/SourceFiles/tele/tele_mute.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..1906d2e8d4da7df1302536160d230c71ceaa1410
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_mute.h
+@@ -0,0 +1,32 @@
++#pragma once
++
++class PeerData;
++
++namespace Data {
++class Thread;
++} // namespace Data
++
++namespace Main {
++class Session;
++} // namespace Main
++
++namespace Ui {
++class PopupMenu;
++} // namespace Ui
++
++namespace Ui::Menu {
++struct MenuCallback;
++} // namespace Ui::Menu
++
++namespace Tele {
++
++void SetupMute(not_null<Main::Session*> session);
++[[nodiscard]] bool MutedByFolder(not_null<const PeerData*> peer);
++[[nodiscard]] bool SilencedCompletely(not_null<const Data::Thread*> thread);
++void AddMuteFolderAction(
++	not_null<Main::Session*> session,
++	FilterId id,
++	const Ui::Menu::MenuCallback &addAction);
++void AddSilenceAction(not_null<Ui::PopupMenu*> menu, Data::Thread *thread);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/ui/widgets/chat_filters_tabs_strip.cpp b/Telegram/SourceFiles/ui/widgets/chat_filters_tabs_strip.cpp
+index 3194f682f21940587ad511d0863605508f0965a8..ce695cb30ef072431331499544cb65db342dd2db 100644
+--- a/Telegram/SourceFiles/ui/widgets/chat_filters_tabs_strip.cpp
++++ b/Telegram/SourceFiles/ui/widgets/chat_filters_tabs_strip.cpp
+@@ -26,6 +26,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "settings/sections/settings_folders.h"
+ #include "tele/tele_folders.h"
+ #include "tele/tele_local_folders.h"
++#include "tele/tele_mute.h"
+ #include "tele/tele_view_tl.h"
+ #include "ui/widgets/menu/menu_action.h"
+ #include "ui/widgets/menu/menu_add_action_callback_factory.h"
+@@ -98,6 +99,7 @@ void ShowMenu(
+ 			MarkAsReadMenu::ChatListKind::Folder,
+ 			[=] { return session->data().chatsFilters().chatsList(id); },
+ 			addAction);
++		Tele::AddMuteFolderAction(session, id, addAction);
+ 
+ 		auto showRemoveBox = [=] {
+ 			state->removeApi.request(base::make_weak(parent), controller, id);
+diff --git a/Telegram/SourceFiles/window/notifications_manager.cpp b/Telegram/SourceFiles/window/notifications_manager.cpp
+index 54b8475eadfdfc0480a5aca74e358439bffc4cd9..779d2bbce3d1026331f0e1a42b411c50f130eb3b 100644
+--- a/Telegram/SourceFiles/window/notifications_manager.cpp
++++ b/Telegram/SourceFiles/window/notifications_manager.cpp
+@@ -41,6 +41,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "media/audio/media_audio_track.h"
+ #include "mtproto/mtproto_config.h"
+ #include "platform/platform_notifications_manager.h"
++#include "tele/tele_mute.h"
+ #include "window/notifications_manager_default.h"
+ #include "window/window_controller.h"
+ #include "window/window_session_controller.h"
+@@ -349,6 +350,7 @@ System::SkipState System::skipNotification(
+ 	const auto thread = item->maybeNotificationThread();
+ 	if (!thread
+ 		|| !thread->currentNotification()
++		|| Tele::SilencedCompletely(thread)
+ 		|| (messageType && item->skipNotification())
+ 		|| (type == Data::ItemNotificationType::Reaction
+ 			&& skipSentNotification(item, _sentReactionNotifications))
+diff --git a/Telegram/SourceFiles/window/window_filters_menu.cpp b/Telegram/SourceFiles/window/window_filters_menu.cpp
+index e7f9fa2cf33d89c849e66fadfad547b6a8e5dbde..f607bf4e9ff457a9a9ab027f1334c8e5f61adf76 100644
+--- a/Telegram/SourceFiles/window/window_filters_menu.cpp
++++ b/Telegram/SourceFiles/window/window_filters_menu.cpp
+@@ -47,6 +47,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "window/window_session_controller.h"
+ #include "tele/tele_folders.h"
+ #include "tele/tele_local_folders.h"
++#include "tele/tele_mute.h"
+ #include "tele/tele_view_tl.h"
+ 
+ #include <QtGui/QtEvents>
+@@ -801,6 +802,7 @@ void FiltersMenu::showMenu(QPoint position, FilterId id) {
+ 			MarkAsReadMenu::ChatListKind::Folder,
+ 			std::move(filteredChats),
+ 			addAction);
++		Tele::AddMuteFolderAction(&_session->session(), id, addAction);
+ 
+ 		addAction({
+ 			.text = tr::lng_filters_context_remove(tr::now),

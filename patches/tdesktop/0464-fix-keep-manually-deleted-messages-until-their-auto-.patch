@@ -1,0 +1,404 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xd <126738676+funnybl@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 06:42:00 +0100
+Subject: [PATCH] fix: keep manually deleted messages until their auto-delete
+ deadline
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ Telegram/SourceFiles/history/history_item.h   |   3 +-
+ Telegram/SourceFiles/tele/tele_deleted.cpp    |  11 +-
+ .../SourceFiles/tele/tele_kept_expiry.cpp     |  17 +++
+ Telegram/SourceFiles/tele/tele_kept_expiry.h  |  43 ++++++++
+ Telegram/SourceFiles/tele/tele_kept_store.cpp | 103 +++++++++++++-----
+ 6 files changed, 138 insertions(+), 41 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_kept_expiry.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_kept_expiry.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 28f2a75dafd0c8209e117c5cd541643a7e5a551c..d5cb75e97a956b2cca1c5579fbe4c6a2b3177574 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3346,6 +3346,8 @@ PRIVATE
+     tele/tele_invisible_stories.h
+     tele/tele_kept_chats.cpp
+     tele/tele_kept_chats.h
++    tele/tele_kept_expiry.cpp
++    tele/tele_kept_expiry.h
+     tele/tele_kept_store.cpp
+     tele/tele_kept_store.h
+     tele/tele_list_keys.cpp
+diff --git a/Telegram/SourceFiles/history/history_item.h b/Telegram/SourceFiles/history/history_item.h
+index 95220aba56aa44a1719ba91817abbbbbd949abbe..76b8597aa79bdcdfdb37b9e87ff45477b0fb0cb6 100644
+--- a/Telegram/SourceFiles/history/history_item.h
++++ b/Telegram/SourceFiles/history/history_item.h
+@@ -675,6 +675,7 @@ public:
+ 
+ 	[[nodiscard]] bool needsUpdateForVideoQualities(const MTPMessage &data);
+ 
++	void applyTTL(TimeId destroyAt);
+ 	[[nodiscard]] TimeId ttlDestroyAt() const {
+ 		return _ttlDestroyAt;
+ 	}
+@@ -783,8 +784,6 @@ private:
+ 	void applyTTL(const MTPDmessage &data);
+ 	void applyTTL(const MTPDmessageService &data);
+ 
+-	void applyTTL(TimeId destroyAt);
+-
+ 	// For an invoice button we replace the button text with a "Receipt" key.
+ 	// It should show the receipt for the payed invoice. Still let mobile apps do that.
+ 	void replaceBuyWithReceiptInMarkup();
+diff --git a/Telegram/SourceFiles/tele/tele_deleted.cpp b/Telegram/SourceFiles/tele/tele_deleted.cpp
+index bfd8821012766cc99453d006a37574f5e54c0cdc..367b9f5bde1435884fac1d25898ab18c13c9197d 100644
+--- a/Telegram/SourceFiles/tele/tele_deleted.cpp
++++ b/Telegram/SourceFiles/tele/tele_deleted.cpp
+@@ -25,6 +25,7 @@
+ #include "tele/scripting/tele_script_local.h"
+ #include "tele/tele_drafts_section.h"
+ #include "tele/tele_kept_chats.h"
++#include "tele/tele_kept_expiry.h"
+ #include "tele/tele_kept_store.h"
+ #include "tele/tele_options.h"
+ #include "tele/tele_recover_forwarded.h"
+@@ -36,7 +37,6 @@ namespace Tele {
+ namespace {
+ 
+ constexpr auto kFadeOpacity = 0.5;
+-constexpr auto kExpiryMargin = TimeId(60);
+ constexpr auto kExpiryCheckLimit = TimeId(86400);
+ 
+ using Items = base::flat_map<MsgId, not_null<HistoryItem*>>;
+@@ -308,19 +308,12 @@ void Forget(
+ 	return MarkedDeleted(item) && !WholeDeleted(item);
+ }
+ 
+-[[nodiscard]] bool ExpiresSoon(not_null<HistoryItem*> item) {
+-	const auto expires = item->ttlDestroyAt();
+-	return expires && (expires <= base::unixtime::now() + kExpiryMargin);
+-}
+-
+ [[nodiscard]] bool Keepable(not_null<HistoryItem*> item) {
+-	const auto media = item->media();
+ 	return item->isRegular()
+ 		&& !item->isSending()
+ 		&& !item->hasFailed()
+ 		&& !item->isSponsored()
+-		&& !ExpiresSoon(item)
+-		&& !(media && media->ttlSeconds());
++		&& CanKeepDeletedItem(*item);
+ }
+ 
+ void ScheduleExpiry(
+diff --git a/Telegram/SourceFiles/tele/tele_kept_expiry.cpp b/Telegram/SourceFiles/tele/tele_kept_expiry.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..5bb84c24fa63904faf98a6d07c077a76e320f75d
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_kept_expiry.cpp
+@@ -0,0 +1,17 @@
++#include "tele/tele_kept_expiry.h"
++
++#include "base/unixtime.h"
++#include "history/history_item.h"
++#include "history/history_item_components.h"
++
++namespace Tele {
++
++bool CanKeepDeletedItem(const HistoryItem &item) {
++	const auto media = item.media();
++	return CanKeepDeletedUntil(
++		item.ttlDestroyAt(),
++		base::unixtime::now(),
++		item.Get<HistoryServiceSelfDestruct>() || (media && media->ttlSeconds()));
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_kept_expiry.h b/Telegram/SourceFiles/tele/tele_kept_expiry.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..5558b831da6425a94583394bdfa7f8436db1221d
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_kept_expiry.h
+@@ -0,0 +1,43 @@
++#pragma once
++
++#include <QtCore/QDataStream>
++
++class HistoryItem;
++
++namespace Tele {
++
++[[nodiscard]] bool CanKeepDeletedItem(const HistoryItem &item);
++
++[[nodiscard]] inline bool CanKeepDeletedUntil(
++		qint32 deadline,
++		qint32 now,
++		bool selfDestructMedia) {
++	return !selfDestructMedia && (!deadline || (deadline > 0 && deadline > now));
++}
++
++inline void WriteKeptDeadline(QDataStream &stream, qint32 deadline) {
++	if (deadline) {
++		stream << deadline;
++	}
++}
++
++[[nodiscard]] inline bool ReadKeptDeadline(
++		QDataStream &stream,
++		bool timed,
++		qint32 &deadline) {
++	deadline = 0;
++	if (timed) {
++		stream >> deadline;
++	}
++	return stream.status() == QDataStream::Ok && (!timed || deadline > 0);
++}
++
++[[nodiscard]] inline bool ReadKeptJournalOwner(
++		QDataStream &stream,
++		quint64 expectedOwner) {
++	auto owner = quint64();
++	stream >> owner;
++	return stream.status() == QDataStream::Ok && owner == expectedOwner;
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_kept_store.cpp b/Telegram/SourceFiles/tele/tele_kept_store.cpp
+index ba16e7123773244c09a269d9f50c92e34f9d9bfe..c5dfa84309b743cc9e991a1f97f45e42c0f65800 100644
+--- a/Telegram/SourceFiles/tele/tele_kept_store.cpp
++++ b/Telegram/SourceFiles/tele/tele_kept_store.cpp
+@@ -1,4 +1,5 @@
+ #include "tele/tele_kept_store.h"
++#include "tele/tele_kept_expiry.h"
+ 
+ #include "base/random.h"
+ #include "base/timer.h"
+@@ -74,6 +75,7 @@ enum class Op : quint8 {
+ 	Put = 1,
+ 	Remove = 2,
+ 	Media = 3,
++	PutTimed = 4,
+ };
+ 
+ enum class ContentKind : quint8 {
+@@ -96,6 +98,7 @@ constexpr auto kExpiresTag = quint32(0x7E1E5454);
+ 
+ struct Entry {
+ 	TimeId stamp = 0;
++	qint32 deadline = 0;
+ 	QByteArray blob;
+ 	QString media;
+ 	int64 mediaSize = 0;
+@@ -833,7 +836,8 @@ void WritePut(
+ 		EntryKind kind,
+ 		FullMsgId id,
+ 		const Entry &entry) {
+-	WriteKey(stream, Op::Put, kind, id);
++	WriteKey(stream, entry.deadline ? Op::PutTimed : Op::Put, kind, id);
++	WriteKeptDeadline(stream, entry.deadline);
+ 	stream
+ 		<< qint32(entry.stamp)
+ 		<< quint8((entry.own ? 1 : 0)
+@@ -987,7 +991,10 @@ Store::Store(not_null<Main::Session*> session)
+ 		flush();
+ 	}, _lifetime);
+ 
+-	_pruneTimer.callEach(kPruneDelay);
++	base::unixtime::updates() | rpl::on_next([=] {
++		prune();
++	}, _lifetime);
++	ensureLoaded();
+ }
+ 
+ Store::~Store() {
+@@ -1033,7 +1040,8 @@ Entries &Store::list(EntryKind kind) {
+ }
+ 
+ bool Store::ensureLoaded() {
+-	if (!_loaded && (KeepDeletedPersist() || EditHistoryPersist())) {
++	if (!_loaded && (KeepDeletedPersist() || EditHistoryPersist()
++		|| QFileInfo::exists(JournalPath(folder())))) {
+ 		_loaded = true;
+ 		read();
+ 		prune();
+@@ -1142,10 +1150,7 @@ bool Store::readLegacy(const MTP::AuthKeyPtr &key) {
+ }
+ 
+ bool Store::apply(QDataStream &stream) {
+-	auto owner = quint64();
+-	stream >> owner;
+-	if (stream.status() != QDataStream::Ok
+-		|| owner != _session->uniqueId()) {
++	if (!ReadKeptJournalOwner(stream, _session->uniqueId())) {
+ 		return false;
+ 	}
+ 	while (!stream.atEnd()) {
+@@ -1162,8 +1167,11 @@ bool Store::apply(QDataStream &stream) {
+ 		}
+ 		const auto id = FullMsgId(DeserializePeerId(peer), MsgId(msg));
+ 		auto &entries = list(EntryKind(kind));
+-		if (op == quint8(Op::Put)) {
++		if (op == quint8(Op::Put) || op == quint8(Op::PutTimed)) {
+ 			auto entry = Entry();
++			if (!ReadKeptDeadline(stream, op == quint8(Op::PutTimed), entry.deadline)) {
++				return false;
++			}
+ 			auto stamp = qint32();
+ 			auto own = quint8();
+ 			auto appVersion = qint32();
+@@ -1183,6 +1191,9 @@ bool Store::apply(QDataStream &stream) {
+ 			entry.withChat = (own & 2) != 0;
+ 			entry.inferred = (own & 4) != 0;
+ 			entry.expiring = (own & 8) != 0;
++			if (entry.expiring && !entry.deadline) {
++				entry.deadline = ExpiresAt(entry);
++			}
+ 			entry.appVersion = appVersion;
+ 			entry.mediaSize = mediaSize;
+ 			if (id.peer
+@@ -1227,6 +1238,13 @@ void Store::set(EntryKind kind, FullMsgId id, Entry entry) {
+ 	if (!inserted) {
+ 		tally(i->second, -1);
+ 	}
++	if (entry.deadline) {
++		const auto remaining = crl::time(entry.deadline) - base::unixtime::now();
++		const auto delay = std::clamp(remaining * 1000, crl::time(0), kPruneDelay);
++		if (!_pruneTimer.isActive() || _pruneTimer.remainingTime() > delay) {
++			_pruneTimer.callOnce(delay);
++		}
++	}
+ 	i->second = std::move(entry);
+ 	tally(i->second, 1);
+ }
+@@ -1244,6 +1262,10 @@ Entries::iterator Store::erase(EntryKind kind, Entries::iterator i) {
+ 		&_pending,
+ 		QIODevice::WriteOnly | QIODevice::Append);
+ 	WriteKey(Prepared(stream), Op::Remove, kind, i->first);
++	if (i->second.deadline) {
++		_compact = true;
++		_writeTimer.callOnce(0);
++	}
+ 	if (!i->second.media.isEmpty()) {
+ 		_drop.push_back(mediaFolder() + i->second.media);
+ 	}
+@@ -1315,29 +1337,26 @@ void Store::prune() {
+ 		return;
+ 	}
+ 	auto removed = false;
++	const auto retention = Retention();
+ 	const auto now = base::unixtime::now();
+-	for (auto i = begin(_deleted); i != end(_deleted);) {
+-		const auto expires = ExpiresAt(i->second);
+-		if (expires && expires <= now) {
+-			i = erase(EntryKind::Deleted, i);
+-			removed = true;
+-		} else {
+-			++i;
+-		}
+-	}
+-	if (const auto retention = Retention()) {
+-		for (const auto kind : kAllKinds) {
+-			auto &entries = list(kind);
+-			for (auto i = begin(entries); i != end(entries);) {
+-				if (i->second.stamp + retention < now) {
+-					i = erase(kind, i);
+-					removed = true;
+-				} else {
+-					++i;
++	auto next = kPruneDelay;
++	for (const auto kind : kAllKinds) {
++		auto &entries = list(kind);
++		for (auto i = begin(entries); i != end(entries);) {
++			const auto &entry = i->second;
++			if ((retention && crl::time(entry.stamp) + retention < now)
++				|| !CanKeepDeletedUntil(entry.deadline, now, false)) {
++				i = erase(kind, i);
++				removed = true;
++			} else {
++				if (entry.deadline) {
++					next = std::min(next, (crl::time(entry.deadline) - now) * 1000);
+ 				}
++				++i;
+ 			}
+ 		}
+ 	}
++	_pruneTimer.callOnce(next);
+ 	if (_bytes > kSizeLimit) {
+ 		auto order = std::vector<std::tuple<TimeId, EntryKind, FullMsgId>>();
+ 		order.reserve(_deleted.size() + _edits.size() + _threads.size());
+@@ -1402,13 +1421,16 @@ void Store::storeDeleted(
+ 	}
+ 	put(EntryKind::Deleted, id, Entry{
+ 		.stamp = base::unixtime::now(),
++		.deadline = item->ttlDestroyAt(),
+ 		.blob = SerializeDeleted(item),
+ 		.own = own,
+ 		.withChat = withChat,
+ 		.expiring = (item->ttlDestroyAt() != 0),
+ 		.inferred = inferred,
+ 	});
+-	copyMedia(id, item);
++	if (!item->ttlDestroyAt()) {
++		copyMedia(id, item);
++	}
+ 	changed();
+ }
+ 
+@@ -1604,7 +1626,7 @@ std::vector<KeptDeletedRestored> Store::restoreDeleted(
+ 		; i != end(_deleted) && i->first.peer == peer
+ 		; ++i) {
+ 		const auto &[id, entry] = *i;
+-		const auto expires = ExpiresAt(entry);
++		const auto expires = entry.deadline;
+ 		if ((expires && expires <= now) || id.msg < cleared) {
+ 			broken.push_back(id);
+ 			continue;
+@@ -1646,12 +1668,21 @@ void Store::storeEdits(
+ 		return;
+ 	}
+ 	const auto id = item->fullId();
+-	if (record.versions.empty()) {
++	const auto now = base::unixtime::now();
++	auto deadline = item->ttlDestroyAt();
++	const auto existing = _edits.find(id);
++	if (existing != end(_edits) && existing->second.deadline
++		&& (!deadline || existing->second.deadline < deadline)) {
++		deadline = existing->second.deadline;
++	}
++	if (record.versions.empty() || !CanKeepDeletedItem(*item)
++		|| !CanKeepDeletedUntil(deadline, now, false)) {
+ 		forgetEdits(id);
+ 		return;
+ 	}
+ 	put(EntryKind::Edits, id, Entry{
+-		.stamp = base::unixtime::now(),
++		.stamp = now,
++		.deadline = deadline,
+ 		.blob = SerializeEdits(record),
+ 	});
+ 	changed();
+@@ -1679,6 +1710,13 @@ std::optional<KeptEditRecord> Store::restoreEdits(
+ 	if (i == end(_edits)) {
+ 		return std::nullopt;
+ 	}
++	const auto now = base::unixtime::now();
++	const auto deadline = item->ttlDestroyAt();
++	if (!CanKeepDeletedUntil(i->second.deadline, now, false)
++		|| !CanKeepDeletedItem(*item)) {
++		forgetEdits(item->fullId());
++		return std::nullopt;
++	}
+ 	auto result = DeserializeEdits(
+ 		item,
+ 		i->second.blob,
+@@ -1686,6 +1724,11 @@ std::optional<KeptEditRecord> Store::restoreEdits(
+ 	if (!result) {
+ 		erase(EntryKind::Edits, i);
+ 		changed();
++	} else if (deadline && (!i->second.deadline || deadline < i->second.deadline)) {
++		auto entry = i->second;
++		entry.deadline = deadline;
++		put(EntryKind::Edits, item->fullId(), std::move(entry));
++		changed();
+ 	}
+ 	return result;
+ }

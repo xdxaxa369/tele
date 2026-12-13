@@ -1,0 +1,308 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 30 Sep 2026 03:31:34 +0300
+Subject: [PATCH] feat: loop videos in the media viewer
+
+---
+ Telegram/CMakeLists.txt                       |  2 +
+ .../media/view/media_view_overlay_widget.cpp  | 17 ++++
+ .../view/media_view_playback_controls.cpp     |  5 ++
+ .../media/view/media_view_playback_controls.h |  1 +
+ Telegram/SourceFiles/tele/tele_options.cpp    | 24 +++++
+ Telegram/SourceFiles/tele/tele_options.h      |  4 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |  1 +
+ .../SourceFiles/tele/tele_viewer_loop.cpp     | 88 +++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_viewer_loop.h  | 12 +++
+ 9 files changed, 154 insertions(+)
+ create mode 100644 Telegram/SourceFiles/tele/tele_viewer_loop.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_viewer_loop.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 324ef47c9e4ccc4e18a6fb67ed2d276aafa9ea6e..6833cce047f84223ff0b48869b73201c4206f995 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3163,6 +3163,8 @@ PRIVATE
+     tele/tele_username_aliases.h
+     tele/tele_verify_details.cpp
+     tele/tele_verify_details.h
++    tele/tele_viewer_loop.cpp
++    tele/tele_viewer_loop.h
+     tele/tele_view_tl.cpp
+     tele/tele_view_tl.h
+     tele/tele_who_read.cpp
+diff --git a/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp b/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
+index 5a915547ed174ca219613cdd15b129a0e91e5918..e95996c8be726d9420bdd6a05d9ee5850388e567 100644
+--- a/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
++++ b/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
+@@ -5676,6 +5676,19 @@ void OverlayWidget::handleStreamingUpdate(Streaming::Update &&update) {
+ 		updatePlaybackState();
+ 		if (base::take(_ttlDeferredClose) == _displayGeneration) {
+ 			close();
++		} else if (_streamed
++			&& _streamed->controls
++			&& _streamed->withSound
++			&& Tele::ViewerLoop()) {
++			const auto created = _streamedCreated;
++			crl::on_main(_widget, [=] {
++				if (_streamed
++					&& _streamedCreated == created
++					&& _streamed->instance.player().finished()) {
++					_streamingStartPaused = false;
++					restartAtSeekPosition(0);
++				}
++			});
+ 		}
+ 	});
+ }
+@@ -7845,6 +7858,10 @@ void OverlayWidget::handleKeyPress(not_null<QKeyEvent*> e) {
+ 			activateControls();
+ 			seekRelativeTime(kSeekTimeMsLong);
+ 			return;
++		} else if (key == Qt::Key_R && _streamed->controls) {
++			activateControls();
++			Tele::SetViewerLoop(!Tele::ViewerLoop());
++			return;
+ 		} else if ((key == Qt::Key_Period || key == Qt::Key_Comma)
+ 			&& _streamed->instance.player().paused()) {
+ 			if (e->isAutoRepeat()
+diff --git a/Telegram/SourceFiles/media/view/media_view_playback_controls.cpp b/Telegram/SourceFiles/media/view/media_view_playback_controls.cpp
+index b84da9497f2aa137640449afa57f76421b61d3d1..eb4a670f88d74479dcfffebbfd0d5c493e930ead 100644
+--- a/Telegram/SourceFiles/media/view/media_view_playback_controls.cpp
++++ b/Telegram/SourceFiles/media/view/media_view_playback_controls.cpp
+@@ -20,6 +20,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/cached_round_corners.h"
+ 
+ #include "styles/style_media_view.h"
++#include "tele/tele_viewer_loop.h"
+ 
+ namespace Media {
+ namespace View {
+@@ -44,6 +45,7 @@ PlaybackControls::PlaybackControls(
+ , _speedToggle((_speedControllable || !_qualitiesList.empty())
+ 	? object_ptr<Player::SettingsButton>(this, st::mediaviewSpeedButton)
+ 	: nullptr)
++, _loopToggle(Tele::AddViewerLoopButton(this))
+ , _fullScreenToggle(this, st::mediaviewFullScreenButton)
+ , _pictureInPicture(this, st::mediaviewPipButton)
+ , _playedAlready(this, st::mediaviewPlayProgressLabel)
+@@ -498,6 +500,8 @@ void PlaybackControls::resizeEvent(QResizeEvent *e) {
+ 		_speedToggle->moveToRight(right, st::mediaviewButtonsTop);
+ 		right += _speedToggle->width() + st::mediaviewPipButtonSkip;
+ 	}
++	_loopToggle->moveToRight(right, st::mediaviewButtonsTop);
++	right += _loopToggle->width() + st::mediaviewPipButtonSkip;
+ 	_pictureInPicture->moveToRight(right, st::mediaviewButtonsTop);
+ 	right += _pictureInPicture->width() + st::mediaviewFullScreenButtonSkip;
+ 	_fullScreenToggle->moveToRight(right, st::mediaviewButtonsTop);
+@@ -554,6 +558,7 @@ bool PlaybackControls::dragging() const {
+ 		|| _playPauseResume->isOver()
+ 		|| _volumeToggle->isOver()
+ 		|| (_speedToggle && _speedToggle->isOver())
++		|| _loopToggle->isOver()
+ 		|| _fullScreenToggle->isOver()
+ 		|| _pictureInPicture->isOver()
+ 		|| hasMenu();
+diff --git a/Telegram/SourceFiles/media/view/media_view_playback_controls.h b/Telegram/SourceFiles/media/view/media_view_playback_controls.h
+index f0ccd51bbd200559838a88253017df08a81424dc..822a0bba4b998fdb86008c24a5b352c185463b00 100644
+--- a/Telegram/SourceFiles/media/view/media_view_playback_controls.h
++++ b/Telegram/SourceFiles/media/view/media_view_playback_controls.h
+@@ -135,6 +135,7 @@ private:
+ 	object_ptr<Ui::IconButton> _volumeToggle;
+ 	object_ptr<Ui::MediaSlider> _volumeController;
+ 	object_ptr<Player::SettingsButton> _speedToggle;
++	const not_null<Ui::IconButton*> _loopToggle;
+ 	object_ptr<Ui::IconButton> _fullScreenToggle;
+ 	object_ptr<Ui::IconButton> _pictureInPicture;
+ 	object_ptr<Ui::LabelSimple> _playedAlready;
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index dc94d26c1da76b85bf52f96eaa252cb5b43366de..7d1c92257c63d372d2b9780a788b4d863a27f2a7 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -122,6 +122,7 @@ const char kOptionHideFolderCounters[] = "tele-hide-folder-counters";
+ const char kOptionHideAppCounter[] = "tele-hide-app-counter";
+ const char kOptionCounterSkipArchive[] = "tele-counter-skip-archive";
+ const char kOptionUncountedAccounts[] = "tele-uncounted-accounts";
++const char kOptionViewerLoop[] = "tele-viewer-loop";
+ 
+ namespace {
+ 
+@@ -836,6 +837,11 @@ base::options::option<QString> UncountedAccountsOption({
+ 	.description = "Accounts left out of the app's unread count.",
+ });
+ 
++base::options::toggle ViewerLoopOption({
++	.id = kOptionViewerLoop,
++	.name = "Loop videos",
++});
++
+ void MigrateHideCalls() {
+ 	if (!HideCallsOption.value()) {
+ 		return;
+@@ -1781,4 +1787,22 @@ rpl::producer<> UncountedAccountsChanges() {
+ 	return UncountedAccountsOption.changes();
+ }
+ 
++bool ViewerLoop() {
++	return ViewerLoopOption.value();
++}
++
++void SetViewerLoop(bool enabled) {
++	ViewerLoopOption.set(enabled);
++}
++
++rpl::producer<bool> ViewerLoopValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(
++		ViewerLoopOption.changes()
++	) | rpl::map([] {
++		return ViewerLoopOption.value();
++	});
++}
++
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 7790618a4a22e21a14b286785e3a193af4c93f16..f479bf9c0762c7edacee53f2491b4688accedd08 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -118,6 +118,7 @@ extern const char kOptionHideFolderCounters[];
+ extern const char kOptionHideAppCounter[];
+ extern const char kOptionCounterSkipArchive[];
+ extern const char kOptionUncountedAccounts[];
++extern const char kOptionViewerLoop[];
+ 
+ [[nodiscard]] bool HideStories();
+ [[nodiscard]] bool InvisibleStories();
+@@ -305,5 +306,8 @@ void SetDockedGrid(bool enabled);
+ [[nodiscard]] QString UncountedAccounts();
+ void SetUncountedAccounts(const QString &value);
+ [[nodiscard]] rpl::producer<> UncountedAccountsChanges();
++[[nodiscard]] bool ViewerLoop();
++void SetViewerLoop(bool enabled);
++[[nodiscard]] rpl::producer<bool> ViewerLoopValue();
+ 
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 5a251806e5ddae15bcda6935b13ab24adaa18033..11f1688351be85b2428dda3140e9a86c90fe8c6d 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -219,6 +219,7 @@ struct Spec {
+ 		Internal("tele-hide-calls"),
+ 		Internal("tele-open-links-in-apps"),
+ 		Internal(kOptionShotView),
++		Internal(kOptionViewerLoop),
+ 	};
+ 	return result;
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_viewer_loop.cpp b/Telegram/SourceFiles/tele/tele_viewer_loop.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..7a09154ec88e1e22432e18d2ef88d327c758ae46
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_viewer_loop.cpp
+@@ -0,0 +1,88 @@
++#include "tele/tele_viewer_loop.h"
++
++#include "tele/tele_lowercase.h"
++#include "tele/tele_options.h"
++#include "ui/effects/animation_value.h"
++#include "ui/ui_utility.h"
++#include "ui/widgets/buttons.h"
++#include "ui/widgets/tooltip.h"
++#include "styles/style_media_player.h"
++#include "styles/style_media_view.h"
++
++namespace Tele {
++namespace {
++
++class LoopButton final
++	: public Ui::IconButton
++	, public Ui::AbstractTooltipShower {
++public:
++	explicit LoopButton(QWidget *parent);
++
++	QString tooltipText() const override;
++	QPoint tooltipPos() const override;
++	bool tooltipWindowActive() const override;
++
++protected:
++	void paintEvent(QPaintEvent *e) override;
++	void onStateChanged(State was, StateChangeSource source) override;
++
++};
++
++LoopButton::LoopButton(QWidget *parent)
++: IconButton(parent, st::mediaviewPipButton) {
++	setClickedCallback([] {
++		SetViewerLoop(!ViewerLoop());
++	});
++	ViewerLoopValue(
++	) | rpl::on_next([=] {
++		update();
++	}, lifetime());
++}
++
++QString LoopButton::tooltipText() const {
++	return Lower(u"Loop"_q);
++}
++
++QPoint LoopButton::tooltipPos() const {
++	return QCursor::pos();
++}
++
++bool LoopButton::tooltipWindowActive() const {
++	return Ui::AppInFocus() && Ui::InFocusChain(window());
++}
++
++void LoopButton::paintEvent(QPaintEvent *e) {
++	auto p = QPainter(this);
++	paintRipple(p, st().rippleAreaPosition);
++	const auto color = ViewerLoop()
++		? st::mediaviewTextLinkFg->c
++		: anim::color(
++			st::mediaviewPlaybackIconFg,
++			st::mediaviewPlaybackIconFgOver,
++			iconOverOpacity());
++	st::mediaPlayerRepeatButton.icon.paint(
++		p,
++		st().iconPosition,
++		width(),
++		color);
++}
++
++void LoopButton::onStateChanged(State was, StateChangeSource source) {
++	IconButton::onStateChanged(was, source);
++	const auto over = isOver();
++	if (over != static_cast<bool>(was & StateFlag::Over)) {
++		if (over) {
++			Ui::Tooltip::Show(1000, this);
++		} else {
++			Ui::Tooltip::Hide();
++		}
++	}
++}
++
++} // namespace
++
++not_null<Ui::IconButton*> AddViewerLoopButton(not_null<QWidget*> parent) {
++	return Ui::CreateChild<LoopButton>(parent.get());
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_viewer_loop.h b/Telegram/SourceFiles/tele/tele_viewer_loop.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..bc29381452630261d2e99cd69713f616ed983d1e
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_viewer_loop.h
+@@ -0,0 +1,12 @@
++#pragma once
++
++namespace Ui {
++class IconButton;
++} // namespace Ui
++
++namespace Tele {
++
++[[nodiscard]] not_null<Ui::IconButton*> AddViewerLoopButton(
++	not_null<QWidget*> parent);
++
++} // namespace Tele

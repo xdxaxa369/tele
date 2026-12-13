@@ -1,0 +1,202 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sat, 12 Dec 2026 17:08:14 +0300
+Subject: [PATCH] fix: bot commands picked with docked media keep the media
+
+---
+ .../chat_helpers/field_autocomplete.cpp       |  4 ++
+ .../chat_helpers/field_autocomplete.h         |  1 +
+ .../SourceFiles/history/history_widget.cpp    |  6 +++
+ .../history_view_compose_controls.cpp         |  6 +++
+ .../SourceFiles/tele/tele_docked_media.cpp    | 38 +++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_docked_media.h |  4 ++
+ Telegram/SourceFiles/tele/tele_shortcuts.cpp  |  8 ++++
+ Telegram/SourceFiles/tele/tele_shortcuts.h    |  3 ++
+ 8 files changed, 70 insertions(+)
+
+diff --git a/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp b/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp
+index 3d6ec902ac38dc7a87878819dc3c59163fe96547..14f399ca997010239d75c05c354247a2aa976fa8 100644
+--- a/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp
++++ b/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp
+@@ -2159,6 +2159,7 @@ void InitFieldAutocomplete(
+ 		}
+ 	}, raw->lifetime());
+ 
++	const auto sendComposedCommand = descriptor.sendComposedCommand;
+ 	const auto sendCommand = descriptor.sendBotCommand;
+ 	const auto setText = descriptor.setText;
+ 
+@@ -2194,6 +2195,9 @@ void InitFieldAutocomplete(
+ 				field,
+ 				data.command)) {
+ 		} else if (!shortcut) {
++			if (sendComposedCommand && sendComposedCommand(data.command)) {
++				return;
++			}
+ 			sendCommand(data.command);
+ 			setText(
+ 				field->getTextWithTagsPart(field->textCursor().position()));
+diff --git a/Telegram/SourceFiles/chat_helpers/field_autocomplete.h b/Telegram/SourceFiles/chat_helpers/field_autocomplete.h
+index f4ffff0d1f55a0afa254a24d4719df63a1f6463e..378640728b8f5186c398c5ce7b882baa083b3a85 100644
+--- a/Telegram/SourceFiles/chat_helpers/field_autocomplete.h
++++ b/Telegram/SourceFiles/chat_helpers/field_autocomplete.h
+@@ -220,6 +220,7 @@ struct FieldAutocompleteDescriptor {
+ 	Fn<void()> stickerChoosing;
+ 	Fn<void(FileChosen&&)> stickerChosen;
+ 	Fn<void(TextWithTags)> setText;
++	Fn<bool(QString)> sendComposedCommand;
+ 	Fn<void(QString)> sendBotCommand;
+ 	Fn<void(QString)> processShortcut;
+ 	Fn<bool(int)> moderateKeyActivateCallback;
+diff --git a/Telegram/SourceFiles/history/history_widget.cpp b/Telegram/SourceFiles/history/history_widget.cpp
+index fb58b419df8167e6e3e531f4d5d79ed38df657e9..c43f0b4b7d0f54f8cc45ccffbe9beb5f0a0aa0ff 100644
+--- a/Telegram/SourceFiles/history/history_widget.cpp
++++ b/Telegram/SourceFiles/history/history_widget.cpp
+@@ -2411,6 +2411,12 @@ void HistoryWidget::initFieldAutocomplete() {
+ 			fileChosen(std::move(data));
+ 		},
+ 		.setText = [=](TextWithTags text) { if (_peer) setFieldText(text); },
++		.sendComposedCommand = [=](QString command) {
++			return _teleDocked && _teleDocked->sendCommand(
++				command,
++				_replyTo.replying(),
++				[=] { send({}); });
++		},
+ 		.sendBotCommand = [=](QString command) {
+ 			if (_peer) {
+ 				sendBotCommand({ _peer, command, FullMsgId(), replyTo() });
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
+index 7425152e865525a01eb4ae9a6ed4863612bd9261..e8354cb022fde3c2cf419d306af445aea8395c8e 100644
+--- a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
++++ b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
+@@ -3756,6 +3756,12 @@ void ComposeControls::initFieldAutocomplete() {
+ 			_fileChosen.fire(std::move(data));
+ 		},
+ 		.setText = [=](TextWithTags text) { setText(text); },
++		.sendComposedCommand = [=](QString command) {
++			return _teleDocked && _teleDocked->sendCommand(
++				command,
++				replyingToMessage().replying(),
++				[=] { _sendCustomRequests.fire({}); });
++		},
+ 		.sendBotCommand = [=](QString command) {
+ 			_sendCommandRequests.fire_copy(command);
+ 		},
+diff --git a/Telegram/SourceFiles/tele/tele_docked_media.cpp b/Telegram/SourceFiles/tele/tele_docked_media.cpp
+index b3a1f0542682f36d2699cf3562c0ca3e57fff52a..86b33486cded81c7b851ecb1706c916062e1d204 100644
+--- a/Telegram/SourceFiles/tele/tele_docked_media.cpp
++++ b/Telegram/SourceFiles/tele/tele_docked_media.cpp
+@@ -44,6 +44,7 @@
+ #include "menu/menu_send.h"
+ #include "storage/localimageloader.h"
+ #include "storage/storage_media_prepare.h"
++#include "tele/scripting/tele_script_hooks.h"
+ #include "tele/tele_audio_voice.h"
+ #include "tele/tele_drafts_compose.h"
+ #include "tele/tele_gif_video.h"
+@@ -51,6 +52,7 @@
+ #include "tele/tele_notices.h"
+ #include "tele/tele_options.h"
+ #include "tele/tele_send_files.h"
++#include "tele/tele_shortcuts.h"
+ #include "tele/tele_sticker_captions.h"
+ #include "tele/tele_translations.h"
+ #include "tele/tele_upload_edit.h"
+@@ -2545,6 +2547,21 @@ struct DockedCallbacks {
+ 	return result;
+ }
+ 
++[[nodiscard]] bool LocalCommand(
++		not_null<PeerData*> peer,
++		const QString &command) {
++	if (command.contains('@')) {
++		return false;
++	}
++	const auto name = command.mid(1);
++	for (const auto &row : Scripting::ScriptCommands(peer)) {
++		if (!row.name.compare(name, Qt::CaseInsensitive)) {
++			return true;
++		}
++	}
++	return MatchesShortcutByName(peer, command);
++}
++
+ } // namespace
+ 
+ class DockedTray final
+@@ -4351,6 +4368,27 @@ bool ComposeDocked::addSticker(not_null<DocumentData*> document) {
+ 	return true;
+ }
+ 
++bool ComposeDocked::sendCommand(
++		const QString &command,
++		bool replying,
++		Fn<void()> submit) {
++	if (!hasFiles()) {
++		const auto thread = (replying && DockedAttachments())
++			? _thread()
++			: nullptr;
++		if (!thread || LocalCommand(thread->peer(), command)) {
++			return false;
++		}
++	}
++	if (!_field->textCursor().atEnd()) {
++		_field->insertTag(command);
++	} else {
++		_field->setTextWithTags({ command });
++		submit();
++	}
++	return true;
++}
++
+ bool ComposeDocked::send(Api::SendOptions options) {
+ 	if (!shown() || !_send) {
+ 		return false;
+diff --git a/Telegram/SourceFiles/tele/tele_docked_media.h b/Telegram/SourceFiles/tele/tele_docked_media.h
+index e752ea538d5adb6d98567075f4284555760a4821..b9721d618dbc597fac8e048f8fc0b748546d839f 100644
+--- a/Telegram/SourceFiles/tele/tele_docked_media.h
++++ b/Telegram/SourceFiles/tele/tele_docked_media.h
+@@ -74,6 +74,10 @@ public:
+ 	bool add(Ui::PreparedList &list);
+ 	bool addSticker(not_null<DocumentData*> document);
+ 	bool send(Api::SendOptions options);
++	bool sendCommand(
++		const QString &command,
++		bool replying,
++		Fn<void()> submit);
+ 	[[nodiscard]] bool hasFiles() const;
+ 	[[nodiscard]] int height();
+ 	void move(int width, int bottom);
+diff --git a/Telegram/SourceFiles/tele/tele_shortcuts.cpp b/Telegram/SourceFiles/tele/tele_shortcuts.cpp
+index 4d9cc6e35a2a127e612b1960b3f868b8675e48b6..062e78861c91ab5c814c06b4cd761bdb97f67da6 100644
+--- a/Telegram/SourceFiles/tele/tele_shortcuts.cpp
++++ b/Telegram/SourceFiles/tele/tele_shortcuts.cpp
+@@ -639,6 +639,14 @@ bool ShortcutsInChat(
+ 		&& GroupShortcutsAllowed(chat, channel);
+ }
+ 
++bool MatchesShortcutByName(
++		not_null<PeerData*> peer,
++		const QString &command) {
++	return QuickRepliesByName()
++		&& ShortcutsForPeer(peer)
++		&& !ShortcutNameIn(peer, command).isEmpty();
++}
++
+ bool SendShortcutByName(
+ 		Ui::InputField *field,
+ 		not_null<PeerData*> peer,
+diff --git a/Telegram/SourceFiles/tele/tele_shortcuts.h b/Telegram/SourceFiles/tele/tele_shortcuts.h
+index 642ebc46348a7e2ecf3da149a8f3e58f52fd0959..6b0ebd9dd992d5ae5aa4ab66b726c8421abe5fac 100644
+--- a/Telegram/SourceFiles/tele/tele_shortcuts.h
++++ b/Telegram/SourceFiles/tele/tele_shortcuts.h
+@@ -35,6 +35,9 @@ void MarkShortcutsActionable(
+ 	std::shared_ptr<ChatHelpers::Show> show,
+ 	Api::SendAction action,
+ 	BusinessShortcutId id);
++[[nodiscard]] bool MatchesShortcutByName(
++	not_null<PeerData*> peer,
++	const QString &command);
+ [[nodiscard]] bool SendShortcutByName(
+ 	Ui::InputField *field,
+ 	not_null<PeerData*> peer,

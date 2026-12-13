@@ -1,0 +1,338 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Tue, 6 Oct 2026 18:38:54 +0300
+Subject: [PATCH] feat: send quick replies by their exact name
+
+---
+ .../chat_helpers/field_autocomplete.cpp       |  3 +-
+ .../SourceFiles/history/history_widget.cpp    |  2 +
+ .../view/history_view_chat_section.cpp        |  5 ++
+ .../SourceFiles/settings/settings_tele.cpp    |  4 +
+ Telegram/SourceFiles/tele/tele_options.cpp    | 11 +++
+ Telegram/SourceFiles/tele/tele_options.h      |  2 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |  1 +
+ Telegram/SourceFiles/tele/tele_shortcuts.cpp  | 87 ++++++++++++++++++-
+ Telegram/SourceFiles/tele/tele_shortcuts.h    | 35 +++++++-
+ 9 files changed, 147 insertions(+), 3 deletions(-)
+
+diff --git a/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp b/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp
+index a4336642028867387b28ad5db0aa6dc7ba6c8de9..ca7db8346a280b588e8cb68811d7130dc25f960c 100644
+--- a/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp
++++ b/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp
+@@ -832,6 +832,7 @@ void FieldAutocomplete::updateFiltered(bool resetScroll) {
+ 			}
+ 			if (int(brows.size()) > from) {
+ 				brows.insert(begin(brows) + from, { .user = self }); // Edit.
++				Tele::PreferExactShortcut(brows, from, _filter);
+ 			}
+ 		}
+ 	}
+@@ -2113,7 +2114,7 @@ void InitFieldAutocomplete(
+ 		? &peer->owner().shortcutMessages()
+ 		: nullptr;
+ 	if (processShortcut) {
+-		Tele::MarkShortcutsActionable(raw);
++		Tele::MarkShortcutsActionable(raw, field, processShortcut);
+ 	}
+ 	raw->botCommandChosen(
+ 	) | rpl::on_next([=](FieldAutocomplete::BotCommandChosen data) {
+diff --git a/Telegram/SourceFiles/history/history_widget.cpp b/Telegram/SourceFiles/history/history_widget.cpp
+index 728eb0a21846d4672f600ebcc65ae6f101e62956..551487c29b47b0d0b046629dacbaec9a0d312027 100644
+--- a/Telegram/SourceFiles/history/history_widget.cpp
++++ b/Telegram/SourceFiles/history/history_widget.cpp
+@@ -6256,6 +6256,8 @@ void HistoryWidget::send(Api::SendOptions options, bool withAiStyle) {
+ 	} else if (const auto page = shownRichMessage()) {
+ 		sendRichDraft(page, options);
+ 		return;
++	} else if (Tele::SendShortcutByName(_field, _peer, options)) {
++		return;
+ 	}
+ 	if (!options.scheduled) {
+ 		auto action = Api::SendAction(_history, options);
+diff --git a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp b/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
+index cf0b2eccf0b8ba237e1000965fc542ec0e2d771e..3338bb72f5b6af1ea64b35febd34a6d7ae3eb3f3 100644
+--- a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
+@@ -2523,6 +2523,11 @@ void ChatWidget::send(Api::SendOptions options) {
+ 	} else if (const auto page = _composeControls->shownRichMessage()) {
+ 		sendRichDraft(page, options);
+ 		return;
++	} else if (Tele::SendShortcutByName(
++			_composeControls->fieldForMention(),
++			_peer,
++			options)) {
++		return;
+ 	}
+ 	if (!options.scheduled) {
+ 		auto message = Api::MessageToSend(prepareSendAction(options));
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 3db65b10e2f1760da4bfead5719b7da9e6afad68..fb31d179f640cb12f1a5757150b790c368dafa33 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -2899,6 +2899,10 @@ void FillChats(SectionBuilder &builder) {
+ 		::Tele::kOptionNoAi,
+ 		{ u"cocoon"_q, u"summary"_q, u"compose"_q, u"style"_q });
+ 	AddOptionToggle(builder, ::Tele::kOptionGroupQuickReplies);
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionQuickRepliesByName,
++		{ u"shortcut"_q, u"macro"_q, u"business"_q });
+ 	AddOptionToggle(
+ 		builder,
+ 		::Tele::kOptionRegexSearch,
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 6f12fdad52c6cbcbd465c8a2d761b0567caff386..e6bf91e23177249f19e41374e0845c3bb2d7b3da 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -25,6 +25,7 @@ const char kOptionChangelogShown[] = "tele-changelog-shown";
+ const char kOptionChangelogAccounts[] = "tele-changelog-accounts";
+ const char kOptionKnownSettings[] = "tele-known-settings";
+ const char kOptionGroupQuickReplies[] = "tele-group-quick-replies";
++const char kOptionQuickRepliesByName[] = "tele-quick-replies-by-name";
+ const char kOptionRegexSearch[] = "tele-regex-search";
+ const char kOptionBubbleBadges[] = "tele-bubble-badges";
+ const char kOptionHideCalls[] = "tele-hide-calls";
+@@ -350,6 +351,12 @@ base::options::toggle GroupQuickRepliesOption({
+ 	.description = "Sent as ordinary messages, without keyboards and effects.",
+ });
+ 
++base::options::toggle QuickRepliesByNameOption({
++	.id = kOptionQuickRepliesByName,
++	.name = "Send quick replies by name",
++	.description = "A message that is exactly /name sends that quick reply.",
++});
++
+ base::options::toggle RegexSearchOption({
+ 	.id = kOptionRegexSearch,
+ 	.name = "Regex search in chats",
+@@ -1688,6 +1695,10 @@ bool GroupQuickReplies() {
+ 	return GroupQuickRepliesOption.value();
+ }
+ 
++bool QuickRepliesByName() {
++	return QuickRepliesByNameOption.value();
++}
++
+ bool RegexSearchInChats() {
+ 	return RegexSearchOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 71c11d9b8f7753ec5e8c3545e84d4510d5498a8e..f9a2414f00f41a64f7f781c318113456f8c91703 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -21,6 +21,7 @@ extern const char kOptionChangelogShown[];
+ extern const char kOptionChangelogAccounts[];
+ extern const char kOptionKnownSettings[];
+ extern const char kOptionGroupQuickReplies[];
++extern const char kOptionQuickRepliesByName[];
+ extern const char kOptionRegexSearch[];
+ extern const char kOptionBubbleBadges[];
+ extern const char kOptionCallButton[];
+@@ -242,6 +243,7 @@ void SetChangelogAccounts(const QString &value);
+ [[nodiscard]] QString KnownSettings();
+ void SetKnownSettings(const QString &value);
+ [[nodiscard]] bool GroupQuickReplies();
++[[nodiscard]] bool QuickRepliesByName();
+ [[nodiscard]] bool RegexSearchInChats();
+ [[nodiscard]] rpl::producer<bool> RegexSearchInChatsValue();
+ [[nodiscard]] bool BubbleBadges();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 3a578e3fe688069c09a45d87ed9394e3946b31f5..4fbb0d337952e8e0562ccdec51f62fb50dcea417 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -116,6 +116,7 @@ struct Spec {
+ 		Toggle(kOptionAutoUpdate),
+ 		Toggle(kOptionShowChangelog),
+ 		Toggle(kOptionGroupQuickReplies),
++		Toggle(kOptionQuickRepliesByName),
+ 		Toggle(kOptionRegexSearch),
+ 		Toggle(kOptionBubbleBadges),
+ 		Toggle(kOptionLowercase),
+diff --git a/Telegram/SourceFiles/tele/tele_shortcuts.cpp b/Telegram/SourceFiles/tele/tele_shortcuts.cpp
+index 6abf6e0dfaff8eb7f6378f884c110060203d1141..4d9cc6e35a2a127e612b1960b3f868b8675e48b6 100644
+--- a/Telegram/SourceFiles/tele/tele_shortcuts.cpp
++++ b/Telegram/SourceFiles/tele/tele_shortcuts.cpp
+@@ -22,6 +22,7 @@
+ #include "data/data_photo.h"
+ #include "data/data_poll.h"
+ #include "data/data_session.h"
++#include "data/data_user.h"
+ #include "data/data_todo_list.h"
+ #include "history/history.h"
+ #include "history/history_item.h"
+@@ -34,6 +35,7 @@
+ #include "tele/tele_notices.h"
+ #include "tele/tele_options.h"
+ #include "ui/image/image_location.h"
++#include "ui/widgets/fields/input_field.h"
+ 
+ namespace Tele {
+ namespace {
+@@ -568,10 +570,65 @@ void SendItems(
+ 		&& !channel->starsPerMessageChecked();
+ }
+ 
++struct ShortcutSender {
++	const QObject *autocomplete = nullptr;
++	Fn<void(QString)> process;
++};
++
++[[nodiscard]] base::flat_map<const QObject*, ShortcutSender> &Senders() {
++	static auto result = base::flat_map<const QObject*, ShortcutSender>();
++	return result;
++}
++
++[[nodiscard]] bool ShortcutsForPeer(not_null<PeerData*> peer) {
++	if (const auto user = peer->asUser()) {
++		return !user->isBot() && !user->starsPerMessageChecked();
++	}
++	return GroupShortcutsAllowed(peer->asChat(), peer->asChannel());
++}
++
++[[nodiscard]] QString ShortcutNameIn(
++		not_null<PeerData*> peer,
++		const QString &text) {
++	const auto trimmed = text.trimmed();
++	if (trimmed.size() < 2
++		|| trimmed[0] != '/'
++		|| ranges::any_of(trimmed, [](QChar ch) { return ch.isSpace(); })) {
++		return QString();
++	}
++	const auto name = trimmed.mid(1);
++	const auto &list = peer->owner().shortcutMessages().shortcuts().list;
++	for (const auto &[id, shortcut] : list) {
++		if (shortcut.count > 0
++			&& !shortcut.name.compare(name, Qt::CaseInsensitive)) {
++			return shortcut.name;
++		}
++	}
++	return QString();
++}
++
+ } // namespace
+ 
+-void MarkShortcutsActionable(not_null<QObject*> autocomplete) {
++void MarkShortcutsActionable(
++		not_null<QObject*> autocomplete,
++		not_null<Ui::InputField*> field,
++		Fn<void(QString)> process) {
+ 	autocomplete->setProperty(kActionableProperty, true);
++	const auto key = static_cast<const QObject*>(field.get());
++	const auto source = static_cast<const QObject*>(autocomplete.get());
++	Senders()[key] = { .autocomplete = source, .process = std::move(process) };
++	const auto forget = [=](bool always) {
++		const auto i = Senders().find(key);
++		if (i != end(Senders()) && (always || i->second.autocomplete == source)) {
++			Senders().erase(i);
++		}
++	};
++	QObject::connect(autocomplete, &QObject::destroyed, [=] {
++		forget(false);
++	});
++	QObject::connect(field, &QObject::destroyed, [=] {
++		forget(true);
++	});
+ }
+ 
+ bool ShortcutsInChat(
+@@ -582,6 +639,34 @@ bool ShortcutsInChat(
+ 		&& GroupShortcutsAllowed(chat, channel);
+ }
+ 
++bool SendShortcutByName(
++		Ui::InputField *field,
++		not_null<PeerData*> peer,
++		const Api::SendOptions &options) {
++	if (!field
++		|| !QuickRepliesByName()
++		|| options.scheduled
++		|| options.scheduleRepeatPeriod
++		|| options.shortcutId
++		|| options.ttlSeconds
++		|| options.welcomeTemplate
++		|| !ShortcutsForPeer(peer)) {
++		return false;
++	}
++	const auto i = Senders().find(field);
++	if (i == end(Senders()) || !i->second.process) {
++		return false;
++	}
++	const auto name = ShortcutNameIn(peer, field->getLastText());
++	if (name.isEmpty()) {
++		return false;
++	}
++	const auto process = i->second.process;
++	field->setCursorPosition(field->getLastText().size());
++	process(name);
++	return true;
++}
++
+ bool SendShortcut(
+ 		std::shared_ptr<ChatHelpers::Show> show,
+ 		Api::SendAction action,
+diff --git a/Telegram/SourceFiles/tele/tele_shortcuts.h b/Telegram/SourceFiles/tele/tele_shortcuts.h
+index b9a8b340173be5debf736c739b3ef5dba6e412b0..642ebc46348a7e2ecf3da149a8f3e58f52fd0959 100644
+--- a/Telegram/SourceFiles/tele/tele_shortcuts.h
++++ b/Telegram/SourceFiles/tele/tele_shortcuts.h
+@@ -1,21 +1,31 @@
+ #pragma once
+ 
+ #include "data/data_msg_id.h"
++#include "tele/tele_options.h"
+ 
+ class ChatData;
+ class ChannelData;
++class PeerData;
+ 
+ namespace Api {
+ struct SendAction;
++struct SendOptions;
+ } // namespace Api
+ 
+ namespace ChatHelpers {
+ class Show;
+ } // namespace ChatHelpers
+ 
++namespace Ui {
++class InputField;
++} // namespace Ui
++
+ namespace Tele {
+ 
+-void MarkShortcutsActionable(not_null<QObject*> autocomplete);
++void MarkShortcutsActionable(
++	not_null<QObject*> autocomplete,
++	not_null<Ui::InputField*> field,
++	Fn<void(QString)> process);
+ [[nodiscard]] bool ShortcutsInChat(
+ 	not_null<const QObject*> autocomplete,
+ 	ChatData *chat,
+@@ -25,5 +35,28 @@ void MarkShortcutsActionable(not_null<QObject*> autocomplete);
+ 	std::shared_ptr<ChatHelpers::Show> show,
+ 	Api::SendAction action,
+ 	BusinessShortcutId id);
++[[nodiscard]] bool SendShortcutByName(
++	Ui::InputField *field,
++	not_null<PeerData*> peer,
++	const Api::SendOptions &options);
++
++template <typename Rows>
++void PreferExactShortcut(Rows &rows, int from, const QString &filter) {
++	if (!QuickRepliesByName()
++		|| filter.isEmpty()
++		|| from < 0
++		|| from + 1 >= int(rows.size())) {
++		return;
++	}
++	const auto first = begin(rows) + from + 1;
++	const auto exact = std::find_if(first, end(rows), [&](const auto &row) {
++		return !row.command.compare(filter, Qt::CaseInsensitive);
++	});
++	if (exact == end(rows)) {
++		return;
++	}
++	std::rotate(first, exact, exact + 1);
++	std::rotate(begin(rows), begin(rows) + from, end(rows));
++}
+ 
+ } // namespace Tele

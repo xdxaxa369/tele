@@ -1,0 +1,154 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 6 Dec 2026 05:07:31 +0300
+Subject: [PATCH] feat: accept updates from gettele/desktop too
+
+---
+ Telegram/CMakeLists.txt                         |  2 ++
+ Telegram/SourceFiles/tele/tele_changelog.cpp    |  3 ++-
+ .../SourceFiles/tele/tele_changelog_history.cpp |  6 +++---
+ Telegram/SourceFiles/tele/tele_repo.cpp         | 17 +++++++++++++++++
+ Telegram/SourceFiles/tele/tele_repo.h           |  7 +++++++
+ Telegram/SourceFiles/tele/tele_updater.cpp      |  5 ++---
+ 6 files changed, 33 insertions(+), 7 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_repo.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_repo.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 28fb8c8a977f19a84758eb1f49772c222f15bb1c..c5dcd414b166aac7d3fc3e9e9df08066bffd22d6 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3428,6 +3428,8 @@ PRIVATE
+     tele/tele_regex_search.h
+     tele/tele_remove_mine.cpp
+     tele/tele_remove_mine.h
++    tele/tele_repo.cpp
++    tele/tele_repo.h
+     tele/tele_restrict.cpp
+     tele/tele_restrict.h
+     tele/tele_rich_quote.cpp
+diff --git a/Telegram/SourceFiles/tele/tele_changelog.cpp b/Telegram/SourceFiles/tele/tele_changelog.cpp
+index 4d527583fe6f34a3a9d1ae3ecdd5e20c5ca37e72..c44d3a60e667093ea496a5fabe9f6c90742e0ee0 100644
+--- a/Telegram/SourceFiles/tele/tele_changelog.cpp
++++ b/Telegram/SourceFiles/tele/tele_changelog.cpp
+@@ -16,6 +16,7 @@
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_new_settings.h"
+ #include "tele/tele_options.h"
++#include "tele/tele_repo.h"
+ #include "ui/basic_click_handlers.h"
+ #include "ui/layers/generic_box.h"
+ #include "ui/text/text.h"
+@@ -200,7 +201,7 @@ void ShowFallback(
+ 		result.title = u"tele %1"_q.arg(BuildNumber());
+ 	}
+ 	result.url = object.value(u"url"_q).toString();
+-	if (!result.url.startsWith(QString::fromLatin1(kReleasesPrefix))) {
++	if (!IsRepoUrl(result.url, u"releases/")) {
+ 		result.url = QString::fromLatin1(kReleasesPrefix)
+ 			+ u"tag/"_q
+ 			+ Tag();
+diff --git a/Telegram/SourceFiles/tele/tele_changelog_history.cpp b/Telegram/SourceFiles/tele/tele_changelog_history.cpp
+index 4b25ebaf3dfdc91225906f4dd6f7409872775ad9..e2de8c37f04add89d619883756c5ddd7f4c73ea5 100644
+--- a/Telegram/SourceFiles/tele/tele_changelog_history.cpp
++++ b/Telegram/SourceFiles/tele/tele_changelog_history.cpp
+@@ -2,6 +2,7 @@
+ 
+ #include "settings.h"
+ #include "tele/tele_launch_flags.h"
++#include "tele/tele_repo.h"
+ #include "tele/tele_updater.h"
+ 
+ #include <QtCore/QCoreApplication>
+@@ -33,7 +34,6 @@ constexpr auto kListUrl = "https://api.github.com/repos/nitreojs/tele/"
+ constexpr auto kDownloadPrefix = "https://github.com/nitreojs/tele/"
+ 	"releases/download/";
+ constexpr auto kReleasesPrefix = "https://github.com/nitreojs/tele/releases/";
+-constexpr auto kRepoPrefix = "https://github.com/nitreojs/tele/";
+ constexpr auto kAssetName = "tele-changelog.json";
+ constexpr auto kBundledPath = ":/tele/changelog_history.json";
+ 
+@@ -76,7 +76,7 @@ using Release = ChangelogHistoryRelease;
+ 	};
+ 	if (result.text.isEmpty()) {
+ 		return std::nullopt;
+-	} else if (!result.url.startsWith(QString::fromLatin1(kRepoPrefix))) {
++	} else if (!IsRepoUrl(result.url)) {
+ 		result.url = QString();
+ 	}
+ 	if (result.number <= 0) {
+@@ -109,7 +109,7 @@ using Release = ChangelogHistoryRelease;
+ 		|| result.title.size() > kMaxTitleLength) {
+ 		result.title = u"tele %1"_q.arg(result.version);
+ 	}
+-	if (!result.url.startsWith(QString::fromLatin1(kReleasesPrefix))) {
++	if (!IsRepoUrl(result.url, u"releases/")) {
+ 		result.url = result.tag.isEmpty()
+ 			? QString()
+ 			: (QString::fromLatin1(kReleasesPrefix)
+diff --git a/Telegram/SourceFiles/tele/tele_repo.cpp b/Telegram/SourceFiles/tele/tele_repo.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..f4e0541f7738b98511ee4140086b33767fade517
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_repo.cpp
+@@ -0,0 +1,17 @@
++#include "tele/tele_repo.h"
++
++namespace Tele {
++
++bool IsRepoUrl(const QString &url, QStringView path) {
++	for (const auto repo : {
++			u"https://github.com/nitreojs/tele/"_q,
++			u"https://github.com/gettele/desktop/"_q }) {
++		if (url.startsWith(repo)
++			&& QStringView(url).mid(repo.size()).startsWith(path)) {
++			return true;
++		}
++	}
++	return false;
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_repo.h b/Telegram/SourceFiles/tele/tele_repo.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..d762a86306b94f45c7c9cf4f8706a47b4a6f92f0
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_repo.h
+@@ -0,0 +1,7 @@
++#pragma once
++
++namespace Tele {
++
++[[nodiscard]] bool IsRepoUrl(const QString &url, QStringView path = {});
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_updater.cpp b/Telegram/SourceFiles/tele/tele_updater.cpp
+index 195bfb49a00b2bb9f7b7fb0f413dc7e23154b553..24a4bc47e6b5eec9dc3c10074d66854f6132207f 100644
+--- a/Telegram/SourceFiles/tele/tele_updater.cpp
++++ b/Telegram/SourceFiles/tele/tele_updater.cpp
+@@ -11,6 +11,7 @@
+ #include "tele/tele_launch_flags.h"
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_options.h"
++#include "tele/tele_repo.h"
+ 
+ #include <QtCore/QCoreApplication>
+ #include <QtCore/QCryptographicHash>
+@@ -58,8 +59,6 @@ constexpr auto kPublicKeyHex = "b824f455f8a50732a1f062b7e29029a7"
+ 	"7691cab1e88bc23f84187bba26d82ea7";
+ constexpr auto kFeedUrlPrefix = "https://github.com/nitreojs/tele/releases/"
+ 	"latest/download/tele-update-";
+-constexpr auto kDownloadPrefix = "https://github.com/nitreojs/tele/"
+-	"releases/download/";
+ 
+ #if defined Q_OS_MAC
+ constexpr auto kPlatform = "macos";
+@@ -626,7 +625,7 @@ void Updater::verifyFeed(const QByteArray &envelope) {
+ 		|| base > 0xFFFFFFFFULL
+ 		|| counter > 0xFFFFFFFFULL
+ 		|| release.tag.isEmpty()
+-		|| !release.url.startsWith(QString::fromLatin1(kDownloadPrefix))
++		|| !IsRepoUrl(release.url, u"releases/download/")
+ 		|| !release.url.endsWith(
+ 			u"-"_q + QString::fromLatin1(kPlatform) + u".zip"_q)
+ 		|| release.zipSha256.size() != 64

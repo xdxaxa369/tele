@@ -1,0 +1,183 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Mon, 7 Dec 2026 03:24:21 +0300
+Subject: [PATCH] fix: kept deleted messages survive busy groups reloading
+
+---
+ Telegram/SourceFiles/history/history.cpp      |  2 +
+ .../tele/scripting/tele_script_hooks.cpp      | 14 ++++++
+ .../tele/scripting/tele_script_hooks.h        |  3 ++
+ Telegram/SourceFiles/tele/tele_deleted.cpp    | 45 +++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_deleted.h      |  6 +++
+ 5 files changed, 70 insertions(+)
+
+diff --git a/Telegram/SourceFiles/history/history.cpp b/Telegram/SourceFiles/history/history.cpp
+index b44c900ac327d2906e1882ed549af16c4e05664a..f08276dc47339d10500f6a2b147d813e5d713f30 100644
+--- a/Telegram/SourceFiles/history/history.cpp
++++ b/Telegram/SourceFiles/history/history.cpp
+@@ -1949,6 +1949,7 @@ void History::addOlderSlice(const QVector<MTPMessage> &slice) {
+ 		}
+ 	}
+ 
++	Tele::KeepMissingFromSlice(this, slice, _items);
+ 	const auto added = Tele::WithKeptDeleted(this, createItems(slice), true);
+ 	if (!added.empty()) {
+ 		addCreatedOlderSlice(added);
+@@ -1992,6 +1993,7 @@ void History::addNewerSlice(const QVector<MTPMessage> &slice) {
+ 		}
+ 	}
+ 
++	Tele::KeepMissingFromSlice(this, slice, _items);
+ 	const auto added = Tele::WithKeptDeleted(this, createItems(slice), false);
+ 	if (!added.empty()) {
+ 		Assert(!isBuildingFrontBlock());
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_hooks.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_hooks.cpp
+index 24713ef729f2351be5f6d6aeae3ed14df4039323..e6382c04a6e9b671e5a8c6c13ec6207db9484eeb 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_hooks.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_hooks.cpp
+@@ -950,6 +950,7 @@ public:
+ 		PhotoData *photo,
+ 		std::optional<MsgId> localMessageId);
+ 	[[nodiscard]] bool interceptsDrops() const;
++	[[nodiscard]] bool rewritesResults(std::string_view method) const;
+ 	void interceptDrop(
+ 		DropData data,
+ 		std::shared_ptr<QMimeData> copy,
+@@ -2303,6 +2304,12 @@ bool Host::interceptsDrops() const {
+ 	});
+ }
+ 
++bool Host::rewritesResults(std::string_view method) const {
++	return ranges::any_of(instances(), [&](const auto &pair) {
++		return !pair.second->middlewares(method).empty();
++	});
++}
++
+ void Host::interceptDrop(
+ 		DropData data,
+ 		std::shared_ptr<QMimeData> copy,
+@@ -3154,6 +3161,13 @@ bool BeforeUpdate(
+ 	return host && host->beforeUpdate(message, std::move(deliver));
+ }
+ 
++bool RewritesResults(
++		not_null<Main::Session*> session,
++		std::string_view method) {
++	const auto host = Host::Find(session);
++	return host && host->rewritesResults(method);
++}
++
+ bool InterceptDrop(
+ 		not_null<PeerData*> peer,
+ 		not_null<const QMimeData*> data,
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_hooks.h b/Telegram/SourceFiles/tele/scripting/tele_script_hooks.h
+index 31c1148acb21b3051b611ea2ffb49740041c4637..4457da5eb16e78b9b52c24f05a5c74ff98a29c69 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_hooks.h
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_hooks.h
+@@ -98,6 +98,9 @@ void BeforeResult(
+ 	const Api::SendAction &action,
+ 	std::optional<MsgId> localMessageId,
+ 	const Fn<void(bool)> &done);
++[[nodiscard]] bool RewritesResults(
++	not_null<Main::Session*> session,
++	std::string_view method);
+ [[nodiscard]] bool InterceptDrop(
+ 	not_null<PeerData*> peer,
+ 	not_null<const QMimeData*> data,
+diff --git a/Telegram/SourceFiles/tele/tele_deleted.cpp b/Telegram/SourceFiles/tele/tele_deleted.cpp
+index 364ecbae38a2f5412095a0d824f01e864e53d251..5396a5453e941f83c204f6ed282e9a41599ed776 100644
+--- a/Telegram/SourceFiles/tele/tele_deleted.cpp
++++ b/Telegram/SourceFiles/tele/tele_deleted.cpp
+@@ -1,6 +1,7 @@
+ #include "tele/tele_deleted.h"
+ 
+ #include "core/application.h"
++#include "data/data_channel.h"
+ #include "data/data_histories.h"
+ #include "data/data_forum.h"
+ #include "data/data_forum_topic.h"
+@@ -18,10 +19,13 @@
+ #include "ui/painter.h"
+ #include "main/main_session.h"
+ #include "window/notifications_manager.h"
++#include "tele/scripting/tele_script_hooks.h"
++#include "tele/scripting/tele_script_local.h"
+ #include "tele/tele_drafts_section.h"
+ #include "tele/tele_kept_chats.h"
+ #include "tele/tele_kept_store.h"
+ #include "tele/tele_options.h"
++#include "tele/tele_recover_forwarded.h"
+ #include "tele/tele_shot_sharp.h"
+ #include "styles/style_chat.h"
+ #include "styles/style_menu_icons.h"
+@@ -640,6 +644,47 @@ std::vector<not_null<HistoryItem*>> WithKeptDeleted(
+ 	return items;
+ }
+ 
++void KeepMissingFromSlice(
++		not_null<History*> history,
++		const QVector<MTPMessage> &slice,
++		const std::unordered_set<std::unique_ptr<HistoryItem>> &loaded) {
++	if (slice.size() < 2
++		|| !KeepDeletedMessages()
++		|| !WantedIn(history)
++		|| history->peer->isMonoforum()
++		|| Scripting::RewritesResults(
++			&history->session(),
++			"messages.getHistory")) {
++		return;
++	}
++	auto present = base::flat_set<MsgId>();
++	present.reserve(slice.size());
++	for (const auto &message : slice) {
++		present.emplace(IdFromMessage(message));
++	}
++	const auto from = present.front();
++	const auto till = present.back();
++	const auto channel = history->peer->asChannel();
++	const auto cleared = channel ? channel->availableMinId() : MsgId();
++	auto missing = std::vector<not_null<HistoryItem*>>();
++	for (const auto &item : loaded) {
++		const auto id = item->id;
++		if (id > from
++			&& id < till
++			&& id > cleared
++			&& item->isRegular()
++			&& !present.contains(id)
++			&& !IsKeptDeleted(item.get())
++			&& !Scripting::IsScriptLocal(item.get())
++			&& !RecoveredFrom(item.get())) {
++			missing.push_back(item.get());
++		}
++	}
++	if (!missing.empty()) {
++		Keep(missing, false, false);
++	}
++}
++
+ std::vector<not_null<HistoryItem*>> KeptDeletedItems(
+ 		not_null<History*> history) {
+ 	Restore(history);
+diff --git a/Telegram/SourceFiles/tele/tele_deleted.h b/Telegram/SourceFiles/tele/tele_deleted.h
+index 9548d83d11aa8d39bfdcd1fd46b1d284f9a82d47..c9029b66f7ac7e03e3ee89593f45f0b02b7e6184 100644
+--- a/Telegram/SourceFiles/tele/tele_deleted.h
++++ b/Telegram/SourceFiles/tele/tele_deleted.h
+@@ -1,5 +1,7 @@
+ #pragma once
+ 
++#include <unordered_set>
++
+ class History;
+ class HistoryItem;
+ 
+@@ -39,6 +41,10 @@ void PaintDeletedServiceIcon(
+ 	not_null<History*> history,
+ 	std::vector<not_null<HistoryItem*>> items,
+ 	bool older);
++void KeepMissingFromSlice(
++	not_null<History*> history,
++	const QVector<MTPMessage> &slice,
++	const std::unordered_set<std::unique_ptr<HistoryItem>> &loaded);
+ 
+ [[nodiscard]] std::vector<not_null<HistoryItem*>> KeptDeletedItems(
+ 	not_null<History*> history);

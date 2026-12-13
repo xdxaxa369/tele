@@ -1,0 +1,257 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Tue, 10 Nov 2026 19:44:34 +0300
+Subject: [PATCH] feat: stop selected bots without deleting their chats
+
+---
+ Telegram/Resources/tele/translations/ru.json  |   7 ++
+ Telegram/Resources/tele/translations/uk.json  |   7 ++
+ .../SourceFiles/tele/tele_chats_selection.cpp | 101 +++++++++++++++++-
+ 3 files changed, 111 insertions(+), 4 deletions(-)
+
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index fa9a386b5451add46540df76c4ac50ada1d2a344..3e543ebc0a481b97a265659ba7872f8ba70268c6 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -1353,6 +1353,7 @@
+ 		"Model size": "Размер модели",
+ 		"Money is turned off in tele settings.": "Раздел «Деньги» выключен в настройках tele.",
+ 		"More": "Ещё",
++		"More actions": "Другие действия",
+ 		"Move chats instantly in the list": "Мгновенно перемещать чаты в списке",
+ 		"Move into": "Переместить в подменю",
+ 		"Move late-sent messages to the bottom": "Перемещать вниз сообщения, отправленные с задержкой",
+@@ -2015,6 +2016,12 @@
+ 		"Still rendering the previous file.": "Предыдущий файл ещё создаётся.",
+ 		"Still uploading, a moment.": "Ещё загружается, подождите.",
+ 		"Stop": "Остановить",
++		"Stop %1 bots?": {
++			"one": "Остановить %1 бота?",
++			"few": "Остановить %1 ботов?",
++			"many": "Остановить %1 ботов?"
++		},
++		"Stop bots": "Остановить ботов",
+ 		"Stop ignoring this user": "Не игнорировать этого пользователя",
+ 		"Stop removing my messages": "Остановить удаление моих сообщений",
+ 		"Stopped after %1 of %2: %3": "Остановлено после %1 из %2: %3",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index 766efbe16b2eeea92d0417606bfbc179a13fe8d5..d6b772405e28b9b4e18f916e0f066a1449ff34fb 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -1353,6 +1353,7 @@
+ 		"Model size": "Розмір моделі",
+ 		"Money is turned off in tele settings.": "Money вимкнено в налаштуваннях tele.",
+ 		"More": "Більше",
++		"More actions": "Інші дії",
+ 		"Move chats instantly in the list": "Миттєво переміщувати чати в списку",
+ 		"Move into": "Вкласти",
+ 		"Move late-sent messages to the bottom": "Переміщувати пізно надіслані повідомлення вниз",
+@@ -2015,6 +2016,12 @@
+ 		"Still rendering the previous file.": "Попередній файл ще створюється.",
+ 		"Still uploading, a moment.": "Ще завантажується, зачекайте.",
+ 		"Stop": "Зупинити",
++		"Stop %1 bots?": {
++			"one": "Зупинити %1 бота?",
++			"few": "Зупинити %1 ботів?",
++			"many": "Зупинити %1 ботів?"
++		},
++		"Stop bots": "Зупинити ботів",
+ 		"Stop ignoring this user": "Не ігнорувати цього користувача",
+ 		"Stop removing my messages": "Зупинити видалення моїх повідомлень",
+ 		"Stopped after %1 of %2: %3": "Зупинено після %1 з %2: %3",
+diff --git a/Telegram/SourceFiles/tele/tele_chats_selection.cpp b/Telegram/SourceFiles/tele/tele_chats_selection.cpp
+index 9f0da673fdd7c46490218993834d42fe6c51c94b..6c130f6b424bf812e5bd5baaef0afa61b97d4896 100644
+--- a/Telegram/SourceFiles/tele/tele_chats_selection.cpp
++++ b/Telegram/SourceFiles/tele/tele_chats_selection.cpp
+@@ -1,10 +1,12 @@
+ #include "tele/tele_chats_selection.h"
+ 
++#include "api/api_blocked_peers.h"
+ #include "apiwrap.h"
+ #include "base/event_filter.h"
+ #include "boxes/choose_filter_box.h"
+ #include "boxes/premium_limits_box.h"
+ #include "core/application.h"
++#include "data/data_changes.h"
+ #include "data/data_channel.h"
+ #include "data/data_chat.h"
+ #include "data/data_chat_filters.h"
+@@ -159,6 +161,12 @@ void SelectRange(
+ 	return Lower(Plural(u"%1 chat"_q, u"%1 chats"_q, count)).arg(count);
+ }
+ 
++[[nodiscard]] bool CanStopBot(not_null<PeerData*> peer) {
++	const auto user = peer->asUser();
++	return user && user->isBot() && !user->isSelf()
++		&& !user->isInaccessible() && !user->isBlocked();
++}
++
+ class Bar final : public Ui::RpWidget {
+ public:
+ 	Bar(not_null<Ui::RpWidget*> area, not_null<State*> state);
+@@ -182,7 +190,9 @@ private:
+ 	void mute(TimeId period);
+ 	void showFoldersMenu();
+ 	void addToFolder(FilterId id);
++	void stopBots();
+ 	void deleteAndLeave();
++	void showActionsMenu();
+ 	void popup(not_null<Ui::IconButton*> button);
+ 
+ 	const not_null<Ui::RpWidget*> _area;
+@@ -193,6 +203,8 @@ private:
+ 	Ui::IconButton *_archive = nullptr;
+ 	Ui::IconButton *_mute = nullptr;
+ 	Ui::IconButton *_folder = nullptr;
++	Ui::IconButton *_stopBots = nullptr;
++	Ui::IconButton *_delete = nullptr;
+ 	base::unique_qptr<Ui::PopupMenu> _menu;
+ 	rpl::lifetime _escape;
+ 	QString _text;
+@@ -200,6 +212,7 @@ private:
+ 	int _textLeft = 0;
+ 	int _textRight = 0;
+ 	bool _fits = false;
++	bool _overflow = false;
+ 
+ };
+ 
+@@ -230,10 +243,14 @@ Bar::Bar(not_null<Ui::RpWidget*> area, not_null<State*> state)
+ 		st::menuIconAddToFolder,
+ 		tr::lng_filters_menu_add(tr::now),
+ 		[=] { showFoldersMenu(); });
+-	addAction(
++	_stopBots = addAction(
++		st::menuIconBlock,
++		Lower(u"Stop bots"_q),
++		[=] { stopBots(); });
++	_delete = addAction(
+ 		st::menuIconDelete,
+ 		tr::lng_profile_clear_and_exit(tr::now),
+-		[=] { deleteAndLeave(); });
++		[=] { _overflow ? showActionsMenu() : deleteAndLeave(); });
+ 
+ 	hide();
+ 	sizeValue() | rpl::on_next([=] {
+@@ -242,6 +259,15 @@ Bar::Bar(not_null<Ui::RpWidget*> area, not_null<State*> state)
+ 	_state->changes.events() | rpl::on_next([=] {
+ 		refresh();
+ 	}, lifetime());
++	session()->changes().peerUpdates(
++		Data::PeerUpdate::Flag::IsBlocked
++	) | rpl::on_next([=](const Data::PeerUpdate &update) {
++		if (ranges::any_of(_state->chats, [&](not_null<History*> history) {
++			return history->peer == update.peer;
++		})) {
++			refresh();
++		}
++	}, lifetime());
+ }
+ 
+ not_null<Ui::IconButton*> Bar::addAction(
+@@ -272,6 +298,9 @@ void Bar::refresh() {
+ 	if (count) {
+ 		setGeometry(_area->geometry());
+ 		_folder->setVisible(session()->data().chatsFilters().has());
++		_stopBots->setVisible(ranges::any_of(
++			_state->chats,
++			[](not_null<History*> history) { return CanStopBot(history->peer); }));
+ 		updateControlsGeometry();
+ 	}
+ 	if (!count || !_fits) {
+@@ -302,6 +331,22 @@ void Bar::refresh() {
+ 
+ void Bar::updateControlsGeometry() {
+ 	const auto skip = st::dialogsFilterPadding;
++	auto required = _clear->width() + 2 * skip.x();
++	for (const auto &button : _actions) {
++		if (!button->isHidden()) {
++			required += button->width();
++		}
++	}
++	_overflow = !_stopBots->isHidden() && width() < required;
++	if (_overflow) {
++		_stopBots->hide();
++	}
++	_delete->setIconOverride(
++		_overflow ? &st::dialogsMenuToggle.icon : &st::menuIconDelete,
++		_overflow ? &st::dialogsMenuToggle.iconOver : &st::menuIconDelete);
++	_delete->setAccessibleName(_overflow
++		? Lower(u"More actions"_q)
++		: tr::lng_profile_clear_and_exit(tr::now));
+ 	_clear->moveToLeft(skip.x(), skip.y());
+ 	auto right = width() - skip.x();
+ 	for (const auto &button : ranges::views::reverse(_actions)) {
+@@ -317,7 +362,7 @@ void Bar::updateControlsGeometry() {
+ }
+ 
+ void Bar::paintEvent(QPaintEvent *e) {
+-	auto p = Painter(this);
++	auto p = QPainter(this);
+ 	p.fillRect(e->rect(), st::dialogsBg);
+ 	const auto available = _textRight - _textLeft;
+ 	if (available <= 0) {
+@@ -330,7 +375,8 @@ void Bar::paintEvent(QPaintEvent *e) {
+ 	}
+ 	p.setFont(font);
+ 	p.setPen(st::windowBoldFg);
+-	p.drawTextLeft(
++	Ui::DrawTextLeft(
++		p,
+ 		_textLeft,
+ 		(height() - font->height) / 2,
+ 		width(),
+@@ -526,6 +572,53 @@ void Bar::addToFolder(FilterId id) {
+ 	Clear(_state);
+ }
+ 
++void Bar::showActionsMenu() {
++	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
++	_menu->addAction(
++		Lower(u"Stop bots"_q),
++		[=] { stopBots(); },
++		&st::menuIconBlock);
++	_menu->addAction(
++		tr::lng_profile_clear_and_exit(tr::now),
++		[=] { deleteAndLeave(); },
++		&st::menuIconDelete);
++	popup(_delete);
++}
++
++void Bar::stopBots() {
++	if (_controller->showFrozenError()) {
++		return;
++	}
++	auto bots = std::vector<not_null<PeerData*>>();
++	for (const auto &history : _state->chats) {
++		if (CanStopBot(history->peer)) {
++			bots.push_back(history->peer);
++		}
++	}
++	if (bots.empty()) {
++		return;
++	}
++	const auto count = int(bots.size());
++	const auto clear = crl::guard(this, [=] { Clear(_state); });
++	_controller->show(Ui::MakeConfirmBox({
++		.text = Lower(Plural(
++			u"Stop %1 bot?"_q,
++			u"Stop %1 bots?"_q,
++			count)).arg(count),
++		.confirmed = [=](Fn<void()> close) {
++			for (const auto &bot : bots) {
++				if (CanStopBot(bot)) {
++					bot->session().api().blockedPeers().block(bot);
++				}
++			}
++			clear();
++			close();
++		},
++		.confirmText = rpl::single(Lower(u"Stop bots"_q)),
++		.confirmStyle = &st::attentionBoxButton,
++	}));
++}
++
+ void Bar::deleteAndLeave() {
+ 	if (_controller->showFrozenError()) {
+ 		return;

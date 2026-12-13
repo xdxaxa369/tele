@@ -1,0 +1,762 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 30 Sep 2026 06:21:15 +0300
+Subject: [PATCH] feat: resize the message field
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ .../SourceFiles/history/history_widget.cpp    |  53 +++-
+ Telegram/SourceFiles/history/history_widget.h |   2 +
+ .../history_view_compose_controls.cpp         |  26 +-
+ .../controls/history_view_compose_controls.h  |   2 +
+ .../view/history_view_chat_section.cpp        |   5 +-
+ .../SourceFiles/settings/settings_tele.cpp    |   4 +
+ .../SourceFiles/tele/tele_field_resize.cpp    | 271 ++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_field_resize.h |  67 +++++
+ Telegram/SourceFiles/tele/tele_options.cpp    |  38 +++
+ Telegram/SourceFiles/tele/tele_options.h      |   7 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |   2 +
+ 12 files changed, 468 insertions(+), 11 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_field_resize.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_field_resize.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index ba53e0b28a1f677006ff8ee2454d9c0a37414956..bd90f5114cc3bcb97ff6869a400ba5ce8ba2e39b 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3058,6 +3058,8 @@ PRIVATE
+     tele/tele_emoji_panel.h
+     tele/tele_edit_history_section.cpp
+     tele/tele_edit_history_section.h
++    tele/tele_field_resize.cpp
++    tele/tele_field_resize.h
+     tele/tele_folders.cpp
+     tele/tele_folders.h
+     tele/tele_gif_video.cpp
+diff --git a/Telegram/SourceFiles/history/history_widget.cpp b/Telegram/SourceFiles/history/history_widget.cpp
+index 23a8d66b55e39b0305f9617e32c42467a0f71be6..48c0f401b8dd933341346c2244170c0057cb3824 100644
+--- a/Telegram/SourceFiles/history/history_widget.cpp
++++ b/Telegram/SourceFiles/history/history_widget.cpp
+@@ -183,6 +183,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_drafts_compose.h"
+ #include "tele/tele_docked_media.h"
+ #include "tele/tele_audio_voice.h"
++#include "tele/tele_field_resize.h"
+ #include "tele/tele_ghost.h"
+ #include "tele/tele_shortcuts.h"
+ #include "tele/tele_deleted_reply.h"
+@@ -643,6 +644,26 @@ HistoryWidget::HistoryWidget(
+ 			},
+ 			.sendMenuDetails = [=] { return sendMenuDetails(); },
+ 		});
++	_teleFieldResize = std::make_unique<Tele::FieldResize>(
++		Tele::FieldResizeDescriptor{
++			.parent = this,
++			.field = _field.data(),
++			.edge = _scroll->geometryValue() | rpl::map([](QRect r) {
++				return r.translated(0, r.height());
++			}),
++			.shown = _field->shownValue(),
++			.above = _scroll.data(),
++			.apply = [=] {
++				const auto max = computeMaxFieldHeight();
++				Tele::FieldResizeSetMax(
++					_teleFieldResize.get(),
++					_field.data(),
++					(_kbShown
++						? (max - std::min(_keyboard->height(), max - (max / 2)))
++						: max));
++				fieldResized();
++			},
++		});
+ 	Data::AmPremiumValue(&session()) | rpl::on_next([=] {
+ 		checkCharsLimitation();
+ 		updateAiButtonVisibility();
+@@ -7597,7 +7618,10 @@ void HistoryWidget::toggleKeyboard(bool manual) {
+ 			_kbScroll->hide();
+ 			_kbShown = false;
+ 
+-			_field->setMaxHeight(computeMaxFieldHeight());
++			Tele::FieldResizeSetMax(
++				_teleFieldResize.get(),
++				_field.data(),
++				computeMaxFieldHeight());
+ 
+ 			_kbReplyTo = nullptr;
+ 			if (!readyToForward()
+@@ -7624,7 +7648,10 @@ void HistoryWidget::toggleKeyboard(bool manual) {
+ 		_kbScroll->hide();
+ 		_kbShown = false;
+ 
+-		_field->setMaxHeight(computeMaxFieldHeight());
++		Tele::FieldResizeSetMax(
++			_teleFieldResize.get(),
++			_field.data(),
++			computeMaxFieldHeight());
+ 
+ 		_kbReplyTo = (false
+ 			|| _peer->isChat()
+@@ -7649,7 +7676,10 @@ void HistoryWidget::toggleKeyboard(bool manual) {
+ 		const auto kbheight = std::min(
+ 			_keyboard->height(),
+ 			maxheight - (maxheight / 2));
+-		_field->setMaxHeight(maxheight - kbheight);
++		Tele::FieldResizeSetMax(
++			_teleFieldResize.get(),
++			_field.data(),
++			maxheight - kbheight);
+ 
+ 		_kbReplyTo = (false
+ 			|| _peer->isChat()
+@@ -9540,7 +9570,10 @@ void HistoryWidget::updateBotKeyboard(History *h, bool force) {
+ 			const auto kbheight = hasMarkup
+ 				? std::min(_keyboard->height(), maxheight - (maxheight / 2))
+ 				: 0;
+-			_field->setMaxHeight(maxheight - kbheight);
++			Tele::FieldResizeSetMax(
++				_teleFieldResize.get(),
++				_field.data(),
++				maxheight - kbheight);
+ 			_kbShown = hasMarkup;
+ 			_kbReplyTo = (_peer->isChat()
+ 					|| _peer->isChannel()
+@@ -9559,7 +9592,10 @@ void HistoryWidget::updateBotKeyboard(History *h, bool force) {
+ 				_botKeyboardShow->show();
+ 				_botCommandStart->hide();
+ 			}
+-			_field->setMaxHeight(computeMaxFieldHeight());
++			Tele::FieldResizeSetMax(
++				_teleFieldResize.get(),
++				_field.data(),
++				computeMaxFieldHeight());
+ 			_kbShown = false;
+ 			_kbReplyTo = nullptr;
+ 			if (!readyToForward()
+@@ -9578,7 +9614,10 @@ void HistoryWidget::updateBotKeyboard(History *h, bool force) {
+ 			_botKeyboardShow->hide();
+ 			_botCommandStart->setVisible(!_editMsgId);
+ 		}
+-		_field->setMaxHeight(computeMaxFieldHeight());
++		Tele::FieldResizeSetMax(
++			_teleFieldResize.get(),
++			_field.data(),
++			computeMaxFieldHeight());
+ 		_kbShown = false;
+ 		_kbReplyTo = nullptr;
+ 		if (!readyToForward()
+@@ -9641,7 +9680,7 @@ int HistoryWidget::computeMaxFieldHeight() const {
+ 		- Tele::ComposeDockedHeight(_teleDocked.get())
+ 		- (2 * st::historySendPadding)
+ 		- st::historyReplyHeight; // at least this height for history.
+-	return std::min(st::historyComposeFieldMaxHeight, available);
++	return std::min(Tele::FieldMaxHeight(this), available);
+ }
+ 
+ bool HistoryWidget::cornerButtonsIgnoreVisibility() {
+diff --git a/Telegram/SourceFiles/history/history_widget.h b/Telegram/SourceFiles/history/history_widget.h
+index 67e5e99b870977502ae833347bd73c93e46a4d8f..1e2e7ec195eeed215bd5a8d0387306c0ab78720f 100644
+--- a/Telegram/SourceFiles/history/history_widget.h
++++ b/Telegram/SourceFiles/history/history_widget.h
+@@ -156,6 +156,7 @@ struct VoiceToSend;
+ namespace Tele {
+ class ComposeDrafts;
+ class ComposeDocked;
++class FieldResize;
+ } // namespace Tele
+ 
+ class BotKeyboard;
+@@ -1084,5 +1085,6 @@ private:
+ 
+ 	std::unique_ptr<Tele::ComposeDrafts> _teleDrafts;
+ 	std::unique_ptr<Tele::ComposeDocked> _teleDocked;
++	std::unique_ptr<Tele::FieldResize> _teleFieldResize;
+ 
+ };
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
+index eac2fd9692efd02975a59cfd6ab6c45678b46b5f..e16f308ae388563fe42d4cfee87faa28f0f05b83 100644
+--- a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
++++ b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
+@@ -119,6 +119,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_docked_media.h"
+ #include "tele/tele_audio_voice.h"
+ #include "tele/tele_emoji_panel.h"
++#include "tele/tele_field_resize.h"
+ #include "tele/tele_inline_text.h"
+ #include "tele/tele_send_order.h"
+ #include "tele/tele_silent.h"
+@@ -1896,7 +1897,7 @@ bool ComposeControls::fieldHeaderShownCurrent() const {
+ 
+ void ComposeControls::setFieldMaxHeight(int height) {
+ 	const auto oldFieldHeight = _field->height();
+-	_field->setMaxHeight(height);
++	Tele::FieldResizeSetMax(_teleFieldResize.get(), _field, height);
+ 	updateControlsGeometry(_wrap->size());
+ 	if (_field->height() != oldFieldHeight) {
+ 		updateControlsGeometry(_wrap->size());
+@@ -2615,6 +2616,7 @@ void ComposeControls::raisePanels() {
+ 	if (_sendAsFileTooltipManager) {
+ 		_sendAsFileTooltipManager->showFinished();
+ 	}
++	Tele::FieldResizeRaise(_teleFieldResize.get());
+ 	if (_autocomplete) {
+ 		_autocomplete->raise();
+ 	}
+@@ -3096,6 +3098,26 @@ void ComposeControls::init() {
+ 	_tabbedSelectorToggle->setAccessibleName(tr::lng_emoji_sticker_gif(tr::now));
+ 
+ 	initField();
++	if (_regularWindow) {
++		_teleFieldResize = std::make_unique<Tele::FieldResize>(
++			Tele::FieldResizeDescriptor{
++				.parent = _parent,
++				.field = _field,
++				.edge = _wrap->geometryValue(),
++				.shown = rpl::combine(
++					_wrap->shownValue(),
++					_field->shownValue()
++				) | rpl::map([](bool wrap, bool field) {
++					return wrap && field;
++				}),
++				.apply = [=] {
++					setFieldMaxHeight(
++						Tele::FieldResizeMaxHeight(_teleFieldResize.get()));
++					updateHeight();
++				},
++				.applyNow = true,
++			});
++	}
+ 	initTabbedSelector();
+ 	initSendButton();
+ 	initAiButton();
+@@ -5529,7 +5551,7 @@ void ComposeControls::updateControlsGeometry(QSize size) {
+ 				= _richDraftPreview->resizeGetHeight(
+ 				fieldWidth,
+ 				_st.field.heightMin,
+-				st::historyComposeFieldMaxHeight);
++				Tele::FieldResizeMaxHeight(_teleFieldResize.get()));
+ 		}
+ 		const auto newComposeHeight = composeFieldHeight();
+ 		if (oldComposeHeight != newComposeHeight) {
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.h b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.h
+index c8e174894d4c7ae8a0b109d3b8f08432b62bf23b..25df0d4ae5372b7c8a89e25bf83766604604e529 100644
+--- a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.h
++++ b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.h
+@@ -114,6 +114,7 @@ enum class SendProgressType;
+ namespace Tele {
+ class ComposeDrafts;
+ class ComposeDocked;
++class FieldResize;
+ } // namespace Tele
+ 
+ namespace HistoryView::Controls {
+@@ -737,6 +738,7 @@ private:
+ 
+ 	std::unique_ptr<Tele::ComposeDrafts> _teleDrafts;
+ 	std::unique_ptr<Tele::ComposeDocked> _teleDocked;
++	std::unique_ptr<Tele::FieldResize> _teleFieldResize;
+ 
+ };
+ 
+diff --git a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp b/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
+index 683915ef5e3b2075d45dcb5d742dd5b2522ee02a..7fffe4b463f163478bf6c1a63f13e8a5d39c6f8f 100644
+--- a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
+@@ -131,6 +131,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_ghost.h"
+ #include "tele/tele_shortcuts.h"
+ #include "tele/tele_deleted_reply.h"
++#include "tele/tele_field_resize.h"
+ #include "tele/tele_silent.h"
+ #include "tele/tele_options.h"
+ #include "styles/style_chat.h"
+@@ -3784,7 +3785,7 @@ int ChatWidget::computeMaxFieldHeightForKeyboard(
+ 		- (2 * st::historySendPadding)
+ 		- st::historyReplyHeight;
+ 	return std::min(
+-		st::historyComposeFieldMaxHeight,
++		Tele::FieldMaxHeight(this),
+ 		std::max(0, available));
+ }
+ 
+@@ -4795,7 +4796,7 @@ void ChatWidget::updateControlsGeometry() {
+ 			bottom -= kbHeight;
+ 		} else {
+ 			_composeControls->setFieldMaxHeight(
+-				st::historyComposeFieldMaxHeight);
++				Tele::FieldMaxHeight(this));
+ 		}
+ 		if (!bottomHeight) {
+ 			bottom -= _composeControls->heightCurrent();
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index c5792c7673b2c4cfe118da1214c2df037e3c1aba..acc46ada8f21648efb58adc94d32c4c0d75c619c 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -2112,6 +2112,10 @@ void FillChats(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionDockedAttachments,
+ 		{ u"docked"_q, u"tray"_q, u"attach"_q, u"send box"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionResizableField,
++		{ u"height"_q, u"size"_q, u"drag"_q, u"send box"_q });
+ 	AddOptionToggle(
+ 		builder,
+ 		::Tele::kOptionNoRichPastePrompt,
+diff --git a/Telegram/SourceFiles/tele/tele_field_resize.cpp b/Telegram/SourceFiles/tele/tele_field_resize.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..0b6902a64729448cbb4977ab779136a1aea2a9b6
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_field_resize.cpp
+@@ -0,0 +1,271 @@
++#include "tele/tele_field_resize.h"
++
++#include "tele/tele_options.h"
++#include "ui/painter.h"
++#include "ui/rp_widget.h"
++#include "ui/widgets/fields/input_field.h"
++#include "styles/style_chat_helpers.h"
++
++namespace Tele {
++namespace {
++
++constexpr auto kHandleHeight = 6;
++constexpr auto kLineWidth = 36;
++constexpr auto kLineHeight = 3;
++constexpr auto kLineOpacity = 0.5;
++
++[[nodiscard]] int OneLineHeight() {
++	return st::historySendSize.height() - 2 * st::historySendPadding;
++}
++
++[[nodiscard]] int ClampHeight(not_null<const QWidget*> widget, int height) {
++	return std::max(
++		std::min(height, widget->window()->height() / 2),
++		OneLineHeight());
++}
++
++[[nodiscard]] int Unscaled(int height) {
++	return std::max(int(std::round(height * 100. / style::Scale())), 1);
++}
++
++[[nodiscard]] int ChosenHeight(not_null<const QWidget*> widget) {
++	const auto stored = ResizableField() ? FieldHeight() : 0;
++	return (stored > 0)
++		? ClampHeight(widget, style::ConvertScale(stored))
++		: 0;
++}
++
++} // namespace
++
++class FieldResizeHandle final : public Ui::RpWidget {
++public:
++	using Ui::RpWidget::RpWidget;
++
++	void toggle(bool allowed) {
++		_allowed = allowed;
++		setVisible(allowed);
++	}
++
++protected:
++	void setVisibleHook(bool visible) override {
++		Ui::RpWidget::setVisibleHook(visible && _allowed);
++	}
++
++private:
++	bool _allowed = false;
++};
++
++FieldResize::FieldResize(FieldResizeDescriptor &&descriptor)
++: _parent(descriptor.parent)
++, _field(descriptor.field)
++, _apply(std::move(descriptor.apply))
++, _max(st::historyComposeFieldMaxHeight)
++, _handle(base::make_unique_q<FieldResizeHandle>(_parent)) {
++	if (const auto above = descriptor.above) {
++		_handle->stackUnder(above);
++		above->stackUnder(_handle.get());
++	}
++	setupHandle(std::move(descriptor.edge), std::move(descriptor.shown));
++	setupApply(descriptor.applyNow);
++}
++
++FieldResize::~FieldResize() = default;
++
++void FieldResize::raise() {
++	_handle->raise();
++}
++
++void FieldResize::setMaxHeight(int height) {
++	_max = height;
++	_field->setMaxHeight(height);
++	applyMin();
++}
++
++void FieldResize::applyMin() {
++	const auto chosen = ChosenHeight(_parent);
++	if (chosen > 0) {
++		_minApplied = true;
++		_field->setMinHeight(std::min(chosen, _max));
++	} else if (_minApplied) {
++		_minApplied = false;
++		_field->setMinHeight(std::min(OneLineHeight(), _max));
++	}
++}
++
++int FieldResize::maxHeight() const {
++	return FieldMaxHeight(_parent);
++}
++
++void FieldResize::setupHandle(
++		rpl::producer<QRect> edge,
++		rpl::producer<bool> shown) {
++	const auto handle = _handle.get();
++	handle->setCursor(style::cur_sizever);
++
++	std::move(edge) | rpl::on_next([=](QRect rect) {
++		const auto height = style::ConvertScale(kHandleHeight);
++		handle->setGeometry(
++			rect.x(),
++			rect.y() - height,
++			rect.width(),
++			height);
++	}, handle->lifetime());
++
++	rpl::combine(
++		std::move(shown),
++		ResizableFieldValue()
++	) | rpl::on_next([=](bool shown, bool enabled) {
++		handle->toggle(shown && enabled);
++	}, handle->lifetime());
++
++	handle->paintRequest() | rpl::on_next([=] {
++		if (!_hovered && !_dragging) {
++			return;
++		}
++		auto p = QPainter(handle);
++		auto hq = PainterHighQualityEnabler(p);
++		const auto width = style::ConvertScale(kLineWidth);
++		const auto height = style::ConvertScale(kLineHeight);
++		const auto radius = height / 2.;
++		p.setOpacity(kLineOpacity);
++		p.setPen(Qt::NoPen);
++		p.setBrush(st::windowSubTextFg);
++		p.drawRoundedRect(
++			QRect(
++				(handle->width() - width) / 2,
++				(handle->height() - height) / 2,
++				width,
++				height),
++			radius,
++			radius);
++	}, handle->lifetime());
++
++	handle->events() | rpl::on_next([=](not_null<QEvent*> e) {
++		handleEvent(e);
++	}, handle->lifetime());
++}
++
++void FieldResize::setupApply(bool applyNow) {
++	_appliedChosen = ChosenHeight(_parent);
++	rpl::merge(
++		ResizableFieldValue() | rpl::skip(1) | rpl::to_empty,
++		FieldHeightChanges()
++	) | rpl::on_next([=] {
++		if (!_dragging) {
++			apply();
++		}
++	}, _handle->lifetime());
++
++	_parent->heightValue() | rpl::on_next([=] {
++		if (!_dragging && ChosenHeight(_parent) != _appliedChosen) {
++			apply();
++		}
++	}, _handle->lifetime());
++
++	if (applyNow && ResizableField() && FieldHeight() > 0) {
++		apply();
++	}
++}
++
++void FieldResize::handleEvent(not_null<QEvent*> e) {
++	const auto type = e->type();
++	if (type == QEvent::Enter || type == QEvent::Leave) {
++		_hovered = (type == QEvent::Enter);
++		_handle->update();
++		return;
++	} else if (type != QEvent::MouseButtonPress
++		&& type != QEvent::MouseMove
++		&& type != QEvent::MouseButtonRelease
++		&& type != QEvent::MouseButtonDblClick) {
++		return;
++	}
++	const auto mouse = static_cast<QMouseEvent*>(e.get());
++	if (type == QEvent::MouseMove) {
++		if (_pressed) {
++			drag(mouse->globalPos().y());
++		}
++		return;
++	} else if (mouse->button() != Qt::LeftButton) {
++		return;
++	} else if (type == QEvent::MouseButtonPress) {
++		_pressed = true;
++		_dragStartY = _dragLastY = mouse->globalPos().y();
++		_dragStartHeight = _field->height();
++	} else if (type == QEvent::MouseButtonRelease) {
++		_pressed = false;
++		finishDrag();
++	} else {
++		_pressed = false;
++		SetFieldHeight(0);
++	}
++}
++
++void FieldResize::drag(int globalY) {
++	if (globalY == _dragLastY || _applying) {
++		return;
++	}
++	_dragLastY = globalY;
++	const auto height = ClampHeight(
++		_parent,
++		_dragStartHeight + _dragStartY - globalY);
++	if (!_dragging && height == _dragStartHeight) {
++		return;
++	}
++	_dragging = true;
++	SetFieldHeight(Unscaled(height));
++	apply();
++	_handle->update();
++}
++
++void FieldResize::finishDrag() {
++	if (!_dragging) {
++		return;
++	}
++	_dragging = false;
++	apply();
++	_handle->update();
++}
++
++void FieldResize::apply() {
++	if (_applying) {
++		return;
++	} else if (_parent->height() <= 0) {
++		_appliedChosen = -1;
++		return;
++	}
++	_applying = true;
++	_appliedChosen = ChosenHeight(_parent);
++	_apply();
++	_applying = false;
++}
++
++int FieldMaxHeight(not_null<const QWidget*> widget) {
++	return std::max(
++		st::historyComposeFieldMaxHeight,
++		ChosenHeight(widget));
++}
++
++int FieldResizeMaxHeight(const FieldResize *resize) {
++	return resize
++		? resize->maxHeight()
++		: st::historyComposeFieldMaxHeight;
++}
++
++void FieldResizeSetMax(
++		FieldResize *resize,
++		not_null<Ui::InputField*> field,
++		int height) {
++	if (resize) {
++		resize->setMaxHeight(height);
++	} else {
++		field->setMaxHeight(height);
++	}
++}
++
++void FieldResizeRaise(FieldResize *resize) {
++	if (resize) {
++		resize->raise();
++	}
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_field_resize.h b/Telegram/SourceFiles/tele/tele_field_resize.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..285745d4b6c26d984730f0046a4a4a3fd2be40ce
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_field_resize.h
+@@ -0,0 +1,67 @@
++#pragma once
++
++#include "base/unique_qptr.h"
++
++namespace Ui {
++class InputField;
++class RpWidget;
++} // namespace Ui
++
++namespace Tele {
++
++class FieldResizeHandle;
++
++struct FieldResizeDescriptor {
++	not_null<Ui::RpWidget*> parent;
++	not_null<Ui::InputField*> field;
++	rpl::producer<QRect> edge;
++	rpl::producer<bool> shown;
++	QWidget *above = nullptr;
++	Fn<void()> apply;
++	bool applyNow = false;
++};
++
++class FieldResize final {
++public:
++	explicit FieldResize(FieldResizeDescriptor &&descriptor);
++	~FieldResize();
++
++	void raise();
++	void setMaxHeight(int height);
++	[[nodiscard]] int maxHeight() const;
++
++private:
++	void setupHandle(rpl::producer<QRect> edge, rpl::producer<bool> shown);
++	void setupApply(bool applyNow);
++	void handleEvent(not_null<QEvent*> e);
++	void drag(int globalY);
++	void finishDrag();
++	void apply();
++	void applyMin();
++
++	const not_null<Ui::RpWidget*> _parent;
++	const not_null<Ui::InputField*> _field;
++	const Fn<void()> _apply;
++	base::unique_qptr<FieldResizeHandle> _handle;
++	int _max = 0;
++	int _appliedChosen = 0;
++	int _dragStartY = 0;
++	int _dragStartHeight = 0;
++	int _dragLastY = 0;
++	bool _hovered = false;
++	bool _pressed = false;
++	bool _dragging = false;
++	bool _applying = false;
++	bool _minApplied = false;
++
++};
++
++[[nodiscard]] int FieldMaxHeight(not_null<const QWidget*> widget);
++[[nodiscard]] int FieldResizeMaxHeight(const FieldResize *resize);
++void FieldResizeSetMax(
++	FieldResize *resize,
++	not_null<Ui::InputField*> field,
++	int height);
++void FieldResizeRaise(FieldResize *resize);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 0e7f669847b82ef057f45e8156cc14cc64c8e0c7..1a503617da19b349cc8b9484e973d404dbfad790 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -125,6 +125,8 @@ const char kOptionLocalDrafts[] = "tele-local-drafts";
+ const char kOptionLocalPins[] = "tele-local-pins";
+ const char kOptionDockedAttachments[] = "tele-docked-attachments";
+ const char kOptionDockedGrid[] = "tele-docked-grid";
++const char kOptionResizableField[] = "tele-resizable-field";
++const char kOptionFieldHeight[] = "tele-field-height";
+ const char kOptionLocalFolders[] = "tele-local-folders";
+ const char kOptionBookmarks[] = "tele-bookmarks";
+ const char kOptionReturnPoint[] = "tele-return-point";
+@@ -863,6 +865,16 @@ base::options::toggle DockedGridOption({
+ 	.name = "Docked media as album grid",
+ });
+ 
++base::options::toggle ResizableFieldOption({
++	.id = kOptionResizableField,
++	.name = "Resizable message field",
++});
++
++base::options::option<int> FieldHeightOption({
++	.id = kOptionFieldHeight,
++	.name = "Message field height",
++});
++
+ base::options::toggle LocalFoldersOption({
+ 	.id = kOptionLocalFolders,
+ 	.name = "Folders past the limit",
+@@ -1886,6 +1898,32 @@ rpl::producer<> DockedGridChanges() {
+ 	return DockedGridOption.changes();
+ }
+ 
++bool ResizableField() {
++	return ResizableFieldOption.value();
++}
++
++rpl::producer<bool> ResizableFieldValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(
++		ResizableFieldOption.changes()
++	) | rpl::map([] {
++		return ResizableFieldOption.value();
++	});
++}
++
++int FieldHeight() {
++	return FieldHeightOption.value();
++}
++
++void SetFieldHeight(int height) {
++	FieldHeightOption.set(height);
++}
++
++rpl::producer<> FieldHeightChanges() {
++	return FieldHeightOption.changes();
++}
++
+ bool LocalFolders() {
+ 	return LocalFoldersOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 7bf7ea49d66fa10a0f790942120c5466f04002b5..48bf4703e2138098ea1846f42e3b4a56bfcd7e1c 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -120,6 +120,8 @@ extern const char kOptionLocalDrafts[];
+ extern const char kOptionLocalPins[];
+ extern const char kOptionDockedAttachments[];
+ extern const char kOptionDockedGrid[];
++extern const char kOptionResizableField[];
++extern const char kOptionFieldHeight[];
+ extern const char kOptionLocalFolders[];
+ extern const char kOptionBookmarks[];
+ extern const char kOptionReturnPoint[];
+@@ -318,6 +320,11 @@ void SetTrayIcon(const QString &value);
+ [[nodiscard]] bool DockedGrid();
+ void SetDockedGrid(bool enabled);
+ [[nodiscard]] rpl::producer<> DockedGridChanges();
++[[nodiscard]] bool ResizableField();
++[[nodiscard]] rpl::producer<bool> ResizableFieldValue();
++[[nodiscard]] int FieldHeight();
++void SetFieldHeight(int height);
++[[nodiscard]] rpl::producer<> FieldHeightChanges();
+ [[nodiscard]] bool LocalFolders();
+ [[nodiscard]] rpl::producer<bool> LocalFoldersValue();
+ [[nodiscard]] bool MessageBookmarks();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index e1793848b6fd158c2d4323e94159b8d2a809641e..4f3b5a11d28da1f6ba5d2d504e4ec7914d91ec94 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -188,6 +188,7 @@ struct Spec {
+ 		Toggle(kOptionDownloadsPerChat),
+ 		Toggle(kOptionDockedAttachments),
+ 		Toggle(kOptionDockedGrid),
++		Toggle(kOptionResizableField),
+ 		Toggle(kOptionNoPhoneInHeader),
+ 		Toggle(kOptionNftPurchasePrice),
+ 		Toggle(kOptionLocalDrafts),
+@@ -227,6 +228,7 @@ struct Spec {
+ 		Internal(kOptionChangelogAccounts),
+ 		Internal(kOptionKnownSettings),
+ 		Internal(kOptionUncountedAccounts),
++		Internal(kOptionFieldHeight),
+ 		Internal("tele-hide-calls"),
+ 		Internal("tele-open-links-in-apps"),
+ 		Internal(kOptionShotView),

@@ -1,0 +1,265 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sat, 10 Oct 2026 11:08:21 +0300
+Subject: [PATCH] feat: send while an old wallet stays on this device
+
+---
+ .../SourceFiles/settings/settings_tele.cpp    |  4 ++
+ Telegram/SourceFiles/tele/tele_options.cpp    | 11 ++++
+ Telegram/SourceFiles/tele/tele_options.h      |  2 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |  1 +
+ .../SourceFiles/wallet/wallet_comment.cpp     |  6 +-
+ .../SourceFiles/wallet/wallet_content.cpp     | 12 +++-
+ .../SourceFiles/wallet/wallet_session.cpp     | 60 +++++++++++++++++--
+ Telegram/SourceFiles/wallet/wallet_session.h  |  1 +
+ 8 files changed, 86 insertions(+), 11 deletions(-)
+
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 33c33d3a70c8021532644e44b1246de160328094..f36ec1f4f68bebc07da7bcddaa0864a7cba12836 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -4042,6 +4042,10 @@ void FillDebug(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionWalletRotate,
+ 		{ u"wallet"_q, u"recovery phrase"_q, u"key rotation"_q, u"words"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionWalletKeepOld,
++		{ u"wallet"_q, u"old wallet"_q, u"switch now"_q, u"parked"_q });
+ 	AddOptionToggle(
+ 		builder,
+ 		::Tele::kOptionSecretChats,
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index b219e357a1c175d7b8f832e4c33904a9ed484594..b63307910472cb3abf4340a1c2c6820337aafb98 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -39,6 +39,7 @@ const char kOptionSmallWindow[] = "tele-small-window";
+ const char kOptionFontFix[] = "tele-font-fix";
+ const char kOptionForceWallet[] = "tele-force-wallet";
+ const char kOptionWalletRotate[] = "tele-wallet-rotate";
++const char kOptionWalletKeepOld[] = "tele-wallet-keep-old";
+ const char kOptionSecretChats[] = "tele-secret-chats";
+ const char kOptionHideSponsored[] = "tele-hide-sponsored";
+ const char kOptionHideProxySponsor[] = "tele-hide-proxy-sponsor";
+@@ -436,6 +437,12 @@ base::options::toggle WalletRotateOption({
+ 		"a small fee.",
+ });
+ 
++base::options::toggle WalletKeepOldOption({
++	.id = kOptionWalletKeepOld,
++	.name = "Use your wallet while an old one stays on this device",
++	.description = "Only when this device holds your current wallet's key.",
++});
++
+ base::options::toggle SecretChatsOption({
+ 	.id = kOptionSecretChats,
+ 	.name = "Secret chats β",
+@@ -1949,6 +1956,10 @@ rpl::producer<bool> WalletRotateValue() {
+ 	});
+ }
+ 
++bool WalletKeepOld() {
++	return WalletKeepOldOption.value();
++}
++
+ bool SecretChats() {
+ 	return SecretChatsOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index a51875b7effde3c2d8116882c8817b4fe5691a67..65b88fe347cf354e8a6653a3a048324872b2f08d 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -34,6 +34,7 @@ extern const char kOptionSmallWindow[];
+ extern const char kOptionFontFix[];
+ extern const char kOptionForceWallet[];
+ extern const char kOptionWalletRotate[];
++extern const char kOptionWalletKeepOld[];
+ extern const char kOptionSecretChats[];
+ extern const char kOptionHideSponsored[];
+ extern const char kOptionHideProxySponsor[];
+@@ -284,6 +285,7 @@ void SetKnownSettings(const QString &value);
+ [[nodiscard]] bool ForceWallet();
+ [[nodiscard]] bool WalletRotate();
+ [[nodiscard]] rpl::producer<bool> WalletRotateValue();
++[[nodiscard]] bool WalletKeepOld();
+ [[nodiscard]] bool SecretChats();
+ [[nodiscard]] QString CallButton();
+ void SetCallButton(const QString &value);
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 0524167b7e69888009ab958cf91a96d4adb6a7a0..767bbbe72fc620a09fcceefca31b13608bf600e9 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -127,6 +127,7 @@ struct Spec {
+ 		Toggle(kOptionFontFix),
+ 		Toggle(kOptionForceWallet),
+ 		Toggle(kOptionWalletRotate),
++		Toggle(kOptionWalletKeepOld),
+ 		Toggle(kOptionSecretChats),
+ 		Toggle(kOptionHideSponsored),
+ 		Toggle(kOptionHideProxySponsor),
+diff --git a/Telegram/SourceFiles/wallet/wallet_comment.cpp b/Telegram/SourceFiles/wallet/wallet_comment.cpp
+index 3cc60dffce7f64d68081af908a3f8f01e3897ebf..7d8d4e4c848d7cc76e4aec34a450936e466eb98d 100644
+--- a/Telegram/SourceFiles/wallet/wallet_comment.cpp
++++ b/Telegram/SourceFiles/wallet/wallet_comment.cpp
+@@ -175,7 +175,8 @@ void TransferComment::activateAttempt(
+ 		// A different wallet parked on this device blocks the scope, not
+ 		// the comment: the conflict box resolves it, and the same click
+ 		// then continues into the restore or import the comment needs.
+-		if (_session->wallet().deviceCustodyState().conflict) {
++		if (_session->wallet().deviceCustodyState().conflict
++			&& !_session->wallet().oldWalletKept()) {
+ 			ShowWalletConflict(show, [=] {
+ 				if (weak) {
+ 					weak->activateAttempt(show);
+@@ -295,7 +296,8 @@ void TransferComment::resolveWallet(std::shared_ptr<Main::SessionShow> show) {
+ 			if (show->valid()) {
+ 				show->showToast(tr::lng_wallet_comment_key_mismatch(tr::now));
+ 			}
+-		} else if (wallet.deviceCustodyState().conflict) {
++		} else if (wallet.deviceCustodyState().conflict
++			&& !wallet.oldWalletKept()) {
+ 			// A wallet parked here is what activate() opens the conflict box
+ 			// for, and no wait can clear it. The press goes back there once,
+ 			// and ends if the box is dismissed without switching: nothing
+diff --git a/Telegram/SourceFiles/wallet/wallet_content.cpp b/Telegram/SourceFiles/wallet/wallet_content.cpp
+index 00f266dd09fad1fd642f82540c4a3b540c186611..8928249f4a1d5b679dda349e6293c63f58152f43 100644
+--- a/Telegram/SourceFiles/wallet/wallet_content.cpp
++++ b/Telegram/SourceFiles/wallet/wallet_content.cpp
+@@ -11024,7 +11024,7 @@ void RunKeyRequiringAction(
+ 		return;
+ 	}
+ 	const auto state = show->session().wallet().deviceCustodyState();
+-	if (state.conflict) {
++	if (state.conflict && !show->session().wallet().oldWalletKept()) {
+ 		// Resolving the conflict lands no key: it drops the parked record
+ 		// or exports its phrase. The same press climbs this ladder again
+ 		// once the parked wallet is switched away, into whatever the served
+@@ -13301,7 +13301,13 @@ void WalletConflictBox(
+ 	box->addRow(
+ 		object_ptr<Ui::FlatLabel>(
+ 			box,
+-			tr::lng_wallet_conflict_text(),
++			rpl::single(Tele::Lower(wallet->oldWalletKept()
++				? u"This device still has the keys of a wallet you used "
++					"before. Save its secret phrase before you remove it "
++					"from this device."_q
++				: u"This device still has the keys of a wallet you used "
++					"before. Save its secret phrase, then remove it from "
++					"this device to keep using your current wallet."_q)),
+ 			st::boxLabel),
+ 		st::boxRowPadding);
+ 
+@@ -13348,7 +13354,7 @@ void WalletConflictBox(
+ 				WalletRevealFlow(show, key);
+ 			});
+ 			const auto switchNow = actions.add(
+-				tr::lng_wallet_conflict_switch(),
++				rpl::single(Tele::Lower(u"Remove from this device"_q)),
+ 				st::attentionBoxButton);
+ 			switchNow->setClickedCallback([=] {
+ 				if (state->busy) {
+diff --git a/Telegram/SourceFiles/wallet/wallet_session.cpp b/Telegram/SourceFiles/wallet/wallet_session.cpp
+index e6e90b04fa5cb5d205c73d63099401a0ce4eedfc..428395b62741e026ca7bb7f8a77bae4066ccf88f 100644
+--- a/Telegram/SourceFiles/wallet/wallet_session.cpp
++++ b/Telegram/SourceFiles/wallet/wallet_session.cpp
+@@ -571,6 +571,18 @@ struct MergedHead {
+ 		|| record.unresolved(servedKey);
+ }
+ 
++[[nodiscard]] bool OnlyOtherWalletsBesidesCurrent(
++		const CustodyStore &store,
++		const QString &canonicalAddress,
++		const QByteArray &servedKey) {
++	const auto current = store.current(canonicalAddress, servedKey);
++	return current && ranges::none_of(store.records, [&](
++			const CustodyRecord &record) {
++		return (&record != current)
++			&& (CanonicalAddress(record.address) == canonicalAddress);
++	});
++}
++
+ // WHY: a parked record at the served address is an older key of this
+ // same account, so its balance is the one the card already shows.
+ [[nodiscard]] QString CheckableParkedAddress(
+@@ -3260,20 +3272,31 @@ bool Session::commentAccessReady() const {
+ 
+ bool Session::commentAccessAvailable() const {
+ 	const auto identity = transferWalletIdentity();
++	const auto onlyCurrent = [&] {
++		return (_custody->records.size() <= 1)
++			&& !ranges::any_of(_custody->records, [&](
++					const CustodyRecord &record) {
++				return &record != _custody->current(
++					identity->address,
++					identity->publicKey);
++			});
++	};
++	const auto keptOld = [&] {
++		return Tele::WalletKeepOld()
++			&& OnlyOtherWalletsBesidesCurrent(
++				*_custody,
++				identity->address,
++				identity->publicKey);
++	};
+ 	return identity.has_value()
+ 		&& _custody.has_value()
+ 		&& !_custodyReadFailed
+-		&& _custody->records.size() <= 1
+ 		&& !_custody->pendingRotation
+ 		&& !(_clientStopping && !_clientRecordId.isEmpty())
+ 		&& !_pending
+ 		&& !_sendUnresolved
+ 		&& _sendState.current() == SendState::Idle
+-		&& !ranges::any_of(_custody->records, [&](const CustodyRecord &record) {
+-			return &record != _custody->current(
+-				identity->address,
+-				identity->publicKey);
+-		});
++		&& (onlyCurrent() || keptOld());
+ }
+ 
+ bool Session::commentScopeCurrent(
+@@ -5414,6 +5437,31 @@ DeviceCustodyState Session::deviceCustodyState() const {
+ 	return _deviceCustody.current();
+ }
+ 
++bool Session::oldWalletKept() const {
++	if (!Tele::WalletKeepOld()
++		|| !_custody
++		|| _custodyReadFailed
++		|| _clientStopping
++		|| _presence.current() != Presence::Ready
++		|| _deviceCustody.current().mode != DeviceMode::Full) {
++		return false;
++	}
++	const auto identity = transferWalletIdentity();
++	if (!identity) {
++		return false;
++	}
++	const auto current = _custody->current(
++		identity->address,
++		identity->publicKey);
++	return current
++		&& !current->recordId.isEmpty()
++		&& (current->recordId == _clientRecordId)
++		&& OnlyOtherWalletsBesidesCurrent(
++			*_custody,
++			identity->address,
++			identity->publicKey);
++}
++
+ auto Session::deviceCustodyStateValue() const
+ -> rpl::producer<DeviceCustodyState> {
+ 	return _deviceCustody.value();
+diff --git a/Telegram/SourceFiles/wallet/wallet_session.h b/Telegram/SourceFiles/wallet/wallet_session.h
+index d798e80abf14ab79ae5816f0187bced2fcab02be..50dfda4743e3500da1dd7ffb16b49e2ba2e83345 100644
+--- a/Telegram/SourceFiles/wallet/wallet_session.h
++++ b/Telegram/SourceFiles/wallet/wallet_session.h
+@@ -628,6 +628,7 @@ public:
+ 	[[nodiscard]] std::optional<BackupDisableApproval> backupDisableApproval();
+ 	[[nodiscard]] VaultRuntime &vault() const;
+ 	[[nodiscard]] DeviceCustodyState deviceCustodyState() const;
++	[[nodiscard]] bool oldWalletKept() const;
+ 	[[nodiscard]] auto deviceCustodyStateValue() const
+ 		-> rpl::producer<DeviceCustodyState>;
+ 	[[nodiscard]] rpl::producer<> custodyUpdates() const;

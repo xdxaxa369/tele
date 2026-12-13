@@ -1,0 +1,192 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 7 Oct 2026 19:00:27 +0300
+Subject: [PATCH] feat: show when media was uploaded in the media viewer
+
+---
+ .../media/view/media_view_overlay_widget.cpp  |  6 +++++
+ .../SourceFiles/settings/settings_tele.cpp    |  4 ++++
+ Telegram/SourceFiles/tele/tele_options.cpp    | 11 +++++++++
+ Telegram/SourceFiles/tele/tele_options.h      |  2 ++
+ Telegram/SourceFiles/tele/tele_peer_id.cpp    | 24 +++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_peer_id.h      |  7 ++++++
+ .../SourceFiles/tele/tele_settings_io.cpp     |  1 +
+ 7 files changed, 55 insertions(+)
+
+diff --git a/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp b/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
+index 37101cd2f5433d840a77daa3be89c8ce4eb9ae8e..bee40cc4ef06bf3fe864dbe0e88894e814b463fc 100644
+--- a/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
++++ b/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
+@@ -1877,6 +1877,12 @@ void OverlayWidget::updateControls() {
+ 		_dateText,
+ 		Tele::MediaDc(_photo, _document),
+ 		u" · "_q);
++	_dateText = Tele::AppendUploadDate(
++		_dateText,
++		_message,
++		_photo,
++		_document,
++		u" · "_q);
+ 	const auto destroyAt = _message ? _message->mediaDestroyAt() : TimeId();
+ 	if (destroyAt > 0) {
+ 		const auto left = std::max(
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 776837a73b29c626d4bb29ad7578381dc9ec0a4b..ccc2eea92910fae855ed7a84274c52d4d8d83cd4 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3648,6 +3648,10 @@ void FillProfiles(SectionBuilder &builder) {
+ 		::Tele::kOptionShowDc,
+ 		::Info::Profile::kOptionShowPeerIdBelowAbout,
+ 	});
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionMediaUploadDate,
++		{ u"date"_q, u"forward"_q, u"original"_q, u"media viewer"_q });
+ 	AddOptionToggle(builder, ::Tele::kOptionNoPhoneInHeader);
+ 	AddOptionToggle(
+ 		builder,
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index e8f654341726672e401956b00d74955a0278e3a9..a922d074a1b3610113c1dde59d618d31d2dfc027 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -81,6 +81,7 @@ const char kOptionPeerIdsWithoutSpaces[] = "tele-peer-ids-without-spaces";
+ const char kOptionBotApiPeerIds[] = "tele-bot-api-peer-ids";
+ const char kOptionShowDc[] = "tele-show-dc";
+ const char kOptionMergeIdDc[] = "tele-merge-id-dc";
++const char kOptionMediaUploadDate[] = "tele-media-upload-date";
+ const char kOptionMessageIdMenu[] = "tele-message-id-menu";
+ const char kOptionHideIgnored[] = "tele-hide-ignored";
+ const char kOptionMuteIgnored[] = "tele-mute-ignored";
+@@ -693,6 +694,12 @@ base::options::toggle MergeIdDcOption({
+ 	.name = "ID and DC in one row",
+ });
+ 
++base::options::toggle MediaUploadDateOption({
++	.id = kOptionMediaUploadDate,
++	.name = "Show when photos and files were uploaded",
++	.description = "In the media viewer, when it differs from the message date.",
++});
++
+ base::options::toggle MessageIdMenuOption({
+ 	.id = kOptionMessageIdMenu,
+ 	.name = "Show message ID in the message menu",
+@@ -2146,6 +2153,10 @@ bool ShowDc() {
+ 	return ShowDcOption.value();
+ }
+ 
++bool MediaUploadDate() {
++	return MediaUploadDateOption.value();
++}
++
+ rpl::producer<bool> ShowDcValue() {
+ 	return rpl::single(
+ 		rpl::empty
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index b93d14eddc94fa80d66336efa8b5f8620d597be5..e72ae6e44edb51c08b4a27e4f888e41d7dcdc91b 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -76,6 +76,7 @@ extern const char kOptionPeerIdsWithoutSpaces[];
+ extern const char kOptionBotApiPeerIds[];
+ extern const char kOptionShowDc[];
+ extern const char kOptionMergeIdDc[];
++extern const char kOptionMediaUploadDate[];
+ extern const char kOptionMessageIdMenu[];
+ extern const char kOptionHideIgnored[];
+ extern const char kOptionMuteIgnored[];
+@@ -334,6 +335,7 @@ void SetReactionsOrder(const QString &value);
+ [[nodiscard]] bool BotApiPeerIds();
+ [[nodiscard]] rpl::producer<> PeerIdFormatChanges();
+ [[nodiscard]] bool ShowDc();
++[[nodiscard]] bool MediaUploadDate();
+ [[nodiscard]] rpl::producer<bool> ShowDcValue();
+ [[nodiscard]] rpl::producer<bool> MergeIdDcValue();
+ [[nodiscard]] bool MessageIdMenu();
+diff --git a/Telegram/SourceFiles/tele/tele_peer_id.cpp b/Telegram/SourceFiles/tele/tele_peer_id.cpp
+index 68166329618c51d17423b196f789bf8d267a5488..9e92bec88f3aac50c18b6be446e155176142297e 100644
+--- a/Telegram/SourceFiles/tele/tele_peer_id.cpp
++++ b/Telegram/SourceFiles/tele/tele_peer_id.cpp
+@@ -1,6 +1,7 @@
+ #include "tele/tele_peer_id.h"
+ 
+ #include "base/options.h"
++#include "base/unixtime.h"
+ #include "data/data_changes.h"
+ #include "data/data_chat.h"
+ #include "data/data_document.h"
+@@ -18,6 +19,7 @@
+ #include "tele/tele_notices.h"
+ #include "tele/tele_options.h"
+ #include "ui/image/image_location.h"
++#include "ui/text/format_values.h"
+ #include "ui/text/text_utilities.h"
+ #include "ui/toast/toast.h"
+ #include "ui/widgets/labels.h"
+@@ -31,6 +33,7 @@ namespace {
+ constexpr auto kLinkIndex = uint16(1);
+ constexpr auto kChannelShift = int64(1000000000000LL);
+ constexpr auto kPhotoHistoryLimit = 500;
++constexpr auto kUploadDateSkip = TimeId(5 * 60);
+ 
+ struct PeerDcInfo {
+ 	int dc = 0;
+@@ -414,4 +417,25 @@ QString AppendDc(QString text, int dc, const QString &separator) {
+ 	return text.isEmpty() ? label : (text + separator + label);
+ }
+ 
++QString AppendUploadDate(
++		QString text,
++		const HistoryItem *item,
++		PhotoData *photo,
++		DocumentData *document,
++		const QString &separator) {
++	const auto date = !MediaUploadDate()
++		? TimeId()
++		: photo
++		? photo->date()
++		: document
++		? document->date
++		: TimeId();
++	if (!item || !date || std::abs(date - item->date()) < kUploadDateSkip) {
++		return text;
++	}
++	const auto label = Lower(u"uploaded %1"_q.arg(
++		Ui::FormatDateTime(base::unixtime::parse(date))));
++	return text.isEmpty() ? label : (text + separator + label);
++}
++
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_peer_id.h b/Telegram/SourceFiles/tele/tele_peer_id.h
+index 8655d4b60eba3451bd990ba4264b68cbd88b9334..76b3d970edb81a892b496dda274f019866474759 100644
+--- a/Telegram/SourceFiles/tele/tele_peer_id.h
++++ b/Telegram/SourceFiles/tele/tele_peer_id.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++class HistoryItem;
+ class PeerData;
+ class PhotoData;
+ class DocumentData;
+@@ -29,5 +30,11 @@ void SetupPeerDcLabel(
+ 	not_null<Window::SessionController*> controller);
+ [[nodiscard]] int MediaDc(PhotoData *photo, DocumentData *document);
+ [[nodiscard]] QString AppendDc(QString text, int dc, const QString &separator);
++[[nodiscard]] QString AppendUploadDate(
++	QString text,
++	const HistoryItem *item,
++	PhotoData *photo,
++	DocumentData *document,
++	const QString &separator);
+ 
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 216c8122bc0d06b3210e82d05196436d8aef3897..5df5ae299eba94b2ba8f7c5d35777b498c7ddf1f 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -169,6 +169,7 @@ struct Spec {
+ 		Toggle(kOptionBotApiPeerIds),
+ 		Toggle(kOptionShowDc),
+ 		Toggle(kOptionMergeIdDc),
++		Toggle(kOptionMediaUploadDate),
+ 		Toggle(kOptionMessageIdMenu),
+ 		Toggle(kOptionHideIgnored),
+ 		Toggle(kOptionMuteIgnored),

@@ -1,0 +1,183 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 30 Sep 2026 04:51:40 +0300
+Subject: [PATCH] feat: choose which deleted messages to keep
+
+---
+ .../SourceFiles/settings/settings_tele.cpp    | 15 ++++++++
+ Telegram/SourceFiles/tele/tele_deleted.cpp    | 16 +++++++--
+ Telegram/SourceFiles/tele/tele_options.cpp    | 36 ++++++++++++++++++-
+ Telegram/SourceFiles/tele/tele_options.h      |  6 ++++
+ .../SourceFiles/tele/tele_settings_io.cpp     |  3 ++
+ 5 files changed, 73 insertions(+), 3 deletions(-)
+
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 73fafbbf3633f53b0f4cd054c627c368fbe4fc7a..c144864d9f21e56afb75a06d110d978c889e8d77 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -1970,6 +1970,21 @@ void FillChats(SectionBuilder &builder) {
+ 	AddOptionToggle(builder, ::Tele::kOptionMessageSeconds);
+ 	AddOptionToggle(builder, ::Tele::kOptionEditHistory);
+ 	AddOptionToggle(builder, ::Tele::kOptionKeepDeleted);
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionKeepDeletedBots,
++		{},
++		::Tele::kOptionKeepDeleted);
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionKeepDeletedSaved,
++		{},
++		::Tele::kOptionKeepDeleted);
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionKeepDeletedOwn,
++		{ u"own"_q, u"yourself"_q },
++		::Tele::kOptionKeepDeleted);
+ 	AddOptionToggle(
+ 		builder,
+ 		::Tele::kOptionDeletedIcon,
+diff --git a/Telegram/SourceFiles/tele/tele_deleted.cpp b/Telegram/SourceFiles/tele/tele_deleted.cpp
+index 9976fedc2dcfb4749af57c922ebf744b8af57519..de22ce266e5c27a9ef699ca6b6e32c7519d9c0e3 100644
+--- a/Telegram/SourceFiles/tele/tele_deleted.cpp
++++ b/Telegram/SourceFiles/tele/tele_deleted.cpp
+@@ -3,6 +3,7 @@
+ #include "data/data_histories.h"
+ #include "data/data_media_types.h"
+ #include "data/data_session.h"
++#include "data/data_user.h"
+ #include "history/history.h"
+ #include "history/history_item.h"
+ #include "history/view/history_view_element.h"
+@@ -126,6 +127,15 @@ void Forget(
+ 		&& !(media && media->ttlSeconds());
+ }
+ 
++[[nodiscard]] bool Wanted(not_null<HistoryItem*> item) {
++	const auto peer = item->history()->peer;
++	if (peer->isSelf()) {
++		return KeepDeletedSaved();
++	}
++	const auto user = peer->asUser();
++	return !user || !user->isBot() || KeepDeletedBots();
++}
++
+ [[nodiscard]] HistoryItem *FirstLoaded(not_null<History*> history) {
+ 	for (const auto &block : history->blocks) {
+ 		for (const auto &view : block->messages) {
+@@ -153,12 +163,14 @@ void Forget(
+ }
+ 
+ void Keep(std::vector<not_null<HistoryItem*>> &items, bool own) {
+-	if (!KeepDeletedMessages()) {
++	if (!KeepDeletedMessages() || (own && !KeepDeletedOwn())) {
+ 		return;
+ 	}
+ 	auto kept = std::vector<not_null<HistoryItem*>>();
+ 	items.erase(ranges::remove_if(items, [&](not_null<HistoryItem*> item) {
+-		if (!Keepable(item) || (own && IsKeptDeleted(item))) {
++		if (!Keepable(item)
++			|| !Wanted(item)
++			|| (own && IsKeptDeleted(item))) {
+ 			return false;
+ 		}
+ 		const auto history = item->history();
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index dfc8d1b029e3a5720e15012e76819d18c8b36d3a..f84397062df97b94fbcd9119f51eb1a47d87242c 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -66,6 +66,9 @@ const char kOptionIgnoredUsers[] = "tele-ignored-users";
+ const char kOptionMessageSeconds[] = "tele-message-seconds";
+ const char kOptionEditHistory[] = "tele-edit-history";
+ const char kOptionKeepDeleted[] = "tele-keep-deleted";
++const char kOptionKeepDeletedBots[] = "tele-keep-deleted-bots";
++const char kOptionKeepDeletedSaved[] = "tele-keep-deleted-saved";
++const char kOptionKeepDeletedOwn[] = "tele-keep-deleted-own";
+ const char kOptionDeletedIcon[] = "tele-deleted-icon";
+ const char kOptionDeletedReply[] = "tele-deleted-reply";
+ const char kOptionRevealSpoilers[] = "tele-reveal-spoilers";
+@@ -497,7 +500,26 @@ base::options::toggle EditHistoryOption({
+ base::options::toggle KeepDeletedOption({
+ 	.id = kOptionKeepDeleted,
+ 	.name = "Keep deleted messages",
+-	.description = "Kept until tele restarts, including ones you delete yourself.",
++	.description = "Kept until tele restarts.",
++});
++
++base::options::toggle KeepDeletedBotsOption({
++	.id = kOptionKeepDeletedBots,
++	.name = "In bot chats",
++	.defaultValue = true,
++});
++
++base::options::toggle KeepDeletedSavedOption({
++	.id = kOptionKeepDeletedSaved,
++	.name = "In Saved Messages",
++	.defaultValue = true,
++});
++
++base::options::toggle KeepDeletedOwnOption({
++	.id = kOptionKeepDeletedOwn,
++	.name = "Ones you delete",
++	.description = "Only ones deleted from this device.",
++	.defaultValue = true,
+ });
+ 
+ base::options::toggle DeletedIconOption({
+@@ -1356,6 +1378,18 @@ bool KeepDeletedMessages() {
+ 	return KeepDeletedOption.value();
+ }
+ 
++bool KeepDeletedBots() {
++	return KeepDeletedBotsOption.value();
++}
++
++bool KeepDeletedSaved() {
++	return KeepDeletedSavedOption.value();
++}
++
++bool KeepDeletedOwn() {
++	return KeepDeletedOwnOption.value();
++}
++
+ bool DeletedTrashIcon() {
+ 	return DeletedIconOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 0a88c9e9a0a50b953bf8f5890b09bc650200d590..dfec0714263d12714650d9285308f43cfba98081 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -61,6 +61,9 @@ extern const char kOptionIgnoredUsers[];
+ extern const char kOptionMessageSeconds[];
+ extern const char kOptionEditHistory[];
+ extern const char kOptionKeepDeleted[];
++extern const char kOptionKeepDeletedBots[];
++extern const char kOptionKeepDeletedSaved[];
++extern const char kOptionKeepDeletedOwn[];
+ extern const char kOptionDeletedIcon[];
+ extern const char kOptionDeletedReply[];
+ extern const char kOptionRevealSpoilers[];
+@@ -214,6 +217,9 @@ void SetIgnoredList(const QString &value);
+ [[nodiscard]] bool EditHistory();
+ [[nodiscard]] rpl::producer<bool> EditHistoryValue();
+ [[nodiscard]] bool KeepDeletedMessages();
++[[nodiscard]] bool KeepDeletedBots();
++[[nodiscard]] bool KeepDeletedSaved();
++[[nodiscard]] bool KeepDeletedOwn();
+ [[nodiscard]] bool DeletedTrashIcon();
+ [[nodiscard]] rpl::producer<bool> DeletedTrashIconValue();
+ [[nodiscard]] QString DeletedReply();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 79af425631e21583338b684bcf37d42c57fd5700..abbfc14b6db331a8b555a27cecb7f0b13942bca0 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -143,6 +143,9 @@ struct Spec {
+ 		Toggle(kOptionMessageSeconds),
+ 		Toggle(kOptionEditHistory),
+ 		Toggle(kOptionKeepDeleted),
++		Toggle(kOptionKeepDeletedBots),
++		Toggle(kOptionKeepDeletedSaved),
++		Toggle(kOptionKeepDeletedOwn),
+ 		Toggle(kOptionDeletedIcon),
+ 		Toggle(kOptionRevealSpoilers),
+ 		Toggle(kOptionCodeLineNumbers),

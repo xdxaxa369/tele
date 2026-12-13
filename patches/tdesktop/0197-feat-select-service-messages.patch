@@ -1,0 +1,250 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sat, 3 Oct 2026 11:36:27 +0300
+Subject: [PATCH] feat: select service messages
+
+---
+ Telegram/CMakeLists.txt                       |  2 +
+ .../history/history_inner_widget.cpp          |  4 +-
+ Telegram/SourceFiles/history/history_item.cpp |  2 +-
+ .../view/history_view_context_menu.cpp        |  3 +-
+ .../history/view/history_view_list_widget.cpp |  2 +
+ .../view/history_view_service_message.cpp     |  2 +
+ .../menu/menu_item_download_files.cpp         |  2 +-
+ .../SourceFiles/tele/tele_select_service.cpp  | 57 +++++++++++++++++++
+ .../SourceFiles/tele/tele_select_service.h    | 40 +++++++++++++
+ 9 files changed, 110 insertions(+), 4 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_select_service.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_select_service.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index e9e4737d4ed519d23658044cf6e79f8ec2b2b67a..e01800b07b88618dd2d906fa9b421a9f1a91c352 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3210,6 +3210,8 @@ PRIVATE
+     tele/tele_screen_capture.h
+     tele/tele_secret_media.cpp
+     tele/tele_secret_media.h
++    tele/tele_select_service.cpp
++    tele/tele_select_service.h
+     tele/tele_send_files.cpp
+     tele/tele_send_files.h
+     tele/tele_send_order.cpp
+diff --git a/Telegram/SourceFiles/history/history_inner_widget.cpp b/Telegram/SourceFiles/history/history_inner_widget.cpp
+index 0451f6f3fd23f7897f7ad4640df42cce96d55cfc..0d7787c36c5ef026edfa26d5e1ed533d378f8d0f 100644
+--- a/Telegram/SourceFiles/history/history_inner_widget.cpp
++++ b/Telegram/SourceFiles/history/history_inner_widget.cpp
+@@ -148,6 +148,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_protected.h"
+ #include "tele/tele_rich_quote.h"
+ #include "tele/tele_rmb_beside_bubble.h"
++#include "tele/tele_select_service.h"
+ 
+ #include "styles/style_chat.h"
+ #include "styles/style_menu_icons.h"
+@@ -4281,6 +4282,7 @@ HistorySelectedTextParts HistoryInner::getSelectedTextParts() const {
+ 	if (_mouseAction == MouseAction::Selecting && _dragSelFrom && _dragSelTo) {
+ 		applyDragSelection(&selected);
+ 	}
++	Tele::DropSelectedService(selected);
+ 
+ 	if (selected.empty()) {
+ 		if (const auto view = viewByItem(_selectedTextItem)) {
+@@ -5484,7 +5486,7 @@ MessageIdsList HistoryInner::getSelectedItems() const {
+ 		_selected.begin(),
+ 		_selected.end()
+ 	) | views::filter([](const auto &item) {
+-		return !item->isService() && item->isRegular();
++		return item->isRegular();
+ 	}) | views::transform([](const auto &item) {
+ 		return item->fullId();
+ 	}) | to_vector;
+diff --git a/Telegram/SourceFiles/history/history_item.cpp b/Telegram/SourceFiles/history/history_item.cpp
+index 72101f7078d01991efcc4366fb1e85a18d34dda4..4ee51d895acb3f3af84119f6f6e03814b3ac0b9d 100644
+--- a/Telegram/SourceFiles/history/history_item.cpp
++++ b/Telegram/SourceFiles/history/history_item.cpp
+@@ -3635,7 +3635,7 @@ bool HistoryItem::canDeleteForEveryone(TimeId now) const {
+ 
+ bool HistoryItem::canBeSelected() const {
+ 	return (isRegular() || isEphemeral())
+-		&& !isService()
++		&& (!isService() || canDelete())
+ 		&& !IsAnchoredEphemeral(this);
+ }
+ 
+diff --git a/Telegram/SourceFiles/history/view/history_view_context_menu.cpp b/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
+index a56733885f0862b858534a96315103dad858b16e..6af59ddbe39e545218de27e9f237f0de46d953f8 100644
+--- a/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
+@@ -1333,7 +1333,8 @@ bool AddSelectMessageAction(
+ 		return false;
+ 	} else if (!item
+ 		|| (item->isLocal() && !item->isEphemeral())
+-		|| item->isService()
++		|| (item->isService()
++			&& !list->delegate()->listIsItemGoodForSelection(item))
+ 		|| IsAnchoredEphemeral(item)
+ 		|| list->hasSelectRestriction()) {
+ 		return false;
+diff --git a/Telegram/SourceFiles/history/view/history_view_list_widget.cpp b/Telegram/SourceFiles/history/view/history_view_list_widget.cpp
+index b60c310935086a0002e9d95c74969963ff4b261c..3b14061c53e91054a9557afc320939eb238e85ab 100644
+--- a/Telegram/SourceFiles/history/view/history_view_list_widget.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_list_widget.cpp
+@@ -110,6 +110,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_full_preview.h"
+ #include "tele/tele_protected.h"
+ #include "tele/tele_rmb_beside_bubble.h"
++#include "tele/tele_select_service.h"
+ 
+ #include "styles/style_chat.h"
+ 
+@@ -4048,6 +4049,7 @@ HistorySelectedTextParts ListWidget::getSelectedTextParts() const {
+ 	if (_mouseAction == MouseAction::Selecting && !_dragSelected.empty()) {
+ 		applyDragSelection(selected);
+ 	}
++	Tele::DropSelectedService(&session(), selected);
+ 
+ 	if (selected.empty()) {
+ 		if (const auto view = viewForItem(_selectedTextItem)) {
+diff --git a/Telegram/SourceFiles/history/view/history_view_service_message.cpp b/Telegram/SourceFiles/history/view/history_view_service_message.cpp
+index 8f7f028cb67a2a6669840c7cf14beefe438f1a7c..f398ad7537970807f78dfb0c2157acedb89c90ae 100644
+--- a/Telegram/SourceFiles/history/view/history_view_service_message.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_service_message.cpp
+@@ -29,6 +29,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/ui_utility.h"
+ #include "tele/tele_bookmarks.h"
+ #include "tele/tele_deleted.h"
++#include "tele/tele_select_service.h"
+ 
+ #include "styles/style_chat.h"
+ #include "styles/style_info.h"
+@@ -652,6 +653,7 @@ void Service::draw(QPainter &p, PaintContext context) const {
+ 	Tele::PaintBookmarkServiceIcon(p, context, this, g);
+ 
+ 	paintHighlight(p, context, g.height());
++	Tele::PaintServiceSelection(p, context, this, g.height());
+ 
+ 	const auto gestureShift = context.gestureHorizontal.visualTranslationFor(
+ 		data()->id.bare);
+diff --git a/Telegram/SourceFiles/menu/menu_item_download_files.cpp b/Telegram/SourceFiles/menu/menu_item_download_files.cpp
+index 42007ecafa96ff05f71164da4613e021df8475b7..527b955aad7e000c87d930922176a64818c80167 100644
+--- a/Telegram/SourceFiles/menu/menu_item_download_files.cpp
++++ b/Telegram/SourceFiles/menu/menu_item_download_files.cpp
+@@ -47,7 +47,7 @@ using Photos = std::vector<std::pair<not_null<PhotoData*>, FullMsgId>>;
+ 		Photos &photos) {
+ 	if (!item) {
+ 		return false;
+-	} else if (Tele::ForbidsSaving(item)) {
++	} else if (Tele::ForbidsSaving(item) || item->isService()) {
+ 		return true;
+ 	} else if (const auto media = item->media()) {
+ 		if (const auto photo = media->photo()) {
+diff --git a/Telegram/SourceFiles/tele/tele_select_service.cpp b/Telegram/SourceFiles/tele/tele_select_service.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..5994f151f253b60d03a43fb2466771f3cfa04220
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_select_service.cpp
+@@ -0,0 +1,57 @@
++#include "tele/tele_select_service.h"
++
++#include "data/data_session.h"
++#include "history/history_item.h"
++#include "history/view/history_view_element.h"
++#include "history/view/history_view_list_widget.h"
++#include "main/main_session.h"
++#include "ui/chat/chat_style.h"
++
++namespace Tele {
++
++void DropSelectedService(
++		base::flat_set<not_null<HistoryItem*>, std::less<>> &selected) {
++	for (auto i = selected.begin(); i != selected.end();) {
++		if ((*i)->isService()) {
++			i = selected.erase(i);
++		} else {
++			++i;
++		}
++	}
++}
++
++void DropSelectedService(
++		not_null<Main::Session*> session,
++		base::flat_map<
++			FullMsgId,
++			HistoryView::SelectionData,
++			std::less<>> &selected) {
++	for (auto i = selected.begin(); i != selected.end();) {
++		const auto item = session->data().message(i->first);
++		if (item && item->isService()) {
++			i = selected.erase(i);
++		} else {
++			++i;
++		}
++	}
++}
++
++void PaintServiceSelection(
++		QPainter &p,
++		const Ui::ChatPaintContext &context,
++		not_null<const HistoryView::Element*> view,
++		int geometryHeight) {
++	if (!context.selected()) {
++		return;
++	}
++	const auto top = view->marginTop();
++	const auto fill = std::min(top, view->marginBottom());
++	p.fillRect(
++		0,
++		top - fill,
++		view->width(),
++		fill + geometryHeight + fill,
++		context.st->msgSelectOverlay());
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_select_service.h b/Telegram/SourceFiles/tele/tele_select_service.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..22d2ce26961eb711b0317acd761c6ddfd7737142
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_select_service.h
+@@ -0,0 +1,40 @@
++#pragma once
++
++#include "base/flat_map.h"
++#include "base/flat_set.h"
++#include "data/data_msg_id.h"
++
++class HistoryItem;
++class QPainter;
++
++namespace Main {
++class Session;
++} // namespace Main
++
++namespace Ui {
++struct ChatPaintContext;
++} // namespace Ui
++
++namespace HistoryView {
++class Element;
++struct SelectionData;
++} // namespace HistoryView
++
++namespace Tele {
++
++void DropSelectedService(
++	base::flat_set<not_null<HistoryItem*>, std::less<>> &selected);
++void DropSelectedService(
++	not_null<Main::Session*> session,
++	base::flat_map<
++		FullMsgId,
++		HistoryView::SelectionData,
++		std::less<>> &selected);
++
++void PaintServiceSelection(
++	QPainter &p,
++	const Ui::ChatPaintContext &context,
++	not_null<const HistoryView::Element*> view,
++	int geometryHeight);
++
++} // namespace Tele

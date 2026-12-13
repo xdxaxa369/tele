@@ -1,0 +1,405 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 30 Sep 2026 03:30:38 +0300
+Subject: [PATCH] feat: choose the map service for locations
+
+---
+ Telegram/CMakeLists.txt                       |  2 +
+ .../history/history_location_manager.cpp      |  3 +-
+ .../view/media/history_view_location.cpp      |  3 +-
+ .../SourceFiles/settings/settings_tele.cpp    |  2 +
+ Telegram/SourceFiles/tele/tele_app_links.cpp  | 85 ++++++++++++++++++-
+ Telegram/SourceFiles/tele/tele_app_links.h    | 13 +++
+ .../SourceFiles/tele/tele_app_links_box.cpp   | 18 +++-
+ Telegram/SourceFiles/tele/tele_maps.cpp       | 58 +++++++++++++
+ Telegram/SourceFiles/tele/tele_maps.h         | 14 +++
+ .../SourceFiles/tele/tele_settings_io.cpp     |  3 +-
+ 10 files changed, 192 insertions(+), 9 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_maps.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_maps.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index bfb520e917b3fc64b1c1820e0d63f0815386c1f7..ac79764907cddf1d6f6972105d871f3cf2734941 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3074,6 +3074,8 @@ PRIVATE
+     tele/tele_local_pins.h
+     tele/tele_lowercase.cpp
+     tele/tele_lowercase.h
++    tele/tele_maps.cpp
++    tele/tele_maps.h
+     tele/tele_menu_order.cpp
+     tele/tele_menu_order.h
+     tele/tele_message_menu.cpp
+diff --git a/Telegram/SourceFiles/history/history_location_manager.cpp b/Telegram/SourceFiles/history/history_location_manager.cpp
+index d02fd21fd5ef539df4ed5e5dc4e6263b94ba328c..f0c3bcd95bdd388b19397833f09616f86d099124 100644
+--- a/Telegram/SourceFiles/history/history_location_manager.cpp
++++ b/Telegram/SourceFiles/history/history_location_manager.cpp
+@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "core/file_utilities.h"
+ #include "lang/lang_keys.h"
+ #include "platform/platform_specific.h"
++#include "tele/tele_maps.h"
+ 
+ QString LocationClickHandler::copyToClipboardText() const {
+ 	return _text;
+@@ -20,7 +21,7 @@ QString LocationClickHandler::copyToClipboardContextItemText() const {
+ }
+ 
+ void LocationClickHandler::onClick(ClickContext context) const {
+-	Platform::LaunchMaps(_point, [text = _text] {
++	Tele::LaunchMaps(_point, [text = _text] {
+ 		File::OpenUrl(text);
+ 	});
+ }
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_location.cpp b/Telegram/SourceFiles/history/view/media/history_view_location.cpp
+index cd59f966a96e810a4831e60c5ba6364b05a4d46f..ae891da7fce4e47c51446387852061e80fd69950 100644
+--- a/Telegram/SourceFiles/history/view/media/history_view_location.cpp
++++ b/Telegram/SourceFiles/history/view/media/history_view_location.cpp
+@@ -26,6 +26,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/dynamic_image.h"
+ #include "ui/dynamic_thumbnails.h"
+ #include "ui/painter.h"
++#include "tele/tele_maps.h"
+ #include "tele/tele_shot_sharp.h"
+ 
+ #include "styles/style_chat.h"
+@@ -141,7 +142,7 @@ Location::Location(
+ , _data(data)
+ , _title(st::msgMinWidth)
+ , _description(st::msgMinWidth)
+-, _link(std::make_shared<LocationClickHandler>(point)) {
++, _link(Tele::LocationLink(point, title)) {
+ 	if (!title.isEmpty()) {
+ 		_title.setText(
+ 			st::webPageTitleStyle,
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index ac90be425333efe23ea5270d0ce86be6fedc5c5f..7019815c423936ae7273cbe494961164f112f5e4 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -1565,6 +1565,8 @@ void AddAppLinks(SectionBuilder &builder) {
+ 			u"discord"_q,
+ 			u"steam"_q,
+ 			u"zoom"_q,
++			u"maps"_q,
++			u"location"_q,
+ 			u"desktop app"_q,
+ 		},
+ 	});
+diff --git a/Telegram/SourceFiles/tele/tele_app_links.cpp b/Telegram/SourceFiles/tele/tele_app_links.cpp
+index 8d92e167a0fa9b47b8545d3a538ad2258bdf680f..ca215b6318a478918115404fcd35ad54d6fe0d87 100644
+--- a/Telegram/SourceFiles/tele/tele_app_links.cpp
++++ b/Telegram/SourceFiles/tele/tele_app_links.cpp
+@@ -223,7 +223,9 @@ void MigrateLegacy() {
+ 	}
+ 	auto object = QJsonObject();
+ 	for (const auto &service : AppLinkServices()) {
+-		object.insert(service.id, u"official"_q);
++		if (service.sites.empty()) {
++			object.insert(service.id, u"official"_q);
++		}
+ 	}
+ 	SetAppLinks(Compact(object));
+ }
+@@ -796,6 +798,36 @@ const std::vector<AppLinkService> &AppLinkServices() {
+ 		{ u"notion"_q, u"Notion"_q, u"notion"_q },
+ 		{ u"slack"_q, u"Slack"_q, u"slack"_q },
+ 		{ u"epic"_q, u"Epic Games"_q, u"com.epicgames.launcher"_q },
++		{ u"maps"_q, u"Maps"_q, u"geo"_q, {
++			{
++				u"google"_q,
++				u"Google Maps"_q,
++				u"https://maps.google.com/maps?q={lat},{lon}&ll={lat},{lon}"
++					"&z=16"_q,
++			},
++			{
++				u"osm"_q,
++				u"OpenStreetMap"_q,
++				u"https://www.openstreetmap.org/?mlat={lat}&mlon={lon}"
++					"#map=16/{lat}/{lon}"_q,
++			},
++			{
++				u"yandex"_q,
++				u"Yandex Maps"_q,
++				u"https://yandex.ru/maps/?ll={lon},{lat}&z=16"
++					"&pt={lon},{lat}"_q,
++			},
++			{
++				u"2gis"_q,
++				u"2GIS"_q,
++				u"https://2gis.ru/geo/{lon},{lat}?m={lon},{lat}/16"_q,
++			},
++			{
++				u"apple"_q,
++				u"Apple Maps"_q,
++				u"https://maps.apple.com/?ll={lat},{lon}&q={title}&z=16"_q,
++			},
++		} },
+ 	};
+ 	return result;
+ }
+@@ -825,6 +857,8 @@ AppLinkChoice ParseAppLinkChoice(const QString &value) {
+ 		return { .mode = AppLinkMode::Default };
+ 	} else if (value.startsWith(u"alt:"_q) && value.size() > 4) {
+ 		return { .mode = AppLinkMode::App, .app = value.mid(4) };
++	} else if (value.startsWith(u"site:"_q) && value.size() > 5) {
++		return { .mode = AppLinkMode::Site, .app = value.mid(5) };
+ 	} else if (value.startsWith(u"custom:"_q)) {
+ 		const auto rest = value.mid(7);
+ 		const auto separator = rest.indexOf('|');
+@@ -844,6 +878,7 @@ QString SerializeAppLinkChoice(const AppLinkChoice &choice) {
+ 	switch (choice.mode) {
+ 	case AppLinkMode::Default: return u"official"_q;
+ 	case AppLinkMode::App: return u"alt:"_q + choice.app;
++	case AppLinkMode::Site: return u"site:"_q + choice.app;
+ 	case AppLinkMode::Custom:
+ 		return u"custom:"_q + choice.path + '|' + choice.command;
+ 	case AppLinkMode::Browser: break;
+@@ -859,7 +894,8 @@ QString AppLinkChoiceLabel(
+ 		const AppLinkService &service,
+ 		const AppLinkChoice &choice) {
+ 	switch (choice.mode) {
+-	case AppLinkMode::Browser: return u"Browser"_q;
++	case AppLinkMode::Browser:
++		return service.sites.empty() ? u"Browser"_q : u"System default"_q;
+ 	case AppLinkMode::Default: return u"Default app"_q;
+ 	case AppLinkMode::App: {
+ 		const auto handlers = Handlers(service);
+@@ -867,6 +903,13 @@ QString AppLinkChoiceLabel(
+ 		return (i != end(handlers)) ? i->name : (choice.app + u", not found"_q);
+ 	}
+ 	case AppLinkMode::Custom: return QFileInfo(choice.path).fileName();
++	case AppLinkMode::Site: {
++		const auto &sites = service.sites;
++		const auto i = ranges::find(sites, choice.app, &AppLinkSite::id);
++		return (i != end(sites))
++			? i->name
++			: (choice.app + u", not found"_q);
++	}
+ 	}
+ 	return QString();
+ }
+@@ -909,6 +952,7 @@ bool OpenInApp(const QString &url) {
+ 	const auto choice = AppLinkChoiceFor(service->id);
+ 	const auto uri = QString::fromUtf8(target.toEncoded());
+ 	switch (choice.mode) {
++	case AppLinkMode::Site:
+ 	case AppLinkMode::Browser: return false;
+ 	case AppLinkMode::Default:
+ 		return LookupHandler(target.scheme())
+@@ -919,4 +963,41 @@ bool OpenInApp(const QString &url) {
+ 	return false;
+ }
+ 
++bool OpenMapsInApp(
++		const QString &lat,
++		const QString &lon,
++		const QString &title,
++		const QString &url) {
++	const auto &services = AppLinkServices();
++	const auto service = ranges::find(
++		services,
++		u"maps"_q,
++		&AppLinkService::id);
++	if (service == end(services)) {
++		return false;
++	}
++	const auto choice = AppLinkChoiceFor(service->id);
++	const auto uri = u"geo:%1,%2"_q.arg(lat, lon);
++	switch (choice.mode) {
++	case AppLinkMode::Site: {
++		const auto &sites = service->sites;
++		const auto i = ranges::find(sites, choice.app, &AppLinkSite::id);
++		if (i == end(sites)) {
++			return false;
++		}
++		const auto label = QString::fromUtf8(QUrl::toPercentEncoding(
++			title.isEmpty() ? u"Point"_q : title));
++		return QDesktopServices::openUrl(QUrl(QString(i->url)
++			.replace(u"{lat}"_q, lat)
++			.replace(u"{lon}"_q, lon)
++			.replace(u"{title}"_q, label)));
++	}
++	case AppLinkMode::App: return LaunchApp(*service, choice.app, uri);
++	case AppLinkMode::Custom: return LaunchCustom(choice, url, uri);
++	case AppLinkMode::Browser:
++	case AppLinkMode::Default: break;
++	}
++	return false;
++}
++
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_app_links.h b/Telegram/SourceFiles/tele/tele_app_links.h
+index 230100ac7009cfa87298ff6b00b0905d1db3e9b7..10df6f03754323b2008094a02b5271028fe48a76 100644
+--- a/Telegram/SourceFiles/tele/tele_app_links.h
++++ b/Telegram/SourceFiles/tele/tele_app_links.h
+@@ -2,10 +2,17 @@
+ 
+ namespace Tele {
+ 
++struct AppLinkSite {
++	QString id;
++	QString name;
++	QString url;
++};
++
+ struct AppLinkService {
+ 	QString id;
+ 	QString name;
+ 	QString scheme;
++	std::vector<AppLinkSite> sites;
+ };
+ 
+ struct AppLinkHandler {
+@@ -18,6 +25,7 @@ enum class AppLinkMode {
+ 	Default,
+ 	App,
+ 	Custom,
++	Site,
+ };
+ 
+ struct AppLinkChoice {
+@@ -44,5 +52,10 @@ void SetAppLinkChoice(const QString &service, const AppLinkChoice &choice);
+ [[nodiscard]] rpl::producer<int> AppLinksCountValue();
+ 
+ [[nodiscard]] bool OpenInApp(const QString &url);
++[[nodiscard]] bool OpenMapsInApp(
++	const QString &lat,
++	const QString &lon,
++	const QString &title,
++	const QString &url);
+ 
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_app_links_box.cpp b/Telegram/SourceFiles/tele/tele_app_links_box.cpp
+index 4f617e7e3b922c0a4fc7af6f2ddd6d17d8b40ccd..fbdb289086d492af381910c2d4adf32b2ed2ad34 100644
+--- a/Telegram/SourceFiles/tele/tele_app_links_box.cpp
++++ b/Telegram/SourceFiles/tele/tele_app_links_box.cpp
+@@ -33,16 +33,26 @@ struct Entry {
+ 
+ [[nodiscard]] bool Same(const AppLinkChoice &a, const AppLinkChoice &b) {
+ 	return (a.mode == b.mode)
+-		&& (a.mode != AppLinkMode::App || a.app == b.app);
++		&& ((a.mode != AppLinkMode::App && a.mode != AppLinkMode::Site)
++			|| a.app == b.app);
+ }
+ 
+ [[nodiscard]] std::vector<Entry> Entries(
+ 		const AppLinkService &service,
+ 		const AppLinkChoice &current) {
+ 	auto result = std::vector<Entry>();
+-	result.push_back({ .label = Lower(u"Browser"_q) });
+-	if (current.mode == AppLinkMode::Default
+-		|| AppLinkHasDefault(service.scheme)) {
++	result.push_back({
++		.label = Lower(AppLinkChoiceLabel(service, AppLinkChoice())),
++	});
++	for (const auto &site : service.sites) {
++		result.push_back({
++			.choice = { .mode = AppLinkMode::Site, .app = site.id },
++			.label = Lower(site.name),
++		});
++	}
++	if (service.sites.empty()
++		&& (current.mode == AppLinkMode::Default
++			|| AppLinkHasDefault(service.scheme))) {
+ 		const auto name = AppLinkDefaultName(service.scheme);
+ 		result.push_back({
+ 			.choice = { .mode = AppLinkMode::Default },
+diff --git a/Telegram/SourceFiles/tele/tele_maps.cpp b/Telegram/SourceFiles/tele/tele_maps.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..be81337747b5a7caf44c1d16602d5a6eb35c2d5b
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_maps.cpp
+@@ -0,0 +1,58 @@
++#include "tele/tele_maps.h"
++
++#include "data/data_location.h"
++#include "history/history_location_manager.h"
++#include "platform/platform_specific.h"
++#include "tele/tele_app_links.h"
++
++namespace Tele {
++namespace {
++
++[[nodiscard]] bool OpenMaps(
++		const Data::LocationPoint &point,
++		const QString &title) {
++	return OpenMapsInApp(
++		point.latAsString(),
++		point.lonAsString(),
++		title,
++		LocationClickHandler::Url(point));
++}
++
++class VenueClickHandler final : public LocationClickHandler {
++public:
++	VenueClickHandler(const Data::LocationPoint &point, const QString &title)
++	: LocationClickHandler(point)
++	, _point(point)
++	, _title(title) {
++	}
++
++	void onClick(ClickContext context) const override {
++		if (!OpenMaps(_point, _title)) {
++			LocationClickHandler::onClick(context);
++		}
++	}
++
++private:
++	Data::LocationPoint _point;
++	QString _title;
++
++};
++
++} // namespace
++
++void LaunchMaps(const Data::LocationPoint &point, Fn<void()> fail) {
++	if (!OpenMaps(point, QString())) {
++		Platform::LaunchMaps(point, std::move(fail));
++	}
++}
++
++ClickHandlerPtr LocationLink(
++		const Data::LocationPoint &point,
++		const QString &title) {
++	if (title.isEmpty()) {
++		return std::make_shared<LocationClickHandler>(point);
++	}
++	return std::make_shared<VenueClickHandler>(point, title);
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_maps.h b/Telegram/SourceFiles/tele/tele_maps.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..8e081400db8dae8a686b5da4c92f18e93c69cf7e
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_maps.h
+@@ -0,0 +1,14 @@
++#pragma once
++
++namespace Data {
++class LocationPoint;
++} // namespace Data
++
++namespace Tele {
++
++void LaunchMaps(const Data::LocationPoint &point, Fn<void()> fail);
++[[nodiscard]] ClickHandlerPtr LocationLink(
++	const Data::LocationPoint &point,
++	const QString &title);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 5c959ff8aad2b32ab28a46f6a5239c7a89446d74..4d1dbbc43eb5dfaf178d285632fe4d3fd9f4cf9e 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -326,7 +326,8 @@ void SetText(const Spec &spec, const QString &value) {
+ 		return SettingsGroup::Settings;
+ 	}
+ 	switch (ParseAppLinkChoice(value).mode) {
+-	case AppLinkMode::Default: return SettingsGroup::Settings;
++	case AppLinkMode::Default:
++	case AppLinkMode::Site: return SettingsGroup::Settings;
+ 	case AppLinkMode::App:
+ 	case AppLinkMode::Custom: return SettingsGroup::Device;
+ 	case AppLinkMode::Browser: break;

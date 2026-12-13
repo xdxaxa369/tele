@@ -1,0 +1,181 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 7 Oct 2026 18:55:20 +0300
+Subject: [PATCH] feat: thinner brush in the photo editor
+
+---
+ Telegram/CMakeLists.txt                         |  2 ++
+ Telegram/SourceFiles/editor/color_picker.cpp    |  6 ++++--
+ Telegram/SourceFiles/settings/settings_tele.cpp |  4 ++++
+ Telegram/SourceFiles/tele/tele_editor_brush.cpp | 17 +++++++++++++++++
+ Telegram/SourceFiles/tele/tele_editor_brush.h   |  7 +++++++
+ Telegram/SourceFiles/tele/tele_options.cpp      | 11 +++++++++++
+ Telegram/SourceFiles/tele/tele_options.h        |  2 ++
+ Telegram/SourceFiles/tele/tele_settings_io.cpp  |  1 +
+ 8 files changed, 48 insertions(+), 2 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_editor_brush.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_editor_brush.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index a42eeca5bbe93dd8f9b250495ba683c1e5467e8f..a3ed0031ec2a9b85a91367d9c902205c07bf3079 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3064,6 +3064,8 @@ PRIVATE
+     tele/tele_deleted_section.h
+     tele/tele_edit_history.cpp
+     tele/tele_edit_history.h
++    tele/tele_editor_brush.cpp
++    tele/tele_editor_brush.h
+     tele/tele_editor_eyedropper.cpp
+     tele/tele_editor_eyedropper.h
+     tele/tele_emoji_panel.cpp
+diff --git a/Telegram/SourceFiles/editor/color_picker.cpp b/Telegram/SourceFiles/editor/color_picker.cpp
+index 4260714226ce9b4d7cd310d7904cedbd490c3c15..c3a4863b5023aa907b5fd3c6d04b134cd1633751 100644
+--- a/Telegram/SourceFiles/editor/color_picker.cpp
++++ b/Telegram/SourceFiles/editor/color_picker.cpp
+@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "base/basic_types.h"
+ #include "lang/lang_keys.h"
+ #include "lottie/lottie_icon.h"
++#include "tele/tele_editor_brush.h"
+ #include "tele/tele_editor_eyedropper.h"
+ #include "ui/layers/generic_box.h"
+ #include "ui/widgets/color_editor.h"
+@@ -1034,7 +1035,7 @@ float ColorPicker::sizeControlRatioFromY(int y) const {
+ 		return 1.f;
+ 	}
+ 	const auto ratio = 1. - InterpolationRatio(top, bottom, y);
+-	return std::clamp(ratio, kMinBrushSize, 1.0);
++	return std::clamp(ratio, Tele::MinBrushRatio(kMinBrushSize), 1.0);
+ }
+ 
+ int ColorPicker::sizeControlYFromRatio(float ratio) const {
+@@ -1044,7 +1045,8 @@ int ColorPicker::sizeControlYFromRatio(float ratio) const {
+ 		return top;
+ 	}
+ 	const auto normalized = std::clamp(
+-		(ratio - kMinBrushSize) / (1.0 - kMinBrushSize),
++		(ratio - Tele::MinBrushRatio(kMinBrushSize))
++			/ (1.0 - Tele::MinBrushRatio(kMinBrushSize)),
+ 		0.0,
+ 		1.0);
+ 	return std::clamp(
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index a9d543d5163829decaf94e6bc2a72468ebdf1ebd..4e68ca19dff7f48d2e1fb01f0627385dda7fa1d4 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3164,6 +3164,10 @@ void FillSending(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionPhotoQuality,
+ 		{ u"jpeg"_q, u"compression"_q, u"quality"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionThinBrush,
++		{ u"draw"_q, u"paint"_q, u"pen"_q, u"size"_q });
+ 	AddOptionToggle(
+ 		builder,
+ 		::Tele::kOptionGifVideo,
+diff --git a/Telegram/SourceFiles/tele/tele_editor_brush.cpp b/Telegram/SourceFiles/tele/tele_editor_brush.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..5091602b4c64a9ac56b9fc497d899996d2f9534e
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_editor_brush.cpp
+@@ -0,0 +1,17 @@
++#include "tele/tele_editor_brush.h"
++
++#include "tele/tele_options.h"
++
++namespace Tele {
++namespace {
++
++// the smallest ratio the photo editor still saves (it drops 0)
++constexpr auto kThinBrushRatio = 1.5 / 100000;
++
++} // namespace
++
++float64 MinBrushRatio(float64 ratio) {
++	return ThinBrush() ? kThinBrushRatio : ratio;
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_editor_brush.h b/Telegram/SourceFiles/tele/tele_editor_brush.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..2a1d4d3927ce4248154e948cbc9faab96a70277e
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_editor_brush.h
+@@ -0,0 +1,7 @@
++#pragma once
++
++namespace Tele {
++
++[[nodiscard]] float64 MinBrushRatio(float64 ratio);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 854a7b5bb77069a119e2daf551dd4d6cf87188b0..f05b1627a9e284303c87647eb08d120a06936b50 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -162,6 +162,7 @@ const char kOptionConfirmVoice[] = "tele-confirm-voice";
+ const char kOptionPunctualScheduled[] = "tele-punctual-scheduled";
+ const char kOptionHdPhotos[] = "tele-hd-photos";
+ const char kOptionPhotoQuality[] = "tele-photo-quality";
++const char kOptionThinBrush[] = "tele-thin-brush";
+ const char kOptionGifVideo[] = "tele-gif-video";
+ const char kOptionSilentVideoAs[] = "tele-silent-video-as";
+ const char kOptionAudioVoice[] = "tele-audio-voice";
+@@ -1192,6 +1193,12 @@ base::options::toggle PhotoQualityOption({
+ 	.description = "JPEG quality 94 instead of 87, for slightly bigger files.",
+ });
+ 
++base::options::toggle ThinBrushOption({
++	.id = kOptionThinBrush,
++	.name = "Thinner brush in the photo editor",
++	.description = "The smallest brush is 1 px instead of 3.4 px.",
++});
++
+ base::options::toggle GifVideoOption({
+ 	.id = kOptionGifVideo,
+ 	.name = "Send GIFs as videos and videos as GIFs",
+@@ -2742,6 +2749,10 @@ bool PhotoQuality() {
+ 	return PhotoQualityOption.value();
+ }
+ 
++bool ThinBrush() {
++	return ThinBrushOption.value();
++}
++
+ bool GifVideo() {
+ 	return GifVideoOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index df574a22796932275b1aa2add6885493bea7877d..08034bfe3c3fd4bce7eab4b12a8ac00f6b3c7b72 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -157,6 +157,7 @@ extern const char kOptionConfirmVoice[];
+ extern const char kOptionPunctualScheduled[];
+ extern const char kOptionHdPhotos[];
+ extern const char kOptionPhotoQuality[];
++extern const char kOptionThinBrush[];
+ extern const char kOptionGifVideo[];
+ extern const char kOptionSilentVideoAs[];
+ extern const char kOptionAudioVoice[];
+@@ -453,6 +454,7 @@ void ClearMessageMenuLegacy();
+ [[nodiscard]] bool PunctualScheduled();
+ [[nodiscard]] bool HdPhotos();
+ [[nodiscard]] bool PhotoQuality();
++[[nodiscard]] bool ThinBrush();
+ [[nodiscard]] bool GifVideo();
+ [[nodiscard]] QString SilentVideoAs();
+ void SetSilentVideoAs(const QString &value);
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index f283ca4b214e2ebe92f4eafc16d1ffe1d34fcdd1..9b47a335eff81079457de6d309078ac2eb8522ce 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -239,6 +239,7 @@ struct Spec {
+ 		Toggle(kOptionPunctualScheduled),
+ 		Toggle(kOptionHdPhotos),
+ 		Toggle(kOptionPhotoQuality),
++		Toggle(kOptionThinBrush),
+ 		Toggle(kOptionGifVideo),
+ 		Toggle(kOptionAudioVoice),
+ 		Toggle(kOptionDownloadsPerChat),

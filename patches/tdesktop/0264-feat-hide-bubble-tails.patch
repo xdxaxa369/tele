@@ -1,0 +1,282 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 7 Oct 2026 18:53:29 +0300
+Subject: [PATCH] feat: hide bubble tails
+
+---
+ .../history/view/history_view_message.cpp         |  3 ++-
+ .../settings/settings_scale_preview.cpp           |  7 +++++--
+ Telegram/SourceFiles/settings/settings_tele.cpp   |  6 ++++++
+ Telegram/SourceFiles/tele/tele_ignored.cpp        | 15 +++++++++++++++
+ Telegram/SourceFiles/tele/tele_options.cpp        | 14 ++++++++++++++
+ Telegram/SourceFiles/tele/tele_options.h          |  3 +++
+ Telegram/SourceFiles/tele/tele_settings_io.cpp    |  1 +
+ .../SourceFiles/tele/tele_sticker_captions.cpp    |  9 +++++++--
+ Telegram/SourceFiles/ui/boxes/choose_font_box.cpp |  9 +++++++--
+ .../window/themes/window_theme_preview.cpp        |  5 +++--
+ 10 files changed, 63 insertions(+), 9 deletions(-)
+
+diff --git a/Telegram/SourceFiles/history/view/history_view_message.cpp b/Telegram/SourceFiles/history/view/history_view_message.cpp
+index 8c47425919b9bce5b28317dd25676a179926b3be..50eda7ffceca0dfa8b8ed184f7ba03b192916684 100644
+--- a/Telegram/SourceFiles/history/view/history_view_message.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_message.cpp
+@@ -6791,7 +6791,8 @@ Ui::BubbleRounding Message::countMessageRounding() const {
+ 		|| (rich && richMediaAtBottom())
+ 		|| (keyboard != nullptr)
+ 		|| item->isFakeAboutView()
+-		|| isCommentsRootView();
++		|| isCommentsRootView()
++		|| ::Tele::HideBubbleTails();
+ 	const auto right = hasRightLayout();
+ 	using Corner = Ui::BubbleCornerRounding;
+ 	return Ui::BubbleRounding{
+diff --git a/Telegram/SourceFiles/settings/settings_scale_preview.cpp b/Telegram/SourceFiles/settings/settings_scale_preview.cpp
+index 2d0c03c546fc90791508d2c46a72546acb5be59a..5772c8129055dd5da8a1c333649ee81f837f9235 100644
+--- a/Telegram/SourceFiles/settings/settings_scale_preview.cpp
++++ b/Telegram/SourceFiles/settings/settings_scale_preview.cpp
+@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "data/data_peer_values.h"
+ #include "data/data_user.h"
+ #include "main/main_session.h"
++#include "tele/tele_options.h"
+ #include "ui/chat/chat_style.h"
+ #include "ui/chat/chat_theme.h"
+ #include "ui/image/image_prepare.h"
+@@ -759,8 +760,10 @@ void Preview::validateBubbleCache() {
+ 	}
+ 	const auto radius = scaled(16); // st::bubbleRadiusLarge
+ 	_bubbleCorners = Ui::PrepareCornerPixmaps(radius, st::msgInBg);
+-	_bubbleCorners.p[2] = {};
+-	_bubbleTail = scaled(st::historyBubbleTailInLeft, st::msgInBg->c);
++	if (!Tele::HideBubbleTails()) {
++		_bubbleCorners.p[2] = {};
++		_bubbleTail = scaled(st::historyBubbleTailInLeft, st::msgInBg->c);
++	}
+ 	_bubbleShadowBottomRight
+ 		= Ui::PrepareCornerPixmaps(radius, st::msgInShadow).p[3];
+ }
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 696a08db3f4cfe1b70a3d76beec793ffb6678720..80ee874f21f99740b3b3d18edc1c88520bfd43e2 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3088,6 +3088,12 @@ void FillMessages(SectionBuilder &builder) {
+ 		::Tele::kOptionMultiQuote,
+ 		{ u"reply"_q, u"blockquote"_q, u"several"_q });
+ 	AddGroupDivider(builder);
++	AddGroupTitle(builder, u"Bubbles"_q);
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionHideBubbleTails,
++		{ u"tail"_q, u"corner"_q });
++	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Bookmarks"_q);
+ 	AddOptionToggle(
+ 		builder,
+diff --git a/Telegram/SourceFiles/tele/tele_ignored.cpp b/Telegram/SourceFiles/tele/tele_ignored.cpp
+index 198ac13071d4b25d7d0ecd05fd8c694423c7f8ae..273f98d2cd4ccce52a4fc6ff28cea4657a289472 100644
+--- a/Telegram/SourceFiles/tele/tele_ignored.cpp
++++ b/Telegram/SourceFiles/tele/tele_ignored.cpp
+@@ -119,6 +119,16 @@ void RefreshData(const State &state) {
+ 	}
+ }
+ 
++void RefreshSizes(const State &state) {
++	auto items = base::flat_set<not_null<HistoryItem*>>();
++	for (const auto &view : state.views) {
++		items.emplace(view->data());
++	}
++	for (const auto &item : items) {
++		item->history()->owner().requestItemResize(item);
++	}
++}
++
+ State::State() {
+ 	IgnoredListValue(
+ 	) | rpl::on_next([=](const QString &value) {
+@@ -148,6 +158,11 @@ State::State() {
+ 	) | rpl::skip(1) | rpl::on_next([=] {
+ 		RefreshData(*this);
+ 	}, lifetime);
++
++	HideBubbleTailsChanges(
++	) | rpl::on_next([=] {
++		RefreshSizes(*this);
++	}, lifetime);
+ }
+ 
+ [[nodiscard]] bool Applies(Context context) {
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index e575e4848ffe146f9fbfdf685a2467d2b31f12f6..8dfd8dc792d198ed36f005d2034ba53def8a54a5 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -105,6 +105,7 @@ const char kOptionDeletedQuoteName[] = "tele-deleted-quote-name";
+ const char kOptionSavedHistoryPeriod[] = "tele-saved-history-period";
+ const char kOptionRevealSpoilers[] = "tele-reveal-spoilers";
+ const char kOptionCodeLineNumbers[] = "tele-code-line-numbers";
++const char kOptionHideBubbleTails[] = "tele-hide-bubble-tails";
+ const char kOptionCopyProtected[] = "tele-copy-protected";
+ const char kOptionRichQuote[] = "tele-rich-quote";
+ const char kOptionMultiQuote[] = "tele-multi-quote";
+@@ -837,6 +838,11 @@ base::options::toggle CodeLineNumbersOption({
+ 	.name = "Line numbers in code blocks",
+ });
+ 
++base::options::toggle HideBubbleTailsOption({
++	.id = kOptionHideBubbleTails,
++	.name = "Hide bubble tails",
++});
++
+ base::options::toggle CopyProtectedOption({
+ 	.id = kOptionCopyProtected,
+ 	.name = "Forward protected messages as copies",
+@@ -2424,6 +2430,14 @@ rpl::producer<> CodeLineNumbersChanges() {
+ 	return CodeLineNumbersOption.changes();
+ }
+ 
++bool HideBubbleTails() {
++	return HideBubbleTailsOption.value();
++}
++
++rpl::producer<> HideBubbleTailsChanges() {
++	return HideBubbleTailsOption.changes() | rpl::to_empty;
++}
++
+ bool CopyProtected() {
+ 	return CopyProtectedOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 6c6f055ebfe0adc59829f4eaec2a3608b7c29fff..9c42638a5a652153fc156f00e83411c181bd5084 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -100,6 +100,7 @@ extern const char kOptionDeletedQuoteName[];
+ extern const char kOptionSavedHistoryPeriod[];
+ extern const char kOptionRevealSpoilers[];
+ extern const char kOptionCodeLineNumbers[];
++extern const char kOptionHideBubbleTails[];
+ extern const char kOptionCopyProtected[];
+ extern const char kOptionRichQuote[];
+ extern const char kOptionMultiQuote[];
+@@ -379,6 +380,8 @@ void SetSavedHistoryPeriod(const QString &value);
+ [[nodiscard]] bool RevealSpoilers();
+ [[nodiscard]] rpl::producer<> RevealSpoilersChanges();
+ [[nodiscard]] bool CodeLineNumbers();
++[[nodiscard]] bool HideBubbleTails();
++[[nodiscard]] rpl::producer<> HideBubbleTailsChanges();
+ [[nodiscard]] rpl::producer<> CodeLineNumbersChanges();
+ [[nodiscard]] bool CopyProtected();
+ [[nodiscard]] bool RichQuote();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index ec29214de79d0887adeba303d9c81207b7332b40..2d789325e11b90658255cf81a4cb435dd1531431 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -188,6 +188,7 @@ struct Spec {
+ 		Toggle(kOptionDeletedOutOfLists),
+ 		Toggle(kOptionRevealSpoilers),
+ 		Toggle(kOptionCodeLineNumbers),
++		Toggle(kOptionHideBubbleTails),
+ 		Toggle(kOptionCopyProtected),
+ 		Toggle(kOptionRichQuote),
+ 		Toggle(kOptionMultiQuote),
+diff --git a/Telegram/SourceFiles/tele/tele_sticker_captions.cpp b/Telegram/SourceFiles/tele/tele_sticker_captions.cpp
+index e78e2da4cb26d7382ca274dc813e1b5396f77927..d9445176d5e2eff886ad23808d79516ba7442002 100644
+--- a/Telegram/SourceFiles/tele/tele_sticker_captions.cpp
++++ b/Telegram/SourceFiles/tele/tele_sticker_captions.cpp
+@@ -221,12 +221,14 @@ QPoint StickerCaption::textPosition() const {
+ }
+ 
+ void StickerCaption::draw(
+-		Painter &p,
++		QPainter &p,
+ 		const Ui::ChatPaintContext &context) const {
+ 	using Corner = Ui::BubbleCornerRounding;
+ 	const auto right = _view->hasRightLayout();
+ 	const auto tail = _view->isBubbleAttachedToNext()
+ 		? Corner::Small
++		: HideBubbleTails()
++		? Corner::Large
+ 		: Corner::Tail;
+ 	Ui::PaintBubble(p, Ui::SimpleBubble{
+ 		.st = context.st,
+@@ -245,7 +247,7 @@ void StickerCaption::draw(
+ 	});
+ 	const auto stm = context.messageStyle();
+ 	p.setPen(stm->historyTextFg);
+-	_view->prepareCustomEmojiPaint(p, context, _text);
++	_view->prepareCustomEmojiPaint(_text);
+ 	auto highlightRequest = context.computeHighlightCache();
+ 	_text.draw(p, {
+ 		.position = textPosition(),
+@@ -263,6 +265,9 @@ void StickerCaption::draw(
+ 		.selection = context.selection,
+ 		.highlight = highlightRequest ? &*highlightRequest : nullptr,
+ 		.useFullWidth = true,
++		.repaintEmoji = _text.hasCustomEmoji()
++			? _view->delegate()->elementEmojiRepaint(_view, p)
++			: nullptr,
+ 	});
+ }
+ 
+diff --git a/Telegram/SourceFiles/ui/boxes/choose_font_box.cpp b/Telegram/SourceFiles/ui/boxes/choose_font_box.cpp
+index f6f118dd9f72619f69bfbeab51b14ea14ebce378..fdf0dfb9c98472d4d27655c7d1ad2b5a81cf439a 100644
+--- a/Telegram/SourceFiles/ui/boxes/choose_font_box.cpp
++++ b/Telegram/SourceFiles/ui/boxes/choose_font_box.cpp
+@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ 
+ #include "base/event_filter.h"
+ #include "lang/lang_keys.h"
++#include "tele/tele_options.h"
+ #include "ui/boxes/confirm_box.h"
+ #include "ui/chat/chat_style.h"
+ #include "ui/effects/ripple_animation.h"
+@@ -576,7 +577,9 @@ std::vector<Selector::Entry> Selector::FullList(const QString &now) {
+ 		.replyBar = st::msgInReplyBarColor->c,
+ 		.replyNameFg = st::msgInServiceFg->c,
+ 		.textFg = st::historyTextInFg->c,
+-		.bubbleTail = st::historyBubbleTailInLeft.instance(st::msgInBg->c),
++		.bubbleTail = (Tele::HideBubbleTails()
++			? QImage()
++			: st::historyBubbleTailInLeft.instance(st::msgInBg->c)),
+ 	};
+ }
+ 
+@@ -639,7 +642,9 @@ void PreviewPainter::validateBubbleCache() {
+ 	}
+ 	const auto radius = st::bubbleRadiusLarge;
+ 	_bubbleCorners = Ui::PrepareCornerPixmaps(radius, _msgBg.color());
+-	_bubbleCorners.p[2] = {};
++	if (!Tele::HideBubbleTails()) {
++		_bubbleCorners.p[2] = {};
++	}
+ 	_bubbleShadowBottomRight
+ 		= Ui::PrepareCornerPixmaps(radius, _msgShadow.color()).p[3];
+ }
+diff --git a/Telegram/SourceFiles/window/themes/window_theme_preview.cpp b/Telegram/SourceFiles/window/themes/window_theme_preview.cpp
+index 6f7fb9596d31a5c33746b647a91dd2e6cefc46a2..0a73ba74c1abfbba30b04bca3536d2bb5d82c75e 100644
+--- a/Telegram/SourceFiles/window/themes/window_theme_preview.cpp
++++ b/Telegram/SourceFiles/window/themes/window_theme_preview.cpp
+@@ -20,6 +20,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/empty_userpic.h"
+ #include "ui/painter.h"
+ #include "ui/rect.h"
++#include "tele/tele_options.h"
+ 
+ #include "styles/style_chat.h"
+ #include "styles/style_chat_helpers.h"
+@@ -883,7 +884,7 @@ void Generator::paintBubble(const Bubble &bubble) {
+ 		}
+ 		if (bubble.attachToBottom) {
+ 			rounding.bottomRight = Corner::Small;
+-		} else if (bubble.tail) {
++		} else if (bubble.tail && !Tele::HideBubbleTails()) {
+ 			rounding.bottomRight = Corner::Tail;
+ 		}
+ 	} else {
+@@ -892,7 +893,7 @@ void Generator::paintBubble(const Bubble &bubble) {
+ 		}
+ 		if (bubble.attachToBottom) {
+ 			rounding.bottomLeft = Corner::Small;
+-		} else if (bubble.tail) {
++		} else if (bubble.tail && !Tele::HideBubbleTails()) {
+ 			rounding.bottomLeft = Corner::Tail;
+ 		}
+ 	}

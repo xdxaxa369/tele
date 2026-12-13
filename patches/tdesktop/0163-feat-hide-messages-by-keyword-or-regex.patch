@@ -1,0 +1,840 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 30 Sep 2026 07:54:29 +0300
+Subject: [PATCH] feat: hide messages by keyword or regex
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ .../dialogs/dialogs_inner_widget.cpp          |   6 +
+ .../SourceFiles/dialogs/ui/dialogs_layout.cpp |   3 +-
+ .../SourceFiles/settings/settings_tele.cpp    |  22 +
+ .../SourceFiles/tele/tele_hidden_words.cpp    | 465 ++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_hidden_words.h |  30 ++
+ Telegram/SourceFiles/tele/tele_ignored.cpp    |  19 +-
+ Telegram/SourceFiles/tele/tele_options.cpp    |  24 +
+ Telegram/SourceFiles/tele/tele_options.h      |   4 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |   8 +-
+ .../SourceFiles/window/window_peer_menu.cpp   |   2 +
+ 11 files changed, 578 insertions(+), 7 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_hidden_words.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_hidden_words.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 61ba34e101ae108817aa9e5b3798dd163a7fa0c3..77dec581a2a957eb766ca1fbd93a691f92ce35af 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3072,6 +3072,8 @@ PRIVATE
+     tele/tele_gifts.h
+     tele/tele_ghost.cpp
+     tele/tele_ghost.h
++    tele/tele_hidden_words.cpp
++    tele/tele_hidden_words.h
+     tele/tele_ignored.cpp
+     tele/tele_ignored.h
+     tele/tele_inline_text.cpp
+diff --git a/Telegram/SourceFiles/dialogs/dialogs_inner_widget.cpp b/Telegram/SourceFiles/dialogs/dialogs_inner_widget.cpp
+index 68d6dd6e2b8d693facb2a582753dbcb4ca49ad50..2310f3f960c462428e0fff39f307d0d0076a1c09 100644
+--- a/Telegram/SourceFiles/dialogs/dialogs_inner_widget.cpp
++++ b/Telegram/SourceFiles/dialogs/dialogs_inner_widget.cpp
+@@ -101,6 +101,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_chats_selection.h"
+ #include "tele/tele_communities.h"
+ #include "tele/tele_corner_buttons.h"
++#include "tele/tele_hidden_words.h"
+ #include "tele/tele_list_previews.h"
+ #include "tele/tele_local_pins.h"
+ #include "tele/tele_options.h"
+@@ -370,6 +371,11 @@ InnerWidget::InnerWidget(
+ 		update();
+ 	}, lifetime());
+ 
++	::Tele::HiddenWordsChanges(
++	) | rpl::on_next([=] {
++		update();
++	}, lifetime());
++
+ 	style::PaletteChanged(
+ 	) | rpl::on_next([=] {
+ 		_topicJumpCache = nullptr;
+diff --git a/Telegram/SourceFiles/dialogs/ui/dialogs_layout.cpp b/Telegram/SourceFiles/dialogs/ui/dialogs_layout.cpp
+index c1972c10b3bb44e8f4bbdcf0b5e82f3d2bd75157..39266684691ea73ce3e5441d2c35c66e07584e01 100644
+--- a/Telegram/SourceFiles/dialogs/ui/dialogs_layout.cpp
++++ b/Telegram/SourceFiles/dialogs/ui/dialogs_layout.cpp
+@@ -36,6 +36,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "support/support_helper.h"
+ #include "tele/tele_corner_buttons.h"
+ #include "tele/tele_docked_media.h"
++#include "tele/tele_hidden_words.h"
+ #include "tele/tele_list_previews.h"
+ #include "tele/tele_local_pins.h"
+ #include "ui/text/text_options.h"
+@@ -1301,7 +1302,7 @@ void RowPainter::Paint(
+ 			: thread
+ 			? &thread->lastItemDialogsView()
+ 			: nullptr;
+-		if (view) {
++		if (view && !Tele::HiddenByWords(item)) {
+ 			const auto forum = (peer && context.st->topicsHeight)
+ 				? peer->forum()
+ 				: nullptr;
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index cff9951c29e79e33da7611a277e120a3f8084e8c..b05e1141e345eed9303b71444307076e88577d11 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -30,6 +30,7 @@
+ #include "tele/tele_drafts.h"
+ #include "tele/tele_drafts_box.h"
+ #include "tele/tele_ghost.h"
++#include "tele/tele_hidden_words.h"
+ #include "tele/tele_ignored.h"
+ #include "tele/tele_online_notify.h"
+ #include "tele/tele_link_rewrites.h"
+@@ -1121,6 +1122,26 @@ void AddIgnoredUsers(SectionBuilder &builder) {
+ 	AddAbout(builder, u"tele-ignored-users"_q, description);
+ }
+ 
++void AddHiddenWords(SectionBuilder &builder) {
++	const auto controller = builder.controller();
++	const auto button = AddButton(builder, {
++		.id = u"tele-hidden-words"_q,
++		.title = rpl::single(::Tele::Lower(u"Hidden words"_q)),
++		.st = &st::settingsButtonNoIcon,
++		.label = ::Tele::HiddenWordsCountValue(
++		) | rpl::map([](int count) {
++			return count ? QString::number(count) : u"none"_q;
++		}),
++		.onClick = [=] {
++			controller->show(Box(::Tele::HiddenWordsBox, nullptr));
++		},
++		.keywords = { u"keywords"_q, u"regex"_q, u"filter"_q },
++	});
++	if (button) {
++		SetupLink(button, u"tele-hidden-words"_q);
++	}
++}
++
+ void ShowOnlineNotifyBox(not_null<Window::SessionController*> window) {
+ 	const auto session = &window->session();
+ 	auto selected = std::vector<not_null<PeerData*>>();
+@@ -2276,6 +2297,7 @@ void FillPrivacy(SectionBuilder &builder) {
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Ignoring"_q);
+ 	AddIgnoredUsers(builder);
++	AddHiddenWords(builder);
+ 	AddOptionToggle(builder, ::Tele::kOptionHideIgnored);
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Screen capture"_q);
+diff --git a/Telegram/SourceFiles/tele/tele_hidden_words.cpp b/Telegram/SourceFiles/tele/tele_hidden_words.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..aec822de594673eba33a415d715865ef3f713c4d
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_hidden_words.cpp
+@@ -0,0 +1,465 @@
++#include "tele/tele_hidden_words.h"
++
++#include "data/data_peer.h"
++#include "data/data_session.h"
++#include "history/history.h"
++#include "history/history_item.h"
++#include "history/view/history_view_element.h"
++#include "lang/lang_keys.h"
++#include "main/main_session.h"
++#include "storage/details/storage_file_utilities.h"
++#include "storage/serialize_common.h"
++#include "storage/storage_account.h"
++#include "tele/tele_ignored.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_options.h"
++#include "ui/layers/generic_box.h"
++#include "ui/vertical_list.h"
++#include "ui/widgets/fields/input_field.h"
++#include "ui/widgets/labels.h"
++#include "ui/widgets/menu/menu_add_action_callback.h"
++#include "ui/wrap/slide_wrap.h"
++#include "window/window_session_controller.h"
++#include "styles/style_boxes.h"
++#include "styles/style_layers.h"
++#include "styles/style_menu_icons.h"
++
++#include <QtCore/QRegularExpression>
++
++namespace Tele {
++namespace {
++
++using namespace Storage::details;
++
++constexpr auto kMagic = quint32(0x7E1E3D5A);
++constexpr auto kVersion = qint32(1);
++constexpr auto kMaxChats = 65536;
++constexpr auto kMaxCache = 8192;
++
++struct Rule {
++	QString text;
++	QRegularExpression regex;
++	bool pattern = false;
++};
++
++using Rules = std::vector<Rule>;
++
++struct Cached {
++	uint64 generation = 0;
++	const History *history = nullptr;
++	QString text;
++	bool result = false;
++};
++
++struct State {
++	State();
++
++	Rules rules;
++	uint64 generation = 0;
++	std::unordered_map<const HistoryItem*, Cached> cache;
++	rpl::event_stream<> changes;
++	rpl::lifetime lifetime;
++};
++
++[[nodiscard]] QStringList Lines(const QString &value) {
++	auto result = QStringList();
++	for (const auto &line : value.split(QChar('\n'))) {
++		const auto trimmed = line.trimmed();
++		if (!trimmed.isEmpty() && !result.contains(trimmed)) {
++			result.push_back(trimmed);
++		}
++	}
++	return result;
++}
++
++[[nodiscard]] std::optional<QString> RegexPattern(const QString &line) {
++	if (line.size() < 3 || !line.startsWith(QChar('/'))) {
++		return std::nullopt;
++	} else if (line.endsWith(QChar('/'))) {
++		return line.mid(1, line.size() - 2);
++	} else if (line.size() > 3 && line.endsWith(u"/i"_q)) {
++		return line.mid(1, line.size() - 3);
++	}
++	return std::nullopt;
++}
++
++[[nodiscard]] QRegularExpression MakeRegex(const QString &pattern) {
++	return QRegularExpression(
++		pattern,
++		(QRegularExpression::CaseInsensitiveOption
++			| QRegularExpression::UseUnicodePropertiesOption));
++}
++
++[[nodiscard]] QString LineError(const QString &line) {
++	const auto pattern = RegexPattern(line);
++	if (!pattern) {
++		return QString();
++	}
++	const auto regex = MakeRegex(*pattern);
++	return regex.isValid() ? QString() : regex.errorString();
++}
++
++[[nodiscard]] QString FirstError(const QString &value) {
++	const auto lines = value.split(QChar('\n'));
++	for (auto i = 0; i != int(lines.size()); ++i) {
++		const auto error = LineError(lines[i].trimmed());
++		if (!error.isEmpty()) {
++			return u"Line %1: %2"_q.arg(i + 1).arg(error);
++		}
++	}
++	return QString();
++}
++
++[[nodiscard]] Rules Compile(const QString &value) {
++	auto result = Rules();
++	for (const auto &line : Lines(value)) {
++		if (const auto pattern = RegexPattern(line)) {
++			auto regex = MakeRegex(*pattern);
++			if (regex.isValid()) {
++				regex.optimize();
++				result.push_back({ .regex = std::move(regex), .pattern = true });
++			}
++		} else {
++			result.push_back({ .text = line });
++		}
++	}
++	return result;
++}
++
++[[nodiscard]] bool Matches(const Rules &rules, const QString &text) {
++	for (const auto &rule : rules) {
++		const auto found = rule.pattern
++			? rule.regex.match(text).hasMatch()
++			: text.contains(rule.text, Qt::CaseInsensitive);
++		if (found) {
++			return true;
++		}
++	}
++	return false;
++}
++
++[[nodiscard]] State &Get() {
++	static State state;
++	return state;
++}
++
++void Apply(Fn<void()> change) {
++	auto items = std::vector<not_null<HistoryItem*>>();
++	EnumerateViews([&](not_null<HistoryView::Element*> view) {
++		items.push_back(view->data());
++	});
++	ranges::sort(items);
++	items.erase(ranges::unique(items), end(items));
++	auto before = std::vector<bool>();
++	before.reserve(items.size());
++	for (const auto &item : items) {
++		before.push_back(HiddenByWords(item));
++	}
++	change();
++	auto &state = Get();
++	++state.generation;
++	state.cache.clear();
++	for (auto i = 0; i != int(items.size()); ++i) {
++		const auto item = items[i];
++		if (HiddenByWords(item) != before[i]) {
++			item->history()->owner().requestItemViewRefresh(item);
++		}
++	}
++	state.changes.fire({});
++}
++
++State::State()
++: rules(Compile(HiddenWords())) {
++	HiddenWordsValue(
++	) | rpl::skip(1) | rpl::on_next([=](const QString &value) {
++		Apply([&] {
++			rules = Compile(value);
++		});
++	}, lifetime);
++}
++
++class Chats final {
++public:
++	explicit Chats(not_null<Main::Session*> session);
++	~Chats();
++
++	[[nodiscard]] static Chats &For(not_null<Main::Session*> session);
++
++	[[nodiscard]] QString value(PeerId peer) const;
++	[[nodiscard]] const Rules *rules(PeerId peer) const;
++	void set(PeerId peer, const QString &value);
++
++private:
++	[[nodiscard]] static base::flat_map<
++		not_null<Main::Session*>,
++		not_null<Chats*>> &Registry();
++
++	[[nodiscard]] QString folder() const;
++	void read();
++	void write() const;
++
++	const not_null<Main::Session*> _session;
++	base::flat_map<PeerId, QString> _values;
++	base::flat_map<PeerId, Rules> _rules;
++
++};
++
++Chats::Chats(not_null<Main::Session*> session)
++: _session(session) {
++	Registry().emplace(session, this);
++	read();
++}
++
++Chats::~Chats() {
++	Registry().remove(_session);
++}
++
++base::flat_map<
++		not_null<Main::Session*>,
++		not_null<Chats*>> &Chats::Registry() {
++	static auto result = base::flat_map<
++		not_null<Main::Session*>,
++		not_null<Chats*>>();
++	return result;
++}
++
++Chats &Chats::For(not_null<Main::Session*> session) {
++	const auto &registry = Registry();
++	const auto i = registry.find(session);
++	return (i != end(registry))
++		? *i->second
++		: *session->lifetime().make_state<Chats>(session);
++}
++
++QString Chats::value(PeerId peer) const {
++	const auto i = _values.find(peer);
++	return (i != end(_values)) ? i->second : QString();
++}
++
++const Rules *Chats::rules(PeerId peer) const {
++	const auto i = _rules.find(peer);
++	return (i != end(_rules) && !i->second.empty()) ? &i->second : nullptr;
++}
++
++void Chats::set(PeerId peer, const QString &value) {
++	const auto normalized = NormalizeHiddenWords(value);
++	if (normalized == this->value(peer)) {
++		return;
++	} else if (normalized.isEmpty()) {
++		_values.remove(peer);
++		_rules.remove(peer);
++	} else {
++		_values[peer] = normalized;
++		_rules[peer] = Compile(normalized);
++	}
++	write();
++}
++
++QString Chats::folder() const {
++	const auto support = _session->local().supportModePath();
++	return QFileInfo(support).absolutePath() + '/';
++}
++
++void Chats::read() {
++	auto file = FileReadDescriptor();
++	const auto key = _session->local().peekLegacyLocalKey();
++	if (!key
++		|| !ReadEncryptedFile(file, u"tele_hidden_words"_q, folder(), key)) {
++		return;
++	}
++	auto magic = quint32();
++	auto version = qint32();
++	auto owner = quint64();
++	auto count = quint32();
++	file.stream >> magic >> version >> owner >> count;
++	if (file.stream.status() != QDataStream::Ok
++		|| magic != kMagic
++		|| version < 1
++		|| version > kVersion
++		|| owner != _session->uniqueId()
++		|| count > kMaxChats) {
++		return;
++	}
++	for (auto i = quint32(); i != count; ++i) {
++		auto peer = quint64();
++		auto value = QString();
++		file.stream >> peer >> value;
++		if (file.stream.status() != QDataStream::Ok) {
++			return;
++		}
++		const auto normalized = NormalizeHiddenWords(value);
++		if (peer && !normalized.isEmpty()) {
++			_values[PeerId(peer)] = normalized;
++			_rules[PeerId(peer)] = Compile(normalized);
++		}
++	}
++}
++
++void Chats::write() const {
++	const auto key = _session->local().peekLegacyLocalKey();
++	if (!key) {
++		return;
++	}
++	auto size = sizeof(quint32) * 3 + sizeof(quint64);
++	for (const auto &[peer, value] : _values) {
++		size += sizeof(quint64) + Serialize::stringSize(value);
++	}
++	auto data = EncryptedDescriptor(size);
++	data.stream
++		<< kMagic
++		<< kVersion
++		<< quint64(_session->uniqueId())
++		<< quint32(_values.size());
++	for (const auto &[peer, value] : _values) {
++		data.stream << quint64(peer.value) << value;
++	}
++	auto file = FileWriteDescriptor(u"tele_hidden_words"_q, folder());
++	file.writeEncrypted(data, key);
++}
++
++} // namespace
++
++bool HiddenByWords(const HistoryItem *item) {
++	if (!item
++		|| item->out()
++		|| item->isService()
++		|| item->isSponsored()) {
++		return false;
++	}
++	auto &state = Get();
++	const auto history = item->history();
++	const auto local = Chats::For(&history->session()).rules(
++		history->peer->id);
++	if (state.rules.empty() && !local) {
++		return false;
++	}
++	const auto &text = item->originalText().text;
++	if (text.isEmpty() || item->from()->isSelf()) {
++		return false;
++	}
++	const auto i = state.cache.find(item);
++	if (i != end(state.cache)
++		&& i->second.generation == state.generation
++		&& i->second.history == history
++		&& i->second.text == text) {
++		return i->second.result;
++	}
++	const auto result = Matches(state.rules, text)
++		|| (local && Matches(*local, text));
++	if (state.cache.size() >= kMaxCache) {
++		state.cache.clear();
++	}
++	state.cache[item] = Cached{
++		.generation = state.generation,
++		.history = history,
++		.text = text,
++		.result = result,
++	};
++	return result;
++}
++
++rpl::producer<> HiddenWordsChanges() {
++	return Get().changes.events();
++}
++
++rpl::producer<int> HiddenWordsCountValue() {
++	return HiddenWordsValue() | rpl::map([](const QString &value) {
++		return int(Lines(value).size());
++	});
++}
++
++void HiddenWordsBox(not_null<Ui::GenericBox*> box, PeerData *peer) {
++	box->setWidth(st::boxWideWidth);
++	box->setTitle(rpl::single(Lower(u"Hidden words"_q)));
++
++	const auto field = box->addRow(object_ptr<Ui::InputField>(
++		box,
++		st::newGroupDescription,
++		Ui::InputField::Mode::MultiLine,
++		rpl::single(Lower(u"Text or /regex/"_q)),
++		(peer
++			? Chats::For(&peer->session()).value(peer->id)
++			: HiddenWords())));
++	const auto error = box->addRow(
++		object_ptr<Ui::SlideWrap<Ui::FlatLabel>>(
++			box,
++			object_ptr<Ui::FlatLabel>(
++				box,
++				QString(),
++				st::boxAttentionDividerLabel)));
++	Ui::AddSkip(box->verticalLayout());
++	box->addRow(object_ptr<Ui::FlatLabel>(
++		box,
++		Lower(peer
++			? u"One rule per line, added to the global ones."_q
++			: u"One rule per line."_q),
++		st::boxDividerLabel));
++
++	const auto refresh = [=] {
++		const auto invalid = FirstError(field->getLastText());
++		error->entity()->setText(Lower(invalid));
++		error->toggle(!invalid.isEmpty(), anim::type::instant);
++		if (invalid.isEmpty()) {
++			field->hideError();
++		} else {
++			field->showErrorNoFocus();
++		}
++	};
++	field->changes() | rpl::on_next(refresh, field->lifetime());
++	refresh();
++
++	const auto save = [=] {
++		const auto value = field->getLastText();
++		if (!FirstError(value).isEmpty()) {
++			field->showError();
++			return;
++		}
++		const auto normalized = NormalizeHiddenWords(value);
++		if (peer) {
++			const auto session = &peer->session();
++			const auto id = peer->id;
++			Apply([&] {
++				Chats::For(session).set(id, normalized);
++			});
++		} else if (normalized != NormalizeHiddenWords(HiddenWords())) {
++			SetHiddenWords(normalized);
++		}
++		box->closeBox();
++	};
++	field->submits(
++	) | rpl::on_next([=](Qt::KeyboardModifiers) {
++		save();
++	}, field->lifetime());
++	box->setFocusCallback([=] {
++		field->setFocusFast();
++	});
++	box->addButton(tr::lng_settings_save(), save);
++	box->addButton(tr::lng_cancel(), [=] {
++		box->closeBox();
++	});
++}
++
++void AddHiddenWordsAction(
++		not_null<Window::SessionController*> controller,
++		PeerData *peer,
++		const Ui::Menu::MenuCallback &addAction) {
++	if (!peer || peer->isSelf()) {
++		return;
++	}
++	const auto weak = base::make_weak(controller);
++	addAction(Lower(u"Hidden words"_q) + QChar(0x2026), [=] {
++		if (const auto strong = weak.get()) {
++			strong->show(Box(HiddenWordsBox, peer));
++		}
++	}, &st::menuIconCaptionHide);
++}
++
++QString NormalizeHiddenWords(const QString &value) {
++	auto lines = Lines(value);
++	lines.erase(ranges::remove_if(lines, [](const QString &line) {
++		return !LineError(line).isEmpty();
++	}), lines.end());
++	return lines.join(QChar('\n'));
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_hidden_words.h b/Telegram/SourceFiles/tele/tele_hidden_words.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..bf69246b0b3ab7c715b39b0517eadf76e680cf48
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_hidden_words.h
+@@ -0,0 +1,30 @@
++#pragma once
++
++class HistoryItem;
++class PeerData;
++
++namespace Ui {
++class GenericBox;
++} // namespace Ui
++
++namespace Ui::Menu {
++struct MenuCallback;
++} // namespace Ui::Menu
++
++namespace Window {
++class SessionController;
++} // namespace Window
++
++namespace Tele {
++
++[[nodiscard]] bool HiddenByWords(const HistoryItem *item);
++[[nodiscard]] rpl::producer<> HiddenWordsChanges();
++[[nodiscard]] rpl::producer<int> HiddenWordsCountValue();
++void HiddenWordsBox(not_null<Ui::GenericBox*> box, PeerData *peer);
++void AddHiddenWordsAction(
++	not_null<Window::SessionController*> controller,
++	PeerData *peer,
++	const Ui::Menu::MenuCallback &addAction);
++[[nodiscard]] QString NormalizeHiddenWords(const QString &value);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_ignored.cpp b/Telegram/SourceFiles/tele/tele_ignored.cpp
+index 54c10a8bf2c995ab680bd99d8a3431988e285b20..6fcc88d5ba9efd86707039731a7c1e589d8d8c97 100644
+--- a/Telegram/SourceFiles/tele/tele_ignored.cpp
++++ b/Telegram/SourceFiles/tele/tele_ignored.cpp
+@@ -7,6 +7,7 @@
+ #include "history/history_item.h"
+ #include "history/view/history_view_element.h"
+ #include "main/main_session.h"
++#include "tele/tele_hidden_words.h"
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_options.h"
+ #include "ui/widgets/menu/menu_add_action_callback.h"
+@@ -78,15 +79,19 @@ struct State {
+ 	return list.join(QChar(','));
+ }
+ 
+-void Refresh(const State &state, const base::flat_set<Key> &changed) {
+-	if (changed.empty()) {
++void Refresh(
++		const State &state,
++		const base::flat_set<Key> &changed,
++		bool words = false) {
++	if (changed.empty() && !words) {
+ 		return;
+ 	}
+ 	auto items = base::flat_set<not_null<HistoryItem*>>();
+ 	for (const auto &view : state.views) {
+ 		const auto item = view->data();
+ 		const auto from = item->from();
+-		if (from->isUser() && changed.contains(PeerKey(from))) {
++		if ((from->isUser() && changed.contains(PeerKey(from)))
++			|| (words && HiddenByWords(item))) {
+ 			items.emplace(item);
+ 		}
+ 	}
+@@ -131,7 +136,7 @@ State::State() {
+ 
+ 	HideIgnoredValue(
+ 	) | rpl::skip(1) | rpl::on_next([=] {
+-		Refresh(*this, keys);
++		Refresh(*this, keys, true);
+ 	}, lifetime);
+ 
+ 	MessageSecondsValue(
+@@ -151,12 +156,16 @@ State::State() {
+ 
+ [[nodiscard]] bool IgnoredView(not_null<const Element*> view) {
+ 	const auto &state = Get();
+-	if (state.keys.empty() || !Applies(view->context())) {
++	if (!Applies(view->context())) {
+ 		return false;
+ 	}
+ 	const auto item = view->data();
+ 	if (item->isService() || item->isSponsored()) {
+ 		return false;
++	} else if (HiddenByWords(item)) {
++		return true;
++	} else if (state.keys.empty()) {
++		return false;
+ 	}
+ 	const auto from = item->from();
+ 	return from->isUser()
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 37e308fe9f3feaab567acaccfe425fcc1985eebe..d207e82c540fd94d280b45f35e702b42b3e0d9e2 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -67,6 +67,7 @@ const char kOptionMergeIdDc[] = "tele-merge-id-dc";
+ const char kOptionMessageIdMenu[] = "tele-message-id-menu";
+ const char kOptionHideIgnored[] = "tele-hide-ignored";
+ const char kOptionIgnoredUsers[] = "tele-ignored-users";
++const char kOptionHiddenWords[] = "tele-hidden-words";
+ const char kOptionMessageSeconds[] = "tele-message-seconds";
+ const char kOptionEditHistory[] = "tele-edit-history";
+ const char kOptionKeepDeleted[] = "tele-keep-deleted";
+@@ -522,6 +523,11 @@ base::options::option<QString> IgnoredUsersOption({
+ 	.description = "Right-click a userpic in a group to ignore someone.",
+ });
+ 
++base::options::option<QString> HiddenWordsOption({
++	.id = kOptionHiddenWords,
++	.name = "Hidden words",
++});
++
+ base::options::toggle MessageSecondsOption({
+ 	.id = kOptionMessageSeconds,
+ 	.name = "Show seconds in message times",
+@@ -1461,6 +1467,24 @@ rpl::producer<QString> IgnoredListValue() {
+ 	});
+ }
+ 
++QString HiddenWords() {
++	return HiddenWordsOption.value();
++}
++
++void SetHiddenWords(const QString &value) {
++	HiddenWordsOption.set(value);
++}
++
++rpl::producer<QString> HiddenWordsValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(
++		HiddenWordsOption.changes()
++	) | rpl::map([] {
++		return HiddenWordsOption.value();
++	});
++}
++
+ bool MessageSeconds() {
+ 	return MessageSecondsOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 3fb9e2c498e558ceae2148badc908ad1d64b11b9..ae0b19f230aa612d4d66d2b78aa63642c6b94e51 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -62,6 +62,7 @@ extern const char kOptionMergeIdDc[];
+ extern const char kOptionMessageIdMenu[];
+ extern const char kOptionHideIgnored[];
+ extern const char kOptionIgnoredUsers[];
++extern const char kOptionHiddenWords[];
+ extern const char kOptionMessageSeconds[];
+ extern const char kOptionEditHistory[];
+ extern const char kOptionKeepDeleted[];
+@@ -232,6 +233,9 @@ void SetReduceMotionSaved(const QString &value);
+ [[nodiscard]] rpl::producer<bool> HideIgnoredValue();
+ void SetIgnoredList(const QString &value);
+ [[nodiscard]] rpl::producer<QString> IgnoredListValue();
++[[nodiscard]] QString HiddenWords();
++void SetHiddenWords(const QString &value);
++[[nodiscard]] rpl::producer<QString> HiddenWordsValue();
+ [[nodiscard]] bool MessageSeconds();
+ [[nodiscard]] rpl::producer<bool> MessageSecondsValue();
+ [[nodiscard]] bool EditHistory();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 6b2ae5203debc18b9d2aa0767e9ab3bc0362433a..18357079711a0558d44b78f5df0a0c2738670337 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -9,6 +9,7 @@
+ #include "tele/tele_build.h"
+ #include "tele/tele_chat_backgrounds.h"
+ #include "tele/tele_ghost.h"
++#include "tele/tele_hidden_words.h"
+ #include "tele/tele_ignored.h"
+ #include "tele/tele_link_rewrites.h"
+ #include "tele/tele_local_drafts.h"
+@@ -42,6 +43,7 @@ enum class Kind : uchar {
+ 	AppIcon,
+ 	TrayIcon,
+ 	List,
++	Lines,
+ 	Backgrounds,
+ 	Internal,
+ };
+@@ -224,6 +226,7 @@ struct Spec {
+ 		Text(kOptionAppLinks, Kind::AppLinks),
+ 		People(kOptionGhostChats, Kind::List, NormalizeGhostChats),
+ 		People(kOptionIgnoredUsers, Kind::List, NormalizeIgnoredUsers),
++		People(kOptionHiddenWords, Kind::Lines, NormalizeHiddenWords),
+ 		People(kOptionUsernameAliases, Kind::List, NormalizeUsernameAliases),
+ 		People(kOptionLocalNames, Kind::List, NormalizeLocalNames),
+ 		People(kOptionChatBackgrounds, Kind::Backgrounds),
+@@ -406,6 +409,8 @@ void SetText(const Spec &spec, const QString &value) {
+ 	switch (spec.kind) {
+ 	case Kind::List:
+ 		return spec.normalize(current + QChar(',') + entry.text);
++	case Kind::Lines:
++		return spec.normalize(current + QChar('\n') + entry.text);
+ 	case Kind::Backgrounds:
+ 		return NormalizeChatBackgrounds(
+ 			current + QChar(',') + entry.text,
+@@ -587,6 +592,7 @@ void Parser::parseText(const Spec &spec, const QString &value) {
+ 	case Kind::AppIcon:
+ 	case Kind::TrayIcon: parseIcon(spec, value); return;
+ 	case Kind::List: parseList(spec, value); return;
++	case Kind::Lines: text(spec.normalize(value)); return;
+ 	case Kind::Backgrounds: parseBackgrounds(spec, value); return;
+ 	case Kind::Toggle:
+ 	case Kind::Internal: break;
+@@ -767,7 +773,7 @@ QByteArray ExportSettings(SettingsGroups groups) {
+ 						Encode(bytes));
+ 				}
+ 			}
+-		} else if (spec.kind == Kind::List) {
++		} else if (spec.kind == Kind::List || spec.kind == Kind::Lines) {
+ 			value = spec.normalize(value);
+ 		} else if (spec.kind == Kind::Backgrounds) {
+ 			value = NormalizeChatBackgrounds(value, HasFile({}));
+diff --git a/Telegram/SourceFiles/window/window_peer_menu.cpp b/Telegram/SourceFiles/window/window_peer_menu.cpp
+index 612745cccf32e88acd8caad20c278cd59304fb9b..9b929ed388036eee2417b40d8e0b369a9299b4e6 100644
+--- a/Telegram/SourceFiles/window/window_peer_menu.cpp
++++ b/Telegram/SourceFiles/window/window_peer_menu.cpp
+@@ -139,6 +139,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_deleted_section.h"
+ #include "tele/tele_download_folders.h"
+ #include "tele/tele_ghost.h"
++#include "tele/tele_hidden_words.h"
+ #include "tele/tele_ignored.h"
+ #include "tele/tele_jump_to_first.h"
+ #include "tele/tele_local_names.h"
+@@ -2028,6 +2029,7 @@ void Filler::fillHistoryActions() {
+ 	Tele::AddPinnedBarAction(_controller, _thread, _addAction);
+ 	Tele::AddUsernameAliasAction(_controller, _peer, _addAction);
+ 	Tele::AddLocalNameAction(_controller, _peer, _addAction);
++	Tele::AddHiddenWordsAction(_controller, _peer, _addAction);
+ 	addViewAsTopics();
+ 	addManageChat();
+ 	addPostStory();

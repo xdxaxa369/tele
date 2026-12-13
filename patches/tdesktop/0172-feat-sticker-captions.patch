@@ -1,0 +1,1185 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Thu, 1 Oct 2026 07:26:44 +0300
+Subject: [PATCH] feat: sticker captions
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ .../boxes/send_gif_with_caption_box.cpp       |   5 +-
+ .../chat_helpers/stickers_list_widget.cpp     |   8 +
+ .../SourceFiles/data/data_media_types.cpp     |  10 +-
+ .../SourceFiles/history/history_widget.cpp    |  13 +-
+ .../view/history_view_chat_section.cpp        |  13 +
+ .../history/view/history_view_message.cpp     |   6 +
+ .../media/history_view_media_unwrapped.cpp    |  65 ++-
+ .../view/media/history_view_media_unwrapped.h |  16 +
+ .../SourceFiles/settings/settings_tele.cpp    |   8 +
+ Telegram/SourceFiles/tele/tele_options.cpp    |  27 +
+ Telegram/SourceFiles/tele/tele_options.h      |   5 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |   2 +
+ Telegram/SourceFiles/tele/tele_spoilers.cpp   |   6 +-
+ Telegram/SourceFiles/tele/tele_spoilers.h     |   1 +
+ .../tele/tele_sticker_captions.cpp            | 488 ++++++++++++++++++
+ .../SourceFiles/tele/tele_sticker_captions.h  | 139 +++++
+ 17 files changed, 806 insertions(+), 8 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_sticker_captions.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_sticker_captions.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index d41a8ff8bf366a11236d3d03a845f755d3828375..5715a4abeac6b18ad8ec1f7c8f243f25d5e7e683 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3182,6 +3182,8 @@ PRIVATE
+     tele/tele_silent.h
+     tele/tele_spoilers.cpp
+     tele/tele_spoilers.h
++    tele/tele_sticker_captions.cpp
++    tele/tele_sticker_captions.h
+     tele/tele_streamer_mode.cpp
+     tele/tele_streamer_mode.h
+     tele/tele_streaming_audio.cpp
+diff --git a/Telegram/SourceFiles/boxes/send_gif_with_caption_box.cpp b/Telegram/SourceFiles/boxes/send_gif_with_caption_box.cpp
+index b21ee79d7d143880a66c139c3fcbae04a4c21df7..0eef4d80a664b19aa7192a2a73f3a8609a1b1523 100644
+--- a/Telegram/SourceFiles/boxes/send_gif_with_caption_box.cpp
++++ b/Telegram/SourceFiles/boxes/send_gif_with_caption_box.cpp
+@@ -42,6 +42,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "menu/menu_send.h"
+ #include "storage/localimageloader.h"
+ #include "storage/storage_media_prepare.h"
++#include "tele/tele_sticker_captions.h"
+ #include "ui/chat/attach/attach_controls.h"
+ #include "ui/chat/attach/attach_prepare.h"
+ #include "ui/controls/compose_ai_button_factory.h"
+@@ -692,7 +693,9 @@ void SendGifWithCaption(
+ 		const SendMenu::Details &details,
+ 		Fn<void(Api::SendOptions, TextWithTags, Ui::PreparedList&&)> send) {
+ 	show->show(Box(
+-		SendGifWithCaptionBox,
++		(document->sticker()
++			? ::Tele::SendStickerWithCaptionBox
++			: SendGifWithCaptionBox),
+ 		document,
+ 		peer,
+ 		details,
+diff --git a/Telegram/SourceFiles/chat_helpers/stickers_list_widget.cpp b/Telegram/SourceFiles/chat_helpers/stickers_list_widget.cpp
+index 57db2422d2c0681b6ceaa543bcfca74eabb1bd25..1cee70da6b77a245e24d307c66948111ac54e375 100644
+--- a/Telegram/SourceFiles/chat_helpers/stickers_list_widget.cpp
++++ b/Telegram/SourceFiles/chat_helpers/stickers_list_widget.cpp
+@@ -60,6 +60,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_confirm_send.h"
+ #include "tele/tele_view_tl.h"
+ #include "tele/tele_past_limit.h"
++#include "tele/tele_sticker_captions.h"
+ 
+ #include "styles/style_chat_helpers.h"
+ #include "styles/style_window.h"
+@@ -3128,6 +3129,13 @@ base::unique_qptr<Ui::PopupMenu> StickersListWidget::fillContextMenu(
+ 		details,
+ 		SendMenu::DefaultCallback(_show, send),
+ 		icons);
++	Tele::AddStickerCaptionAction(
++		menu.get(),
++		details,
++		*icons,
++		crl::guard(this, [=] {
++			_chosen.fire({ .document = document, .needsCaption = true });
++		}));
+ 
+ 	const auto show = _show;
+ 	const auto toggleFavedSticker = [=] {
+diff --git a/Telegram/SourceFiles/data/data_media_types.cpp b/Telegram/SourceFiles/data/data_media_types.cpp
+index 6fbe20a0e1120a69daaf5675383b6179c916b3e5..eac7a61f4c22b769395cadd03e4b9e8071029c40 100644
+--- a/Telegram/SourceFiles/data/data_media_types.cpp
++++ b/Telegram/SourceFiles/data/data_media_types.cpp
+@@ -81,6 +81,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "window/window_session_controller.h" // SessionController::uiShow.
+ #include "tele/tele_options.h"
+ #include "tele/tele_spoilers.h"
++#include "tele/tele_sticker_captions.h"
+ 
+ #include "styles/style_chat.h"
+ #include "styles/style_dialogs.h"
+@@ -1218,7 +1219,7 @@ ItemPreview MediaFile::toPreview(ToPreviewOptions options) const {
+ 		}
+ 	}
+ 	if (_document->sticker()) {
+-		return Media::toPreview(options);
++		return ::Tele::StickerPreview(this, options);
+ 	}
+ 	auto images = std::vector<ItemPreviewImage>();
+ 	auto context = std::any();
+@@ -1330,7 +1331,9 @@ TextWithEntities MediaFile::notificationText() const {
+ 		const auto text = _emoji.isEmpty()
+ 			? tr::lng_in_dlg_sticker(tr::now)
+ 			: tr::lng_in_dlg_sticker_emoji(tr::now, lt_emoji, _emoji);
+-		return Ui::Text::Colorized(text);
++		return WithCaptionNotificationText(
++			text,
++			::Tele::StickerCaptionText(parent()));
+ 	}
+ 	const auto type = [&] {
+ 		if (_document->isVideoMessage()) {
+@@ -1412,7 +1415,8 @@ TextForMimeData MediaFile::clipboardText() const {
+ }
+ 
+ bool MediaFile::allowsEditCaption() const {
+-	return !_document->isVideoMessage() && !_document->sticker();
++	return (!_document->isVideoMessage() && !_document->sticker())
++		|| ::Tele::StickerCaptionEditable(_document);
+ }
+ 
+ bool MediaFile::allowsEditMedia() const {
+diff --git a/Telegram/SourceFiles/history/history_widget.cpp b/Telegram/SourceFiles/history/history_widget.cpp
+index faa73fda088cd1486e94bb517669f0e972afb8f6..2f8099c6c8bf5b4ef378ba7cab1c84cdbaa955aa 100644
+--- a/Telegram/SourceFiles/history/history_widget.cpp
++++ b/Telegram/SourceFiles/history/history_widget.cpp
+@@ -192,6 +192,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_inline_text.h"
+ #include "tele/tele_send_order.h"
+ #include "tele/tele_silent.h"
++#include "tele/tele_sticker_captions.h"
+ #include "tele/tele_username_aliases.h"
+ #include "tele/tele_options.h"
+ #include "ui/boxes/report_box_graphics.h"
+@@ -10772,12 +10773,22 @@ bool HistoryWidget::sendExistingDocument(
+ 		}
+ 	}
+ 
++	const auto teleCaption = Tele::TakeStickerCaption(
++		messageToSend,
++		document,
++		_field.data(),
++		bool(_editMsgId),
++		controller()->uiShow());
++	if (teleCaption == Tele::StickerCaptionTake::TooLong) {
++		return false;
++	}
+ 	Api::SendExistingDocument(
+ 		std::move(messageToSend),
+ 		document,
+ 		localId);
+ 
+-	if (_autocomplete && _autocomplete->stickersShown()) {
++	if ((_autocomplete && _autocomplete->stickersShown())
++		|| (teleCaption == Tele::StickerCaptionTake::Taken)) {
+ 		clearFieldText();
+ 		//saveDraftWithTextNow();
+ 
+diff --git a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp b/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
+index 7fffe4b463f163478bf6c1a63f13e8a5d39c6f8f..cf0b2eccf0b8ba237e1000965fc542ec0e2d771e 100644
+--- a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
+@@ -133,6 +133,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_deleted_reply.h"
+ #include "tele/tele_field_resize.h"
+ #include "tele/tele_silent.h"
++#include "tele/tele_sticker_captions.h"
+ #include "tele/tele_options.h"
+ #include "styles/style_chat.h"
+ #include "styles/style_chat_helpers.h"
+@@ -3408,12 +3409,24 @@ bool ChatWidget::sendExistingDocument(
+ 		}
+ 	}
+ 
++	const auto teleCaption = Tele::TakeStickerCaption(
++		messageToSend,
++		document,
++		_composeControls->fieldForMention(),
++		_composeControls->isEditingMessage(),
++		controller()->uiShow());
++	if (teleCaption == Tele::StickerCaptionTake::TooLong) {
++		return false;
++	}
+ 	const auto options = messageToSend.action.options;
+ 	Api::SendExistingDocument(
+ 		std::move(messageToSend),
+ 		document,
+ 		localId);
+ 
++	if (teleCaption == Tele::StickerCaptionTake::Taken) {
++		_composeControls->clear();
++	}
+ 	_composeControls->clearFieldAfterStickerSend();
+ 	_composeControls->cancelReplyMessage();
+ 	finishSending(options);
+diff --git a/Telegram/SourceFiles/history/view/history_view_message.cpp b/Telegram/SourceFiles/history/view/history_view_message.cpp
+index b93fdac62a0dab450193ddada150437ad084e955..231debde3cc0ae78c04926a128fd7d9e60a20e95 100644
+--- a/Telegram/SourceFiles/history/view/history_view_message.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_message.cpp
+@@ -2310,10 +2310,16 @@ void Message::draw(QPainter &p, PaintContext context) const {
+ 		}
+ 	} else if (media && media->isDisplayed()) {
+ 		_lastMediaPosition = g.topLeft();
++		const auto maybeMediaHighlight = context.highlightPathCache
++			&& context.highlightPathCache->isEmpty();
+ 		p.translate(g.topLeft());
+ 		media->draw(p, context.translated(
+ 			-g.topLeft()
+ 		).withSelection(skipTextSelection(context.selection)));
++		if (maybeMediaHighlight
++			&& !context.highlightPathCache->isEmpty()) {
++			context.highlightPathCache->translate(g.topLeft());
++		}
+ 		if (context.reactionInfo && !_reactions) {
+ 			const auto add = QPoint(0, g.height());
+ 			context.reactionInfo->position = g.topLeft() + add;
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_media_unwrapped.cpp b/Telegram/SourceFiles/history/view/media/history_view_media_unwrapped.cpp
+index bca2abe79e94a5ea36c099af4a4c2a0990007d6a..760d6d30520e8d5f86bc67aa8d3adb3ff601e77f 100644
+--- a/Telegram/SourceFiles/history/view/media/history_view_media_unwrapped.cpp
++++ b/Telegram/SourceFiles/history/view/media/history_view_media_unwrapped.cpp
+@@ -17,6 +17,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "history/history.h"
+ #include "history/history_item.h"
+ #include "history/history_item_components.h"
++#include "tele/tele_sticker_captions.h"
+ #include "ui/chat/chat_style.h"
+ #include "ui/cached_round_corners.h"
+ #include "ui/painter.h"
+@@ -47,6 +48,51 @@ UnwrappedMedia::UnwrappedMedia(
+ , _content(std::move(content)) {
+ }
+ 
++UnwrappedMedia::~UnwrappedMedia() = default;
++
++int UnwrappedMedia::height() const {
++	return _teleCaption
++		? _teleCaption->bodyHeight(Object::height())
++		: Object::height();
++}
++
++TextForMimeData UnwrappedMedia::selectedText(TextSelection selection) const {
++	return _teleCaption
++		? _teleCaption->selectedText(selection)
++		: TextForMimeData();
++}
++
++SelectedQuote UnwrappedMedia::selectedQuote(TextSelection selection) const {
++	return _teleCaption
++		? _teleCaption->selectedQuote(selection)
++		: SelectedQuote();
++}
++
++TextSelection UnwrappedMedia::selectionFromQuote(
++		const SelectedQuote &quote) const {
++	return _teleCaption
++		? _teleCaption->selectionFromQuote(quote)
++		: TextSelection();
++}
++
++TextSelection UnwrappedMedia::adjustSelection(
++		TextSelection selection,
++		TextSelectType type) const {
++	return _teleCaption
++		? _teleCaption->adjustSelection(selection, type)
++		: selection;
++}
++
++uint16 UnwrappedMedia::fullSelectionLength() const {
++	return _teleCaption ? _teleCaption->length() : 0;
++}
++
++void UnwrappedMedia::parentTextUpdated() {
++	if (_teleCaption) {
++		_teleCaption->invalidate();
++	}
++}
++
+ QSize UnwrappedMedia::countOptimalSize() {
+ 	_content->refreshLink();
+ 	const auto optimal = _content->countOptimalSize();
+@@ -70,6 +116,12 @@ QSize UnwrappedMedia::countOptimalSize() {
+ 				minHeight,
+ 				st::historyFastShareBottom + size->height());
+ 		}
++		::Tele::RefreshStickerCaption(
++			_teleCaption,
++			_parent,
++			(topic || via || reply || forwarded || !_ephemeralText.isEmpty()),
++			maxWidth,
++			minHeight);
+ 	}
+ 	return { maxWidth, minHeight };
+ }
+@@ -140,7 +192,9 @@ QSize UnwrappedMedia::countCurrentSize(int newWidth) {
+ 			via->resize(availw);
+ 		}
+ 	}
+-	return { newWidth, newHeight };
++	return ::Tele::ResizeStickerCaption(
++		_teleCaption.get(),
++		{ newWidth, newHeight });
+ }
+ 
+ void UnwrappedMedia::draw(QPainter &p, const PaintContext &context) const {
+@@ -179,6 +233,9 @@ void UnwrappedMedia::draw(QPainter &p, const PaintContext &context) const {
+ 		const auto topic = inWebPage ? nullptr : _parent->displayedTopicButton();
+ 		const auto forwarded = inWebPage ? nullptr : getDisplayedForwardedInfo();
+ 		drawSurrounding(p, inner, context, topic, reply, via, forwarded);
++		if (_teleCaption) {
++			_teleCaption->draw(p, context);
++		}
+ 	}
+ }
+ 
+@@ -427,6 +484,8 @@ void UnwrappedMedia::drawSurrounding(
+ PointState UnwrappedMedia::pointState(QPoint point) const {
+ 	if (width() < st::msgPadding.left() + st::msgPadding.right() + 1) {
+ 		return PointState::Outside;
++	} else if (_teleCaption && _teleCaption->covers(point)) {
++		return _teleCaption->pointState(point);
+ 	}
+ 
+ 	const auto rightAligned = _parent->hasRightLayout();
+@@ -461,6 +520,8 @@ TextState UnwrappedMedia::textState(QPoint point, StateRequest request) const {
+ 	auto result = TextState(_parent);
+ 	if (width() < st::msgPadding.left() + st::msgPadding.right() + 1) {
+ 		return result;
++	} else if (_teleCaption && _teleCaption->covers(point)) {
++		return _teleCaption->textState(point, request);
+ 	}
+ 
+ 	const auto rightAligned = _parent->hasRightLayout();
+@@ -638,7 +699,7 @@ TextState UnwrappedMedia::textState(QPoint point, StateRequest request) const {
+ }
+ 
+ bool UnwrappedMedia::hasTextForCopy() const {
+-	return _content->hasTextForCopy();
++	return _content->hasTextForCopy() || (_teleCaption != nullptr);
+ }
+ 
+ bool UnwrappedMedia::dragItemByHandler(const ClickHandlerPtr &p) const {
+diff --git a/Telegram/SourceFiles/history/view/media/history_view_media_unwrapped.h b/Telegram/SourceFiles/history/view/media/history_view_media_unwrapped.h
+index 7011b9557cd9a1cce7578ca76d68f26a4958a9a9..320fd77eaf5770a9ec64fba6cbd822175f86418e 100644
+--- a/Telegram/SourceFiles/history/view/media/history_view_media_unwrapped.h
++++ b/Telegram/SourceFiles/history/view/media/history_view_media_unwrapped.h
+@@ -18,6 +18,10 @@ struct HistoryMessageVia;
+ struct HistoryMessageReply;
+ struct HistoryMessageForwarded;
+ 
++namespace Tele {
++class StickerCaption;
++} // namespace Tele
++
+ namespace HistoryView {
+ 
+ class Reply;
+@@ -74,12 +78,22 @@ public:
+ 	UnwrappedMedia(
+ 		not_null<Element*> parent,
+ 		std::unique_ptr<Content> content);
++	~UnwrappedMedia();
+ 
+ 	void draw(QPainter &p, const PaintContext &context) const override;
+ 	PointState pointState(QPoint point) const override;
+ 	TextState textState(QPoint point, StateRequest request) const override;
+ 
+ 	bool hasTextForCopy() const override;
++	TextForMimeData selectedText(TextSelection selection) const override;
++	SelectedQuote selectedQuote(TextSelection selection) const override;
++	TextSelection selectionFromQuote(
++		const SelectedQuote &quote) const override;
++	TextSelection adjustSelection(
++		TextSelection selection,
++		TextSelectType type) const override;
++	uint16 fullSelectionLength() const override;
++	void parentTextUpdated() override;
+ 
+ 	bool toggleSelectionByHandlerClick(const ClickHandlerPtr &p) const override {
+ 		return true;
+@@ -177,8 +191,10 @@ private:
+ 		QSize size) const;
+ 
+ 	const HistoryMessageForwarded *getDisplayedForwardedInfo() const;
++	[[nodiscard]] int height() const;
+ 
+ 	std::unique_ptr<Content> _content;
++	std::unique_ptr<Tele::StickerCaption> _teleCaption;
+ 	Ui::Text::String _ephemeralText = { 1 };
+ 	QSize _contentSize;
+ 	int _topAdded = 0;
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index c99181998cba48a2202b11449001889501ffd9d3..fd3c6b7f0b8df86dd63c91df13b2df2da1667373 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -2513,6 +2513,10 @@ void FillChats(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionHideReactionsButton,
+ 		{ u"unread"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionStickerCaptionsShow,
++		{ u"text"_q, u"message"_q });
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Panels"_q);
+ 	AddOptionToggle(
+@@ -2782,6 +2786,10 @@ void FillSending(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionTranslateOut,
+ 		{ u"language"_q, u"translation"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionStickerCaptionsSend,
++		{ u"text"_q, u"edit"_q, u"message"_q });
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Confirmations"_q);
+ 	AddOptionToggle(
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index e52914f37f0a99ff110721cba31c8977b2109588..640eb8d1d0fdbe1a72c2a3a13271617301da55ac 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -166,6 +166,8 @@ const char kOptionUncountedAccounts[] = "tele-uncounted-accounts";
+ const char kOptionViewerLoop[] = "tele-viewer-loop";
+ const char kOptionTranslateOutTo[] = "tele-translate-out-to";
+ const char kOptionHidePhoneInProfile[] = "tele-hide-phone-in-profile";
++const char kOptionStickerCaptionsShow[] = "tele-sticker-captions-show";
++const char kOptionStickerCaptionsSend[] = "tele-sticker-captions-send";
+ 
+ namespace {
+ 
+@@ -1137,6 +1139,19 @@ base::options::toggle HidePhoneInProfileOption({
+ 	.name = "Hide phone numbers in profiles",
+ });
+ 
++base::options::toggle StickerCaptionsShowOption({
++	.id = kOptionStickerCaptionsShow,
++	.name = "Show sticker captions",
++	.description = "Also in the chat list, replies and notifications.",
++});
++
++base::options::toggle StickerCaptionsSendOption({
++	.id = kOptionStickerCaptionsSend,
++	.name = "Send stickers with captions",
++	.description = "A sticker picked while the field has text takes it "
++		"as a caption, and captions of your stickers can be edited.",
++});
++
+ void MigrateHideCalls() {
+ 	if (!HideCallsOption.value()) {
+ 		return;
+@@ -2410,4 +2425,16 @@ rpl::producer<bool> HidePhoneInProfileValue() {
+ 	});
+ }
+ 
++bool StickerCaptionsShow() {
++	return StickerCaptionsShowOption.value();
++}
++
++rpl::producer<> StickerCaptionsShowChanges() {
++	return StickerCaptionsShowOption.changes();
++}
++
++bool StickerCaptionsSend() {
++	return StickerCaptionsSendOption.value();
++}
++
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index edbbf2185b740df03cc495e6f5a7882b2421107a..69efdc1dedda174fdf30ff8eabe45ad5dcdbe3f3 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -161,6 +161,8 @@ extern const char kOptionUncountedAccounts[];
+ extern const char kOptionViewerLoop[];
+ extern const char kOptionTranslateOutTo[];
+ extern const char kOptionHidePhoneInProfile[];
++extern const char kOptionStickerCaptionsShow[];
++extern const char kOptionStickerCaptionsSend[];
+ 
+ [[nodiscard]] bool HideStories();
+ [[nodiscard]] bool InvisibleStories();
+@@ -411,5 +413,8 @@ void SetViewerLoop(bool enabled);
+ [[nodiscard]] QString TranslateOutTo();
+ void SetTranslateOutTo(const QString &value);
+ [[nodiscard]] rpl::producer<bool> HidePhoneInProfileValue();
++[[nodiscard]] bool StickerCaptionsShow();
++[[nodiscard]] rpl::producer<> StickerCaptionsShowChanges();
++[[nodiscard]] bool StickerCaptionsSend();
+ 
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 278baec2e568e59745df4b6a9260ae65ef3505bb..33514dce1d520bfdcd456fb2b919b028cc121598 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -208,6 +208,8 @@ struct Spec {
+ 		Toggle(kOptionResizableField),
+ 		Toggle(kOptionNoPhoneInHeader),
+ 		Toggle(kOptionHidePhoneInProfile),
++		Toggle(kOptionStickerCaptionsShow),
++		Toggle(kOptionStickerCaptionsSend),
+ 		Toggle(kOptionNftPurchasePrice),
+ 		Toggle(kOptionBackgroundMenu),
+ 		Toggle(kOptionAliasMenu),
+diff --git a/Telegram/SourceFiles/tele/tele_spoilers.cpp b/Telegram/SourceFiles/tele/tele_spoilers.cpp
+index deb7950a9013143f679eb7bda8107f0ec9344b79..217d07c28c2df03176c9eb84054d413085c29111 100644
+--- a/Telegram/SourceFiles/tele/tele_spoilers.cpp
++++ b/Telegram/SourceFiles/tele/tele_spoilers.cpp
+@@ -91,7 +91,7 @@ void RefreshAll(State &state) {
+ 	for (const auto &item : items) {
+ 		item->history()->owner().requestItemViewRefresh(item);
+ 	}
+-	EnumerateSessions(InvalidatePreviews);
++	InvalidateAllPreviews();
+ }
+ 
+ State &Get() {
+@@ -136,6 +136,10 @@ void Track(not_null<HistoryView::Element*> view) {
+ 
+ } // namespace
+ 
++void InvalidateAllPreviews() {
++	EnumerateSessions(InvalidatePreviews);
++}
++
+ void RevealTextSpoilers(Ui::Text::String &text) {
+ 	if (RevealSpoilers() && text.hasSpoilers()) {
+ 		text.setSpoilerRevealed(true, anim::type::instant);
+diff --git a/Telegram/SourceFiles/tele/tele_spoilers.h b/Telegram/SourceFiles/tele/tele_spoilers.h
+index 37668ac221a83ce2402e1cb10b3441700c822526..96784aee2372017dd1fbca1efb28377519f49e08 100644
+--- a/Telegram/SourceFiles/tele/tele_spoilers.h
++++ b/Telegram/SourceFiles/tele/tele_spoilers.h
+@@ -19,6 +19,7 @@ class String;
+ 
+ namespace Tele {
+ 
++void InvalidateAllPreviews();
+ void RevealTextSpoilers(Ui::Text::String &text);
+ void RevealElementSpoilers(
+ 	not_null<HistoryView::Element*> view,
+diff --git a/Telegram/SourceFiles/tele/tele_sticker_captions.cpp b/Telegram/SourceFiles/tele/tele_sticker_captions.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..3aa5133bf9b135c6a62e291fbd52f181bb80a4ab
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sticker_captions.cpp
+@@ -0,0 +1,488 @@
++#include "tele/tele_sticker_captions.h"
++
++#include "api/api_common.h"
++#include "boxes/premium_preview_box.h"
++#include "boxes/send_gif_with_caption_box.h"
++#include "chat_helpers/compose/compose_show.h"
++#include "chat_helpers/message_field.h"
++#include "core/application.h"
++#include "core/core_settings.h"
++#include "core/ui_integration.h"
++#include "data/data_document.h"
++#include "data/data_media_types.h"
++#include "data/data_premium_limits.h"
++#include "data/data_session.h"
++#include "data/data_user.h"
++#include "data/stickers/data_stickers.h"
++#include "history/history.h"
++#include "history/history_item.h"
++#include "history/view/history_view_cursor_state.h"
++#include "history/view/history_view_element.h"
++#include "history/view/history_view_item_preview.h"
++#include "history/view/history_view_text_helper.h"
++#include "lang/lang_keys.h"
++#include "main/main_session.h"
++#include "menu/menu_send.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_options.h"
++#include "tele/tele_spoilers.h"
++#include "ui/chat/attach/attach_prepare.h"
++#include "ui/chat/chat_style.h"
++#include "ui/chat/message_bubble.h"
++#include "ui/emoji_config.h"
++#include "ui/item_text_options.h"
++#include "ui/layers/generic_box.h"
++#include "ui/painter.h"
++#include "ui/power_saving.h"
++#include "ui/text/text_utilities.h"
++#include "ui/widgets/buttons.h"
++#include "ui/widgets/fields/input_field.h"
++#include "ui/widgets/popup_menu.h"
++#include "window/window_controller.h"
++#include "window/window_session_controller.h"
++#include "styles/style_chat.h"
++#include "styles/style_chat_helpers.h"
++#include "styles/style_layers.h"
++
++namespace Tele {
++namespace {
++
++constexpr auto kCompactThreshold = 256;
++
++using Element = HistoryView::Element;
++
++struct State {
++	State();
++
++	std::unordered_map<const Element*, base::weak_ptr<Element>> views;
++	size_t compactAt = kCompactThreshold;
++	rpl::lifetime lifetime;
++};
++
++void RefreshAll(State &state) {
++	auto items = base::flat_set<not_null<HistoryItem*>>();
++	for (const auto &[key, weak] : base::take(state.views)) {
++		if (const auto view = weak.get()) {
++			items.emplace(view->data());
++		}
++	}
++	state.compactAt = kCompactThreshold;
++	for (const auto &item : items) {
++		item->history()->owner().requestItemViewRefresh(item);
++	}
++	InvalidateAllPreviews();
++}
++
++State &Get() {
++	static State state;
++	return state;
++}
++
++State::State() {
++	StickerCaptionsShowChanges() | rpl::on_next([] {
++		RefreshAll(Get());
++	}, lifetime);
++}
++
++void Track(not_null<Element*> view) {
++	auto &state = Get();
++	auto &weak = state.views[view.get()];
++	if (weak.get() == view.get()) {
++		return;
++	}
++	weak = base::make_weak(view.get());
++	if (state.views.size() < state.compactAt) {
++		return;
++	}
++	for (auto i = begin(state.views); i != end(state.views);) {
++		if (i->second.get()) {
++			++i;
++		} else {
++			i = state.views.erase(i);
++		}
++	}
++	state.compactAt = std::max(
++		size_t(kCompactThreshold),
++		state.views.size() * 2);
++}
++
++[[nodiscard]] bool IsCaptionedSticker(not_null<const HistoryItem*> item) {
++	if (item->isService() || item->emptyText()) {
++		return false;
++	}
++	const auto media = item->media();
++	const auto document = media ? media->document() : nullptr;
++	return document && document->sticker();
++}
++
++[[nodiscard]] bool IsEmojiQuery(const QString &text) {
++	auto length = 0;
++	return Ui::Emoji::Find(text, &length) && (text.size() <= length);
++}
++
++[[nodiscard]] QString StickerLabel(not_null<const DocumentData*> document) {
++	auto emoji = document->sticker()->alt;
++	if (const auto found = Ui::Emoji::Find(emoji)) {
++		emoji = found->text();
++	}
++	return emoji.isEmpty()
++		? tr::lng_in_dlg_sticker(tr::now)
++		: tr::lng_in_dlg_sticker_emoji(tr::now, lt_emoji, emoji);
++}
++
++} // namespace
++
++StickerCaption::StickerCaption(not_null<HistoryView::Element*> view)
++: _view(view) {
++}
++
++void StickerCaption::invalidate() {
++	_dirty = true;
++}
++
++void StickerCaption::refresh() {
++	if (!_dirty) {
++		return;
++	}
++	_dirty = false;
++	const auto item = _view->data();
++	const auto view = _view;
++	_text = Ui::Text::String(st::msgMinWidth);
++	_text.setMarkedText(
++		st::messageTextStyle,
++		item->translatedTextWithLocalEntities(),
++		Ui::ItemTextOptions(item),
++		Core::TextContext({
++			.session = &item->history()->session(),
++			.repaint = [=] { view->customEmojiRepaint(); },
++		}));
++	HistoryView::InitElementTextPart(_view, _text);
++	RevealElementSpoilers(_view, _text);
++}
++
++int StickerCaption::optimalWidth() const {
++	const auto &padding = st::msgPadding;
++	return std::min(
++		padding.left() + _text.maxWidth() + padding.right(),
++		int(st::msgMaxWidth));
++}
++
++int StickerCaption::heightFor(int width) const {
++	const auto &padding = st::msgPadding;
++	const auto inner = std::max(width - padding.left() - padding.right(), 1);
++	return st::mediaInBubbleSkip
++		+ padding.top()
++		+ _text.countHeight(inner)
++		+ padding.bottom();
++}
++
++QSize StickerCaption::resize(QSize body) {
++	const auto &padding = st::msgPadding;
++	_outer = body.width();
++	_top = body.height();
++	const auto available = std::max(
++		std::min(optimalWidth(), _outer) - padding.left() - padding.right(),
++		1);
++	auto real = 0;
++	for (const auto width : _text.countLineWidths(available)) {
++		accumulate_max(real, width);
++	}
++	_textWidth = std::clamp(real, 1, available);
++	_blockHeight = heightFor(available + padding.left() + padding.right());
++	return { body.width(), body.height() + _blockHeight };
++}
++
++int StickerCaption::bodyHeight(int full) const {
++	return full - _blockHeight;
++}
++
++bool StickerCaption::covers(QPoint point) const {
++	return (point.y() >= _top);
++}
++
++QRect StickerCaption::bubble() const {
++	const auto &padding = st::msgPadding;
++	const auto width = padding.left() + _textWidth + padding.right();
++	auto left = _view->hasRightLayout() ? (_outer - width) : 0;
++	if (rtl()) {
++		left = _outer - left - width;
++	}
++	return QRect(
++		left,
++		_top + st::mediaInBubbleSkip,
++		width,
++		_blockHeight - st::mediaInBubbleSkip);
++}
++
++QPoint StickerCaption::textPosition() const {
++	return bubble().topLeft()
++		+ QPoint(st::msgPadding.left(), st::msgPadding.top());
++}
++
++void StickerCaption::draw(
++		Painter &p,
++		const Ui::ChatPaintContext &context) const {
++	using Corner = Ui::BubbleCornerRounding;
++	const auto right = _view->hasRightLayout();
++	const auto tail = _view->isBubbleAttachedToNext()
++		? Corner::Small
++		: Corner::Tail;
++	Ui::PaintBubble(p, Ui::SimpleBubble{
++		.st = context.st,
++		.geometry = bubble(),
++		.pattern = context.bubblesPattern,
++		.patternViewport = context.viewport,
++		.outerWidth = _outer,
++		.selected = context.selected(),
++		.outbg = context.outbg,
++		.rounding = {
++			.topLeft = Corner::Large,
++			.topRight = Corner::Large,
++			.bottomLeft = right ? Corner::Large : tail,
++			.bottomRight = right ? tail : Corner::Large,
++		},
++	});
++	const auto stm = context.messageStyle();
++	p.setPen(stm->historyTextFg);
++	_view->prepareCustomEmojiPaint(p, context, _text);
++	auto highlightRequest = context.computeHighlightCache();
++	_text.draw(p, {
++		.position = textPosition(),
++		.availableWidth = _textWidth,
++		.palette = &stm->textPalette,
++		.pre = stm->preCache.get(),
++		.blockquote = context.quoteCache(
++			_view->contentColorCollectible(),
++			_view->contentColorIndex()),
++		.colors = context.st->highlightColors(),
++		.spoiler = Ui::Text::DefaultSpoilerCache(),
++		.now = context.now,
++		.pausedEmoji = context.paused || On(PowerSaving::kEmojiChat),
++		.pausedSpoiler = context.paused || On(PowerSaving::kChatSpoiler),
++		.selection = context.selection,
++		.highlight = highlightRequest ? &*highlightRequest : nullptr,
++		.useFullWidth = true,
++	});
++}
++
++HistoryView::PointState StickerCaption::pointState(QPoint point) const {
++	return bubble().contains(point)
++		? HistoryView::PointState::Inside
++		: HistoryView::PointState::Outside;
++}
++
++HistoryView::TextState StickerCaption::textState(
++		QPoint point,
++		const HistoryView::StateRequest &request) const {
++	return HistoryView::TextState(_view, _text.getState(
++		point - textPosition(),
++		_textWidth,
++		request.forText()));
++}
++
++TextForMimeData StickerCaption::selectedText(TextSelection selection) const {
++	return _text.toTextForMimeData(selection);
++}
++
++HistoryView::SelectedQuote StickerCaption::selectedQuote(
++		TextSelection selection) const {
++	return HistoryView::Element::FindSelectedQuote(
++		_text,
++		selection,
++		_view->data());
++}
++
++TextSelection StickerCaption::selectionFromQuote(
++		const HistoryView::SelectedQuote &quote) const {
++	return HistoryView::Element::FindSelectionFromQuote(_text, quote);
++}
++
++TextSelection StickerCaption::adjustSelection(
++		TextSelection selection,
++		TextSelectType type) const {
++	return _text.adjustSelection(selection, type);
++}
++
++uint16 StickerCaption::length() const {
++	return _text.length();
++}
++
++void RefreshStickerCaption(
++		std::unique_ptr<StickerCaption> &caption,
++		not_null<HistoryView::Element*> view,
++		bool beside,
++		int &maxWidth,
++		int &minHeight) {
++	if (!IsCaptionedSticker(view->data())) {
++		caption = nullptr;
++		return;
++	}
++	Track(view);
++	if (!StickerCaptionsShow()) {
++		caption = nullptr;
++		return;
++	}
++	if (!caption) {
++		caption = std::make_unique<StickerCaption>(view);
++	}
++	caption->refresh();
++	if (!beside) {
++		accumulate_max(maxWidth, caption->optimalWidth());
++	}
++	minHeight += caption->heightFor(
++		std::min(maxWidth, caption->optimalWidth()));
++}
++
++QSize ResizeStickerCaption(StickerCaption *caption, QSize body) {
++	return caption ? caption->resize(body) : body;
++}
++
++TextWithEntities StickerCaptionText(not_null<const HistoryItem*> item) {
++	return StickerCaptionsShow() ? item->originalText() : TextWithEntities();
++}
++
++HistoryView::ItemPreview StickerPreview(
++		not_null<const Data::Media*> media,
++		const HistoryView::ToPreviewOptions &options) {
++	Get();
++	const auto document = media->document();
++	if (!StickerCaptionsShow()
++		|| !document
++		|| !document->sticker()
++		|| !(options.hideCaption || options.ignoreMessageText)) {
++		return media->Data::Media::toPreview(options);
++	}
++	return { .text = Ui::Text::Colorized(StickerLabel(document)) };
++}
++
++bool StickerCaptionEditable(not_null<const DocumentData*> document) {
++	return StickerCaptionsSend() && document->sticker();
++}
++
++StickerCaptionTake TakeStickerCaption(
++		Api::MessageToSend &message,
++		not_null<DocumentData*> document,
++		Ui::InputField *field,
++		bool editing,
++		const std::shared_ptr<ChatHelpers::Show> &show) {
++	const auto sticker = document->sticker();
++	if (!StickerCaptionsSend()
++		|| !sticker
++		|| (sticker->setType == Data::StickersType::Emoji)
++		|| !field
++		|| field->isHidden()
++		|| editing
++		|| !message.textWithTags.text.isEmpty()
++		|| IsEmojiQuery(field->getTextWithTags().text)) {
++		return StickerCaptionTake::None;
++	}
++	auto text = field->getTextWithAppliedMarkdown();
++	if (text.text.trimmed().isEmpty()) {
++		return StickerCaptionTake::None;
++	}
++	const auto remove = Ui::ComputeFieldCharacterCount(field)
++		- Data::PremiumLimits(&show->session()).captionLengthCurrent();
++	if (remove > 0) {
++		show->showToast(
++			tr::lng_edit_limit_reached(tr::now, lt_count, remove));
++		return StickerCaptionTake::TooLong;
++	}
++	message.textWithTags = std::move(text);
++	return StickerCaptionTake::Taken;
++}
++
++void AddStickerCaptionAction(
++		not_null<Ui::PopupMenu*> menu,
++		const SendMenu::Details &details,
++		const style::ComposeIcons &icons,
++		Fn<void()> callback) {
++	if (!StickerCaptionsSend()
++		|| (details.type == SendMenu::Type::Disabled)) {
++		return;
++	}
++	menu->addAction(
++		Lower(u"Send with caption\u2026"_q),
++		std::move(callback),
++		&icons.menuGifCaption);
++}
++
++void SendStickerWithCaptionBox(
++		not_null<Ui::GenericBox*> box,
++		not_null<DocumentData*> document,
++		not_null<PeerData*> peer,
++		const SendMenu::Details &details,
++		TextWithTags initialText,
++		Fn<void(Api::SendOptions, TextWithTags, Ui::PreparedList&&)> done,
++		Fn<void(TextWithTags)> cancelled) {
++	const auto window = Core::App().findWindow(box);
++	const auto controller = window ? window->sessionController() : nullptr;
++	if (!controller) {
++		return;
++	}
++	const auto show = controller->uiShow();
++	box->setTitle(rpl::single(Lower(u"Send with caption"_q)));
++	box->setWidth(st::boxWidth);
++
++	const auto input = box->addRow(
++		object_ptr<Ui::InputField>(
++			box,
++			st::defaultComposeFiles.caption,
++			Ui::InputField::Mode::MultiLine,
++			tr::lng_photo_caption()),
++		st::boxRowPadding);
++	Ui::SetupCaptionFieldInBox(
++		box,
++		controller,
++		input,
++		controller->session().user(),
++		[](not_null<DocumentData*>) { return false; },
++		PremiumFeature::AnimatedEmoji);
++	box->setFocusCallback([=] {
++		input->setFocus();
++	});
++	input->setTextWithTags(std::move(initialText));
++	input->setSubmitSettings(Core::App().settings().sendSubmitWay());
++	InitMessageField(
++		controller,
++		input,
++		[](not_null<DocumentData*>) { return true; });
++
++	const auto confirmed = box->lifetime().make_state<bool>(false);
++	const auto send = [=](Api::SendOptions options) {
++		const auto remove = Ui::ComputeFieldCharacterCount(input)
++			- Data::PremiumLimits(&show->session()).captionLengthCurrent();
++		if (remove > 0) {
++			show->showToast(
++				tr::lng_edit_limit_reached(tr::now, lt_count, remove));
++			return;
++		}
++		*confirmed = true;
++		done(
++			std::move(options),
++			input->getTextWithAppliedMarkdown(),
++			Ui::PreparedList());
++	};
++	if (cancelled) {
++		box->boxClosing() | rpl::on_next([=] {
++			if (!*confirmed) {
++				cancelled(input->getTextWithTags());
++			}
++		}, box->lifetime());
++	}
++	const auto confirm = box->addButton(
++		tr::lng_send_button(),
++		[=] { send({}); });
++	SendMenu::SetupMenuAndShortcuts(
++		confirm,
++		show,
++		[details] { return details; },
++		SendMenu::DefaultCallback(show, send));
++	box->addButton(tr::lng_cancel(), [=] {
++		box->closeBox();
++	});
++	input->submits() | rpl::on_next([=] {
++		send({});
++	}, input->lifetime());
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_sticker_captions.h b/Telegram/SourceFiles/tele/tele_sticker_captions.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..ef23c114aec50b906cb1316f621694549ddb2e9e
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sticker_captions.h
+@@ -0,0 +1,139 @@
++#pragma once
++
++#include "ui/text/text.h"
++
++class DocumentData;
++class HistoryItem;
++class PeerData;
++class Painter;
++
++namespace Api {
++struct MessageToSend;
++struct SendOptions;
++} // namespace Api
++
++namespace ChatHelpers {
++class Show;
++} // namespace ChatHelpers
++
++namespace Data {
++class Media;
++} // namespace Data
++
++namespace HistoryView {
++class Element;
++struct SelectedQuote;
++struct TextState;
++struct StateRequest;
++struct ItemPreview;
++struct ToPreviewOptions;
++enum class PointState : char;
++} // namespace HistoryView
++
++namespace SendMenu {
++struct Details;
++} // namespace SendMenu
++
++namespace Ui {
++class GenericBox;
++class InputField;
++class PopupMenu;
++struct ChatPaintContext;
++struct PreparedList;
++} // namespace Ui
++
++namespace style {
++struct ComposeIcons;
++} // namespace style
++
++namespace Tele {
++
++class StickerCaption final {
++public:
++	explicit StickerCaption(not_null<HistoryView::Element*> view);
++
++	void invalidate();
++	void refresh();
++
++	[[nodiscard]] int optimalWidth() const;
++	[[nodiscard]] int heightFor(int width) const;
++	[[nodiscard]] QSize resize(QSize body);
++	[[nodiscard]] int bodyHeight(int full) const;
++	[[nodiscard]] bool covers(QPoint point) const;
++
++	void draw(Painter &p, const Ui::ChatPaintContext &context) const;
++	[[nodiscard]] HistoryView::PointState pointState(QPoint point) const;
++	[[nodiscard]] HistoryView::TextState textState(
++		QPoint point,
++		const HistoryView::StateRequest &request) const;
++
++	[[nodiscard]] TextForMimeData selectedText(
++		TextSelection selection) const;
++	[[nodiscard]] HistoryView::SelectedQuote selectedQuote(
++		TextSelection selection) const;
++	[[nodiscard]] TextSelection selectionFromQuote(
++		const HistoryView::SelectedQuote &quote) const;
++	[[nodiscard]] TextSelection adjustSelection(
++		TextSelection selection,
++		TextSelectType type) const;
++	[[nodiscard]] uint16 length() const;
++
++private:
++	[[nodiscard]] QRect bubble() const;
++	[[nodiscard]] QPoint textPosition() const;
++
++	const not_null<HistoryView::Element*> _view;
++	Ui::Text::String _text;
++	int _outer = 0;
++	int _top = 0;
++	int _textWidth = 0;
++	int _blockHeight = 0;
++	bool _dirty = true;
++
++};
++
++void RefreshStickerCaption(
++	std::unique_ptr<StickerCaption> &caption,
++	not_null<HistoryView::Element*> view,
++	bool beside,
++	int &maxWidth,
++	int &minHeight);
++[[nodiscard]] QSize ResizeStickerCaption(
++	StickerCaption *caption,
++	QSize body);
++
++[[nodiscard]] TextWithEntities StickerCaptionText(
++	not_null<const HistoryItem*> item);
++[[nodiscard]] HistoryView::ItemPreview StickerPreview(
++	not_null<const Data::Media*> media,
++	const HistoryView::ToPreviewOptions &options);
++[[nodiscard]] bool StickerCaptionEditable(
++	not_null<const DocumentData*> document);
++
++enum class StickerCaptionTake {
++	None,
++	Taken,
++	TooLong,
++};
++[[nodiscard]] StickerCaptionTake TakeStickerCaption(
++	Api::MessageToSend &message,
++	not_null<DocumentData*> document,
++	Ui::InputField *field,
++	bool editing,
++	const std::shared_ptr<ChatHelpers::Show> &show);
++
++void AddStickerCaptionAction(
++	not_null<Ui::PopupMenu*> menu,
++	const SendMenu::Details &details,
++	const style::ComposeIcons &icons,
++	Fn<void()> callback);
++void SendStickerWithCaptionBox(
++	not_null<Ui::GenericBox*> box,
++	not_null<DocumentData*> document,
++	not_null<PeerData*> peer,
++	const SendMenu::Details &details,
++	TextWithTags initialText,
++	Fn<void(Api::SendOptions, TextWithTags, Ui::PreparedList&&)> done,
++	Fn<void(TextWithTags)> cancelled);
++
++} // namespace Tele

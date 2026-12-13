@@ -1,0 +1,747 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 25 Nov 2026 07:43:50 +0300
+Subject: [PATCH] feat: export a whole forum with a folder per topic
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ Telegram/Resources/tele/translations/ru.json  |   2 +
+ Telegram/Resources/tele/translations/uk.json  |   2 +
+ .../SourceFiles/export/export_api_wrap.cpp    |   6 +-
+ Telegram/SourceFiles/export/export_api_wrap.h |   3 +-
+ .../SourceFiles/export/export_controller.cpp  | 175 +++++++++++++-
+ .../SourceFiles/export/export_controller.h    |   6 +
+ .../SourceFiles/export/export_manager.cpp     |  15 ++
+ Telegram/SourceFiles/export/export_manager.h  |   5 +
+ .../SourceFiles/tele/tele_export_forum.cpp    | 222 ++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_export_forum.h |  37 +++
+ .../SourceFiles/window/window_peer_menu.cpp   |   6 +-
+ 12 files changed, 471 insertions(+), 10 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_export_forum.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_export_forum.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index a85b5b0f6788d2dab86974d90247bb49bc77f137..b754cae428ee50e2ac4eec5465615b1458837fc6 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3191,6 +3191,8 @@ PRIVATE
+     tele/tele_emoji_panel.h
+     tele/tele_export.cpp
+     tele/tele_export.h
++    tele/tele_export_forum.cpp
++    tele/tele_export_forum.h
+     tele/tele_edit_history_section.cpp
+     tele/tele_edit_history_section.h
+     tele/tele_failed_sends.cpp
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index 90e960f043bb6c10e93d8c72351a2c3d9e97ab2a..ba662deb014e4ec58b3ffa3af6a003dc6d007e43 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -35,6 +35,7 @@
+ 		"%1 %2 x%3 (%4x%5, %6% dirty)": "%1 %2 x%3 (%4x%5, %6% dirty)",
+ 		"%1 (Telegram Desktop %2)": "%1 (Telegram Desktop %2)",
+ 		"%1 (already there)": "%1 (уже есть)",
++		"%1 (before topics)": "%1 (до тем)",
+ 		"%1 (copy)": "%1 (копия)",
+ 		"%1 (edited)": "%1 (изменён)",
+ 		"%1 3D layers": {
+@@ -2277,6 +2278,7 @@
+ 		},
+ 		"Top-ups": "Пополнения",
+ 		"Topic": "Тема",
++		"Topic %1": "Topic %1",
+ 		"Transfer %1 gifts": {
+ 			"one": "Передать %1 подарок",
+ 			"few": "Передать %1 подарка",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index b7cb70b4f98adb20d54ee86a0d9c8506c230737b..1b2a7ef4469a25b290b18eed86494b91d784aa16 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -35,6 +35,7 @@
+ 		"%1 %2 x%3 (%4x%5, %6% dirty)": "%1 %2 x%3 (%4x%5, %6% dirty)",
+ 		"%1 (Telegram Desktop %2)": "%1 (Telegram Desktop %2)",
+ 		"%1 (already there)": "%1 (вже є)",
++		"%1 (before topics)": "%1 (до тем)",
+ 		"%1 (copy)": "%1 (копія)",
+ 		"%1 (edited)": "%1 (змінено)",
+ 		"%1 3D layers": {
+@@ -2277,6 +2278,7 @@
+ 		},
+ 		"Top-ups": "Поповнення",
+ 		"Topic": "Тема",
++		"Topic %1": "Topic %1",
+ 		"Transfer %1 gifts": {
+ 			"one": "Передати %1 подарунок",
+ 			"few": "Передати %1 подарунки",
+diff --git a/Telegram/SourceFiles/export/export_api_wrap.cpp b/Telegram/SourceFiles/export/export_api_wrap.cpp
+index d22b17295c8c306bff68551158bd2c1d84807dfd..7ba4700250d8761eca24a204bc8dd485ce6bcee9 100644
+--- a/Telegram/SourceFiles/export/export_api_wrap.cpp
++++ b/Telegram/SourceFiles/export/export_api_wrap.cpp
+@@ -3012,7 +3012,8 @@ void ApiWrap::requestTopicMessages(
+ 		FnMut<bool(int count)> start,
+ 		Fn<bool(DownloadProgress)> progress,
+ 		Fn<bool(Data::MessagesSlice&&)> slice,
+-		FnMut<void()> done) {
++		FnMut<void()> done,
++		const QString &relativePath) {
+ 	Expects(_topicProcess == nullptr);
+ 	Expects(_selfId.has_value());
+ 
+@@ -3026,6 +3027,9 @@ void ApiWrap::requestTopicMessages(
+ 		+ "/topic_"
+ 		+ QString::number(topicRootId)
+ 		+ "/";
++	if (!relativePath.isEmpty()) {
++		_topicProcess->relativePath = relativePath;
++	}
+ 	_topicProcess->start = std::move(start);
+ 	_topicProcess->fileProgress = std::move(progress);
+ 	_topicProcess->handleSlice = std::move(slice);
+diff --git a/Telegram/SourceFiles/export/export_api_wrap.h b/Telegram/SourceFiles/export/export_api_wrap.h
+index 8396f53a4486b620a80c28642ea09c46877d8b0e..f7219c9ac21b35e5c5ef9bd5e2c9d83e2862b640 100644
+--- a/Telegram/SourceFiles/export/export_api_wrap.h
++++ b/Telegram/SourceFiles/export/export_api_wrap.h
+@@ -113,7 +113,8 @@ public:
+ 		FnMut<bool(int count)> start,
+ 		Fn<bool(DownloadProgress)> progress,
+ 		Fn<bool(Data::MessagesSlice&&)> slice,
+-		FnMut<void()> done);
++		FnMut<void()> done,
++		const QString &relativePath = QString());
+ 
+ 	void finishExport(FnMut<void()> done);
+ 	void skipFile(uint64 randomId);
+diff --git a/Telegram/SourceFiles/export/export_controller.cpp b/Telegram/SourceFiles/export/export_controller.cpp
+index 57abbbd7e9ff2808f902453fc54275288dfe31a7..ed8ea661279aad4f9d87dcfc33d45a691b08ca57 100644
+--- a/Telegram/SourceFiles/export/export_controller.cpp
++++ b/Telegram/SourceFiles/export/export_controller.cpp
+@@ -44,6 +44,12 @@ public:
+ 		int32 topicRootId,
+ 		uint64 peerId,
+ 		const QString &topicTitle);
++	ControllerObject(
++		crl::weak_on_queue<ControllerObject> weak,
++		QPointer<MTP::Instance> mtproto,
++		const MTPInputPeer &peer,
++		uint64 peerId,
++		std::vector<Tele::ExportForumTopic> topics);
+ 
+ 	rpl::producer<State> state() const;
+ 
+@@ -90,6 +96,9 @@ private:
+ 	void exportDialogs();
+ 	void exportNextDialog();
+ 	void exportTopic();
++	[[nodiscard]] bool nextForumTopic();
++	void prepareForumMigrated();
++	void exportForumMigrated();
+ 
+ 	template <typename Callback = const decltype(kNullStateCallback) &>
+ 	ProcessingState prepareState(
+@@ -151,6 +160,9 @@ private:
+ 	int32 _topicRootId = 0;
+ 	uint64 _topicPeerId = 0;
+ 	QString _topicTitle;
++	std::vector<Tele::ExportForumTopic> _forumTopics;
++	int _forumIndex = -1;
++	Data::DialogInfo _forumMigrated;
+ 
+ 	rpl::lifetime _lifetime;
+ 
+@@ -210,6 +222,22 @@ ControllerObject::ControllerObject(
+ 	setState(std::move(state));
+ }
+ 
++ControllerObject::ControllerObject(
++	crl::weak_on_queue<ControllerObject> weak,
++	QPointer<MTP::Instance> mtproto,
++	const MTPInputPeer &peer,
++	uint64 peerId,
++	std::vector<Tele::ExportForumTopic> topics)
++: ControllerObject(
++	weak,
++	std::move(mtproto),
++	peer,
++	Tele::kExportForumRootId,
++	peerId,
++	QString()) {
++	_forumTopics = std::move(topics);
++}
++
+ rpl::producer<State> ControllerObject::state() const {
+ 	return rpl::single(
+ 		_state
+@@ -320,6 +348,9 @@ void ControllerObject::fillExportSteps() {
+ 	using Type = Settings::Type;
+ 	_steps.push_back(Step::Initializing);
+ 	if (_settings.onlySingleTopic()) {
++		if (!_forumTopics.empty()) {
++			_steps.push_back(Step::DialogsList);
++		}
+ 		_steps.push_back(Step::Topic);
+ 		return;
+ 	}
+@@ -390,7 +421,7 @@ void ControllerObject::fillSubstepsInSteps(const ApiWrap::StartInfo &info) {
+ 		push(Step::Dialogs, info.dialogsCount);
+ 	}
+ 	if (_settings.onlySingleTopic()) {
+-		push(Step::Topic, 1);
++		push(Step::Topic, std::max(int(_forumTopics.size()), 1));
+ 	}
+ 	_substepsInStep = std::move(result);
+ 	_substepsTotal = ranges::accumulate(_substepsInStep, 0);
+@@ -437,7 +468,12 @@ void ControllerObject::initialize() {
+ }
+ 
+ void ControllerObject::initialized(const ApiWrap::StartInfo &info) {
+-	if (ioCatchError(_writer->start(_settings, _environment, &_stats))) {
++	if (ioCatchError(_writer->start(
++			(_forumTopics.empty()
++				? _settings
++				: Tele::ExportForumWriterSettings(_settings)),
++			_environment,
++			&_stats))) {
+ 		return;
+ 	}
+ 	fillSubstepsInSteps(info);
+@@ -762,11 +798,21 @@ int ControllerObject::substepsInStep(Step step) const {
+ }
+ 
+ void ControllerObject::exportTopic() {
++	if (!_forumTopics.empty() && !nextForumTopic()) {
++		return;
++	} else if (!_forumTopics.empty()
++		&& _topicRootId == Tele::kExportForumMigratedRootId) {
++		return exportForumMigrated();
++	}
+ 	auto topicInfo = Data::DialogInfo();
+ 	topicInfo.type = Data::DialogInfo::Type::PublicSupergroup;
+-	topicInfo.name = _topicTitle.toUtf8();
++	topicInfo.name = (_forumTopics.empty()
++		? _topicTitle
++		: _forumTopics[_forumIndex].title).toUtf8();
+ 	topicInfo.peerId = PeerId(_topicPeerId);
+-	topicInfo.relativePath = QString();
++	topicInfo.relativePath = _forumTopics.empty()
++		? QString()
++		: _forumTopics[_forumIndex].relativePath;
+ 
+ 	if (ioCatchError(_writer->writeDialogStart(topicInfo))) {
+ 		return;
+@@ -797,6 +843,8 @@ void ControllerObject::exportTopic() {
+ 		[=] {
+ 			if (ioCatchError(_writer->writeDialogEnd())) {
+ 				return;
++			} else if (!_forumTopics.empty()) {
++				return exportTopic();
+ 			}
+ 			if (ioCatchError(_writer->finish())) {
+ 				return;
+@@ -804,7 +852,106 @@ void ControllerObject::exportTopic() {
+ 			_api.finishExport([=] {
+ 				setFinishedState();
+ 			});
+-		});
++		},
++		topicInfo.relativePath);
++}
++
++bool ControllerObject::nextForumTopic() {
++	if (_forumIndex < 0) {
++		prepareForumMigrated();
++		auto info = Data::DialogsInfo();
++		for (const auto &topic : _forumTopics) {
++			auto &dialog = info.chats.emplace_back();
++			dialog.type = Data::DialogInfo::Type::PublicSupergroup;
++			dialog.name = topic.title.toUtf8();
++			dialog.peerId = PeerId(_topicPeerId);
++			dialog.relativePath = topic.relativePath;
++		}
++		if (ioCatchError(_writer->writeDialogsStart(info))) {
++			return false;
++		}
++	}
++	if (++_forumIndex < int(_forumTopics.size())) {
++		const auto &topic = _forumTopics[_forumIndex];
++		_topicRootId = topic.rootId;
++		_topicTitle = topic.shownTitle;
++		return true;
++	} else if (ioCatchError(_writer->writeDialogsEnd())
++		|| ioCatchError(_writer->finish())) {
++		return false;
++	}
++	_api.finishExport([=] {
++		setFinishedState();
++	});
++	return false;
++}
++
++void ControllerObject::prepareForumMigrated() {
++	const auto peerId = PeerId(_topicPeerId);
++	const auto i = ranges::find(
++		_dialogsInfo.chats,
++		peerId,
++		&Data::DialogInfo::peerId);
++	auto splits = std::vector<int>();
++	if (i != end(_dialogsInfo.chats)) {
++		_forumMigrated = *i;
++		for (const auto split : i->splits) {
++			if (split < 0) {
++				splits.push_back(split);
++			}
++		}
++	}
++	const auto migrated = ranges::find(
++		_forumTopics,
++		Tele::kExportForumMigratedRootId,
++		&Tele::ExportForumTopic::rootId);
++	if (migrated == end(_forumTopics)) {
++		return;
++	} else if (splits.empty()) {
++		_forumTopics.erase(migrated);
++		const auto index = static_cast<int>(Step::Topic);
++		if (index < int(_substepsInStep.size())
++			&& _substepsInStep[index] > 1) {
++			--_substepsInStep[index];
++			--_substepsTotal;
++		}
++		return;
++	}
++	_forumMigrated.name = migrated->title.toUtf8();
++	_forumMigrated.relativePath = migrated->relativePath;
++	_forumMigrated.messagesCountPerSplit = std::vector<int>(
++		splits.size(),
++		0);
++	_forumMigrated.splits = std::move(splits);
++}
++
++void ControllerObject::exportForumMigrated() {
++	_api.requestMessages(_forumMigrated, [=](const Data::DialogInfo &info) {
++		if (ioCatchError(_writer->writeDialogStart(info))) {
++			return false;
++		}
++		_messagesWritten = 0;
++		_messagesCount = ranges::accumulate(
++			info.messagesCountPerSplit,
++			0);
++		setState(stateTopic(DownloadProgress()));
++		return true;
++	}, [=](DownloadProgress progress) {
++		setState(stateTopic(progress));
++		return true;
++	}, [=](Data::MessagesSlice &&result) {
++		if (ioCatchError(_writer->writeDialogSlice(result))) {
++			return false;
++		}
++		_messagesWritten += result.list.size();
++		setState(stateTopic(DownloadProgress()));
++		return true;
++	}, [=] {
++		if (ioCatchError(_writer->writeDialogEnd())) {
++			return;
++		}
++		exportTopic();
++	});
+ }
+ 
+ ProcessingState ControllerObject::stateTopic(
+@@ -812,8 +959,10 @@ ProcessingState ControllerObject::stateTopic(
+ 	return prepareState(Step::Topic, [&](ProcessingState &result) {
+ 		result.entityType = ProcessingState::EntityType::Topic;
+ 		result.entityName = _topicTitle;
+-		result.entityIndex = 0;
+-		result.entityCount = 1;
++		result.entityIndex = _forumTopics.empty() ? 0 : _forumIndex;
++		result.entityCount = _forumTopics.empty()
++			? 1
++			: int(_forumTopics.size());
+ 		result.itemIndex = _messagesWritten + progress.itemIndex;
+ 		result.itemCount = std::max(_messagesCount, result.itemIndex);
+ 		result.bytesRandomId = progress.randomId;
+@@ -853,6 +1002,18 @@ Controller::Controller(
+ 	topicTitle) {
+ }
+ 
++Controller::Controller(
++	QPointer<MTP::Instance> mtproto,
++	const MTPInputPeer &peer,
++	uint64 peerId,
++	std::vector<Tele::ExportForumTopic> topics)
++: _wrapped(
++	std::move(mtproto),
++	peer,
++	static_cast<uint64>(peerId),
++	std::move(topics)) {
++}
++
+ rpl::producer<State> Controller::state() const {
+ 	return _wrapped.producer_on_main([=](const Implementation &unwrapped) {
+ 		return unwrapped.state();
+diff --git a/Telegram/SourceFiles/export/export_controller.h b/Telegram/SourceFiles/export/export_controller.h
+index 386c24f788e35434f0b41a1ba3e461c7289f1a57..f50930eea71a37ac482033e7bba2dabf99b6135d 100644
+--- a/Telegram/SourceFiles/export/export_controller.h
++++ b/Telegram/SourceFiles/export/export_controller.h
+@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ 
+ #include "base/variant.h"
+ #include "mtproto/mtproto_response.h"
++#include "tele/tele_export_forum.h"
+ 
+ #include <QtCore/QPointer>
+ #include <crl/crl_object_on_queue.h>
+@@ -123,6 +124,11 @@ public:
+ 		int32 topicRootId,
+ 		uint64 peerId,
+ 		const QString &topicTitle);
++	Controller(
++		QPointer<MTP::Instance> mtproto,
++		const MTPInputPeer &peer,
++		uint64 peerId,
++		std::vector<Tele::ExportForumTopic> topics);
+ 
+ 	rpl::producer<State> state() const;
+ 
+diff --git a/Telegram/SourceFiles/export/export_manager.cpp b/Telegram/SourceFiles/export/export_manager.cpp
+index 262026cd708a88cbad372ff8f24dfd36f604679e..64e9ea2dc35449a8b863f447a53cba8324f206c4 100644
+--- a/Telegram/SourceFiles/export/export_manager.cpp
++++ b/Telegram/SourceFiles/export/export_manager.cpp
+@@ -40,6 +40,21 @@ void Manager::startTopic(
+ 	setupPanel(&peer->session());
+ }
+ 
++void Manager::startForum(
++		not_null<PeerData*> peer,
++		std::vector<Tele::ExportForumTopic> topics) {
++	if (_panel) {
++		_panel->activatePanel();
++		return;
++	}
++	_controller = std::make_unique<Controller>(
++		&peer->session().mtp(),
++		peer->input(),
++		uint64(peer->id.value),
++		std::move(topics));
++	setupPanel(&peer->session());
++}
++
+ void Manager::start(
+ 		not_null<Main::Session*> session,
+ 		const MTPInputPeer &singlePeer) {
+diff --git a/Telegram/SourceFiles/export/export_manager.h b/Telegram/SourceFiles/export/export_manager.h
+index 0e54f6c14f8057d32e428ce0196cf64d4a1cfc97..94bc51204cbcd95395e69be71ae1d4a26f213bf2 100644
+--- a/Telegram/SourceFiles/export/export_manager.h
++++ b/Telegram/SourceFiles/export/export_manager.h
+@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #pragma once
+ 
++#include "tele/tele_export_forum.h"
++
+ class PeerData;
+ 
+ namespace Ui {
+@@ -38,6 +40,9 @@ public:
+ 		not_null<PeerData*> peer,
+ 		MsgId topicRootId,
+ 		const QString &topicTitle);
++	void startForum(
++		not_null<PeerData*> peer,
++		std::vector<Tele::ExportForumTopic> topics);
+ 
+ 	[[nodiscard]] rpl::producer<View::PanelController*> currentView() const;
+ 	[[nodiscard]] bool inProgress() const;
+diff --git a/Telegram/SourceFiles/tele/tele_export_forum.cpp b/Telegram/SourceFiles/tele/tele_export_forum.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..dc5774b916c862750402552188a40e70abc3ea16
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_export_forum.cpp
+@@ -0,0 +1,222 @@
++#include "tele/tele_export_forum.h"
++
++#include "apiwrap.h"
++#include "base/call_delayed.h"
++#include "core/application.h"
++#include "data/data_channel.h"
++#include "data/data_forum.h"
++#include "data/data_forum_topic.h"
++#include "export/export_manager.h"
++#include "export/export_settings.h"
++#include "history/history_item.h"
++#include "lang/lang_keys.h"
++#include "main/main_session.h"
++#include "tele/tele_kept_chats.h"
++#include "tele/tele_lowercase.h"
++#include "ui/widgets/menu/menu_add_action_callback.h"
++#include "window/window_session_controller.h"
++#include "styles/style_menu_icons.h"
++#include "styles/style_widgets.h"
++
++namespace Tele {
++namespace {
++
++constexpr auto kTopicsPerPage = 100;
++constexpr auto kFolderNameLimit = 64;
++
++struct TopicsLoader {
++	base::weak_ptr<Data::Forum> forum;
++	base::weak_ptr<Window::SessionController> controller;
++	Data::ForumOffsets offsets;
++	base::flat_set<int32> seen;
++	std::vector<ExportForumTopic> topics;
++};
++
++[[nodiscard]] bool CanExportForum(not_null<ChannelData*> channel) {
++	if (!channel->allowsForwarding() || IsKeptChat(channel)) {
++		return false;
++	} else if (!channel->amIn() && channel->invitePeekExpires()) {
++		return false;
++	}
++	return true;
++}
++
++[[nodiscard]] bool ReservedFolderName(const QString &name) {
++	const auto upper = name.toUpper();
++	static const auto kReserved = std::array{
++		u"CON"_q, u"PRN"_q, u"AUX"_q, u"NUL"_q,
++	};
++	if (ranges::contains(kReserved, upper)) {
++		return true;
++	} else if (upper.size() == 4
++		&& (upper.startsWith(u"COM"_q) || upper.startsWith(u"LPT"_q))
++		&& upper[3] >= '1'
++		&& upper[3] <= '9') {
++		return true;
++	}
++	return false;
++}
++
++[[nodiscard]] QString FolderName(const QString &title, int32 rootId) {
++	static const auto kForbidden = u"<>:\"/\\|?*#%&."_q;
++	auto result = QString();
++	result.reserve(title.size());
++	for (const auto ch : title) {
++		const auto code = ch.unicode();
++		result.append((code < 0x20 || code == 0x7F || kForbidden.contains(ch))
++			? QChar('_')
++			: ch);
++	}
++	result = result.simplified();
++	if (result.size() > kFolderNameLimit) {
++		result.truncate(kFolderNameLimit);
++		if (result.back().isHighSurrogate()) {
++			result.chop(1);
++		}
++		result = result.trimmed();
++	}
++	if (result.isEmpty()) {
++		result = u"Topic %1"_q.arg(rootId);
++	} else if (ReservedFolderName(result)) {
++		result.append('_');
++	}
++	return result;
++}
++
++void AssignFolders(std::vector<ExportForumTopic> &topics) {
++	auto used = base::flat_set<QString>();
++	for (auto &topic : topics) {
++		const auto name = FolderName(topic.title, topic.rootId);
++		auto unique = name;
++		for (auto index = 2; used.contains(unique.toLower()); ++index) {
++			unique = name + u" (%1)"_q.arg(index);
++		}
++		used.emplace(unique.toLower());
++		topic.relativePath = u"topics/"_q + unique + '/';
++	}
++}
++
++void Finish(const std::shared_ptr<TopicsLoader> &loader) {
++	const auto forum = loader->forum.get();
++	if (!forum) {
++		return;
++	}
++	auto topics = std::move(loader->topics);
++	if (topics.empty()) {
++		return;
++	}
++	const auto name = forum->peer()->name();
++	topics.push_back({
++		.rootId = kExportForumMigratedRootId,
++		.title = u"%1 (before topics)"_q.arg(name),
++		.shownTitle = Lower(u"%1 (before topics)"_q).arg(name),
++	});
++	ranges::sort(topics, ranges::less(), &ExportForumTopic::rootId);
++	AssignFolders(topics);
++	Core::App().exportManager().startForum(forum->peer(), std::move(topics));
++}
++
++void RequestPage(std::shared_ptr<TopicsLoader> loader) {
++	const auto forum = loader->forum.get();
++	if (!forum) {
++		return;
++	}
++	forum->session().api().request(MTPmessages_GetForumTopics(
++		MTP_flags(0),
++		forum->peer()->input(),
++		MTPstring(),
++		MTPlong(),
++		MTPBool(),
++		MTP_int(loader->offsets.date),
++		MTP_int(loader->offsets.id),
++		MTP_int(loader->offsets.topicId),
++		MTP_int(kTopicsPerPage)
++	)).done([=](const MTPmessages_ForumTopics &result) {
++		const auto forum = loader->forum.get();
++		if (!forum) {
++			return;
++		}
++		const auto previous = loader->offsets;
++		const auto applied = forum->applyReceivedTopics(result, [&](
++				not_null<Data::ForumTopic*> topic) {
++			if (const auto last = topic->lastServerMessage()) {
++				loader->offsets.date = last->date();
++				loader->offsets.id = last->id;
++			}
++			loader->offsets.topicId = topic->rootId();
++			const auto rootId = int32(topic->rootId().bare);
++			if (topic->creating()
++				|| IsKeptThread(topic)
++				|| !loader->seen.emplace(rootId).second) {
++				return;
++			}
++			loader->topics.push_back({
++				.rootId = rootId,
++				.title = topic->title(),
++				.shownTitle = topic->title(),
++			});
++		});
++		if (!applied) {
++			return;
++		}
++		const auto &data = result.data();
++		if (data.vtopics().v.isEmpty()
++			|| int(loader->seen.size()) >= data.vcount().v
++			|| loader->offsets == previous) {
++			Finish(loader);
++		} else {
++			RequestPage(loader);
++		}
++	}).fail([=](const MTP::Error &error) {
++		if (const auto strong = loader->controller.get()) {
++			strong->showToast(LowerOnly(error.type()));
++		}
++	}).send();
++}
++
++void StartForumExport(
++		not_null<Window::SessionController*> controller,
++		not_null<Data::Forum*> forum) {
++	if (Core::App().exportManager().inProgress()) {
++		Core::App().exportManager().start(forum->peer());
++		return;
++	}
++	const auto loader = std::make_shared<TopicsLoader>();
++	loader->forum = base::make_weak(forum);
++	loader->controller = base::make_weak(controller);
++	RequestPage(loader);
++}
++
++} // namespace
++
++bool AddExportForumAction(
++		not_null<Window::SessionController*> controller,
++		not_null<PeerData*> peer,
++		const Ui::Menu::MenuCallback &addAction) {
++	const auto channel = peer->asChannel();
++	if (!channel || !channel->isForum()) {
++		return false;
++	} else if (!CanExportForum(channel)) {
++		return true;
++	}
++	const auto weak = base::make_weak(controller);
++	addAction(tr::lng_profile_export_chat(tr::now), [=] {
++		base::call_delayed(st::defaultPopupMenu.showDuration, [=] {
++			if (const auto strong = weak.get()) {
++				if (const auto forum = channel->forum()) {
++					StartForumExport(strong, forum);
++				}
++			}
++		});
++	}, &st::menuIconExport);
++	return true;
++}
++
++Export::Settings ExportForumWriterSettings(
++		const Export::Settings &settings) {
++	auto result = base::duplicate(settings);
++	result.singlePeer = MTP_inputPeerEmpty();
++	return result;
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_export_forum.h b/Telegram/SourceFiles/tele/tele_export_forum.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..6bf15de2e6533c0f68fd903502cd523b0834d323
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_export_forum.h
+@@ -0,0 +1,37 @@
++#pragma once
++
++class PeerData;
++
++namespace Export {
++struct Settings;
++} // namespace Export
++
++namespace Ui::Menu {
++struct MenuCallback;
++} // namespace Ui::Menu
++
++namespace Window {
++class SessionController;
++} // namespace Window
++
++namespace Tele {
++
++struct ExportForumTopic {
++	int32 rootId = 0;
++	QString title;
++	QString shownTitle;
++	QString relativePath;
++};
++
++inline constexpr auto kExportForumRootId = int32(-1);
++inline constexpr auto kExportForumMigratedRootId = int32(0);
++
++[[nodiscard]] bool AddExportForumAction(
++	not_null<Window::SessionController*> controller,
++	not_null<PeerData*> peer,
++	const Ui::Menu::MenuCallback &addAction);
++
++[[nodiscard]] Export::Settings ExportForumWriterSettings(
++	const Export::Settings &settings);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/window/window_peer_menu.cpp b/Telegram/SourceFiles/window/window_peer_menu.cpp
+index 1abec69c346413316deaec87cd21b512ecad4441..e95ab1bb95878c16915e981f978a3a5d98d2d8cc 100644
+--- a/Telegram/SourceFiles/window/window_peer_menu.cpp
++++ b/Telegram/SourceFiles/window/window_peer_menu.cpp
+@@ -141,6 +141,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_deleted_section.h"
+ #include "tele/tele_kept_chats.h"
+ #include "tele/tele_download_folders.h"
++#include "tele/tele_export_forum.h"
+ #include "tele/tele_ghost.h"
+ #include "tele/tele_hidden_words.h"
+ #include "tele/tele_ignored.h"
+@@ -1136,7 +1137,10 @@ void Filler::addDirectMessages() {
+ }
+ 
+ void Filler::addExportChat() {
+-	if (!_peer->canExportChatHistory()) {
++	if (!_thread->asTopic()
++		&& Tele::AddExportForumAction(_controller, _peer, _addAction)) {
++		return;
++	} else if (!_peer->canExportChatHistory()) {
+ 		return;
+ 	}
+ 	const auto peer = _peer;

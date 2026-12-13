@@ -1,0 +1,223 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Thu, 8 Oct 2026 22:23:22 +0300
+Subject: [PATCH] feat: mention several people in a row
+
+---
+ Telegram/CMakeLists.txt                       |  2 ++
+ .../chat_helpers/field_autocomplete.cpp       | 18 ++++++++++-
+ .../SourceFiles/settings/settings_tele.cpp    |  4 +++
+ .../SourceFiles/tele/tele_chain_mentions.cpp  | 31 +++++++++++++++++++
+ .../SourceFiles/tele/tele_chain_mentions.h    | 14 +++++++++
+ Telegram/SourceFiles/tele/tele_options.cpp    | 12 +++++++
+ Telegram/SourceFiles/tele/tele_options.h      |  2 ++
+ .../SourceFiles/tele/tele_settings_io.cpp     |  1 +
+ 8 files changed, 83 insertions(+), 1 deletion(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_chain_mentions.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_chain_mentions.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 8ece4b7e118602d2702a4b2cd52ebbd9002f639d..a0d5ee1b4cd55db106dee9e17a7e9264877a9ce1 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3010,6 +3010,8 @@ PRIVATE
+     tele/tele_calcmula_preview.h
+     tele/tele_calls.cpp
+     tele/tele_calls.h
++    tele/tele_chain_mentions.cpp
++    tele/tele_chain_mentions.h
+     tele/tele_changelog.cpp
+     tele/tele_changelog.h
+     tele/tele_changelog_chat.cpp
+diff --git a/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp b/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp
+index ca7db8346a280b588e8cb68811d7130dc25f960c..71d771b484275d1e6cd81f2408fdbfb8f1cb55e8 100644
+--- a/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp
++++ b/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp
+@@ -40,6 +40,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "media/clip/media_clip_reader.h"
+ #include "menu/menu_send.h" // SendMenu::FillSendMenu
+ #include "storage/storage_account.h"
++#include "tele/tele_chain_mentions.h"
+ #include "tele/tele_confirm_send.h"
+ #include "tele/tele_mention_search.h"
+ #include "tele/tele_shortcuts.h"
+@@ -1690,6 +1691,15 @@ bool FieldAutocomplete::Inner::isRemovableMentionRow(int index) const {
+ 
+ void FieldAutocomplete::Inner::mousePressEvent(QMouseEvent *e) {
+ 	selectByMouse(e->globalPos());
++	if (e->button() == Qt::RightButton
++		&& _srows->empty()
++		&& _sel >= 0
++		&& _sel < _mrows->size()
++		&& !_overDelete
++		&& Tele::ChainsMention(_mrows->at(_sel).user)) {
++		chooseSelected(FieldAutocomplete::ChooseMethod::ByTab);
++		return;
++	}
+ 	if (e->button() == Qt::LeftButton) {
+ 		if (_overDelete
+ 			&& (_mrows->empty()
+@@ -2088,8 +2098,11 @@ void InitFieldAutocomplete(
+ 	raw->mentionChosen(
+ 	) | rpl::on_next([=](FieldAutocomplete::MentionChosen data) {
+ 		const auto user = data.user;
++		const auto chain = Tele::ChainsMention(user)
++			&& (data.method == FieldAutocomplete::ChooseMethod::ByTab);
+ 		const auto ctrlClick = base::IsCtrlPressed()
+-			&& data.method == FieldAutocomplete::ChooseMethod::ByClick;
++			&& (data.method == FieldAutocomplete::ChooseMethod::ByClick
++				|| chain);
+ 		if (data.mention.isEmpty() || ctrlClick) {
+ 			field->insertTag(
+ 				user->firstName.isEmpty() ? user->name() : user->firstName,
+@@ -2097,6 +2110,9 @@ void InitFieldAutocomplete(
+ 		} else {
+ 			field->insertTag('@' + data.mention);
+ 		}
++		if (chain) {
++			Tele::ContinueMentionChain(field);
++		}
+ 	}, raw->lifetime());
+ 
+ 	const auto sendCommand = descriptor.sendBotCommand;
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 9e759a1158266126aa140da134187b13b853704d..69a177a07b5054edea248aafc99b22aedddd2f7b 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3280,6 +3280,10 @@ void FillSending(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionStickerCaptionsSend,
+ 		{ u"text"_q, u"edit"_q, u"message"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionChainMentions,
++		{ u"mention"_q, u"tag"_q, u"username"_q, u"tab"_q });
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Confirmations"_q);
+ 	AddOptionToggle(
+diff --git a/Telegram/SourceFiles/tele/tele_chain_mentions.cpp b/Telegram/SourceFiles/tele/tele_chain_mentions.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..61b8f4e86b78159c42224bccfd069cebf9884285
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_chain_mentions.cpp
+@@ -0,0 +1,31 @@
++#include "tele/tele_chain_mentions.h"
++
++#include "data/data_user.h"
++#include "tele/tele_options.h"
++#include "ui/widgets/fields/input_field.h"
++
++#include <QtGui/QTextDocument>
++
++namespace Tele {
++
++bool ChainsMention(not_null<UserData*> user) {
++	return ChainMentions()
++		&& !(user->botInfo && !user->botInfo->inlinePlaceholder.isEmpty());
++}
++
++void ContinueMentionChain(not_null<Ui::InputField*> field) {
++	auto cursor = field->textCursor();
++	if (cursor.hasSelection()) {
++		return;
++	}
++	const auto next = field->document()->characterAt(cursor.position());
++	if (next.isNull() || next.isSpace()) {
++		cursor.insertText(u"@"_q);
++		return;
++	}
++	cursor.insertText(u"@ "_q);
++	cursor.movePosition(QTextCursor::Left);
++	field->setTextCursor(cursor);
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_chain_mentions.h b/Telegram/SourceFiles/tele/tele_chain_mentions.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..c4a2149de130f9d32e8bb451d2aa9fb1a4ee704a
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_chain_mentions.h
+@@ -0,0 +1,14 @@
++#pragma once
++
++class UserData;
++
++namespace Ui {
++class InputField;
++} // namespace Ui
++
++namespace Tele {
++
++[[nodiscard]] bool ChainsMention(not_null<UserData*> user);
++void ContinueMentionChain(not_null<Ui::InputField*> field);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 454a99a9a44784a2cf1c21e134e9525928eac676..04d058c1e90b90d46c3dcbc8c2331dcbd7b06453 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -221,6 +221,7 @@ const char kOptionTranslateOutTo[] = "tele-translate-out-to";
+ const char kOptionHidePhoneInProfile[] = "tele-hide-phone-in-profile";
+ const char kOptionStickerCaptionsShow[] = "tele-sticker-captions-show";
+ const char kOptionStickerCaptionsSend[] = "tele-sticker-captions-send";
++const char kOptionChainMentions[] = "tele-chain-mentions";
+ const char kOptionLocalPassword[] = "tele-local-password";
+ const char kOptionLocalPasswordTransfer[] = "tele-local-password-transfer";
+ const char kOptionLocalPasswordConvert[] = "tele-local-password-convert";
+@@ -1562,6 +1563,13 @@ base::options::toggle StickerCaptionsSendOption({
+ 		"as a caption, and captions of your stickers can be edited.",
+ });
+ 
++base::options::toggle ChainMentionsOption({
++	.id = kOptionChainMentions,
++	.name = "Mention several people in a row",
++	.description = "Right-click or Tab in the mention list adds the person "
++		"and opens the list for the next one.",
++});
++
+ base::options::option<QString> LocalPasswordOption({
+ 	.id = kOptionLocalPassword,
+ 	.name = "Local password",
+@@ -3334,6 +3342,10 @@ bool StickerCaptionsSend() {
+ 	return StickerCaptionsSendOption.value();
+ }
+ 
++bool ChainMentions() {
++	return ChainMentionsOption.value();
++}
++
+ QString LocalPasswordHash() {
+ 	return LocalPasswordOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 90cf4f00ba0923a5a0b91ebd3669c66be7cfa5bd..672f4dfd134ac52ef28630239b73bf04340d85ef 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -216,6 +216,7 @@ extern const char kOptionTranslateOutTo[];
+ extern const char kOptionHidePhoneInProfile[];
+ extern const char kOptionStickerCaptionsShow[];
+ extern const char kOptionStickerCaptionsSend[];
++extern const char kOptionChainMentions[];
+ extern const char kOptionLocalPassword[];
+ extern const char kOptionLocalPasswordTransfer[];
+ extern const char kOptionLocalPasswordConvert[];
+@@ -563,6 +564,7 @@ void SetTranslateOutTo(const QString &value);
+ [[nodiscard]] bool StickerCaptionsShow();
+ [[nodiscard]] rpl::producer<> StickerCaptionsShowChanges();
+ [[nodiscard]] bool StickerCaptionsSend();
++[[nodiscard]] bool ChainMentions();
+ [[nodiscard]] QString LocalPasswordHash();
+ void SetLocalPasswordHash(const QString &value);
+ [[nodiscard]] rpl::producer<> LocalPasswordHashChanges();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index e07d332c2643e32ce23ba50d9d0dbca935185199..82f68120e9727bf3bbdf9fac19d60b7d1721026c 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -261,6 +261,7 @@ struct Spec {
+ 		Toggle(kOptionHidePhoneInProfile),
+ 		Toggle(kOptionStickerCaptionsShow),
+ 		Toggle(kOptionStickerCaptionsSend),
++		Toggle(kOptionChainMentions),
+ 		Toggle(kOptionNftPurchasePrice),
+ 		Toggle(kOptionBackgroundMenu),
+ 		Toggle(kOptionAliasMenu),

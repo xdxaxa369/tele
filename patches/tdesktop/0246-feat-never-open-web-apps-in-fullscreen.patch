@@ -1,0 +1,184 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 4 Oct 2026 21:38:52 +0300
+Subject: [PATCH] feat: never open web apps in fullscreen
+
+---
+ .../SourceFiles/settings/settings_tele.cpp     |  4 ++++
+ Telegram/SourceFiles/tele/tele_links.cpp       | 18 ++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_links.h         |  1 +
+ Telegram/SourceFiles/tele/tele_options.cpp     | 11 +++++++++++
+ Telegram/SourceFiles/tele/tele_options.h       |  2 ++
+ Telegram/SourceFiles/tele/tele_settings_io.cpp |  1 +
+ .../ui/chat/attach/attach_bot_webview.cpp      | 13 +++++++++++--
+ 7 files changed, 48 insertions(+), 2 deletions(-)
+
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 360a456b5ebcac3854cf3c26cf8922d4fb19e02e..3db65b10e2f1760da4bfead5719b7da9e6afad68 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3713,6 +3713,10 @@ void FillBots(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionTrustedAppLinks,
+ 		{ u"mini app"_q, u"terms"_q, u"confirm"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionWebAppsNoFullscreen,
++		{ u"mini app"_q, u"web app"_q, u"fullscreen"_q });
+ 	AddSkip(builder);
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_links.cpp b/Telegram/SourceFiles/tele/tele_links.cpp
+index 572ea9585e80181913cd25ef1e0b49c6693a3ece..3727df8f13189297ef19bddc8b78adfddade2fed 100644
+--- a/Telegram/SourceFiles/tele/tele_links.cpp
++++ b/Telegram/SourceFiles/tele/tele_links.cpp
+@@ -497,6 +497,24 @@ QString PrepareOpenedLink(const QString &url) {
+ 	return (CleanOpenedLinks() && !SkipCleaning) ? StripTracking(url) : url;
+ }
+ 
++QString WebAppUrlWithoutFullscreen(const QString &url) {
++	const auto hash = url.indexOf('#');
++	if (hash < 0) {
++		return url;
++	}
++	auto parts = url.mid(hash + 1).split('&');
++	const auto was = parts.size();
++	const auto fullscreen = [](const QString &part) {
++		return (part.section('=', 0, 0) == u"tgWebAppFullscreen"_q);
++	};
++	parts.erase(
++		std::remove_if(parts.begin(), parts.end(), fullscreen),
++		parts.end());
++	return (parts.size() != was)
++		? (url.left(hash + 1) + parts.join('&'))
++		: url;
++}
++
+ void AddOpenUncleanedAction(
+ 		not_null<Ui::PopupMenu*> menu,
+ 		const std::shared_ptr<ClickHandler> &link) {
+diff --git a/Telegram/SourceFiles/tele/tele_links.h b/Telegram/SourceFiles/tele/tele_links.h
+index e8701cda69df1040ea2f62bfc9a51e4d3d5fe6fb..76d4f02df265dbc34bc550baa186708c32bb1e21 100644
+--- a/Telegram/SourceFiles/tele/tele_links.h
++++ b/Telegram/SourceFiles/tele/tele_links.h
+@@ -11,6 +11,7 @@ namespace Tele {
+ 
+ [[nodiscard]] QString StripTracking(const QString &url);
+ [[nodiscard]] QString PrepareOpenedLink(const QString &url);
++[[nodiscard]] QString WebAppUrlWithoutFullscreen(const QString &url);
+ void PrepareSentLinks(TextWithEntities &text);
+ void AddOpenUncleanedAction(
+ 	not_null<Ui::PopupMenu*> menu,
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 4622e3d4f341609e1dfbef3b48028a9c640b49b2..6f12fdad52c6cbcbd465c8a2d761b0567caff386 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -136,6 +136,7 @@ const char kOptionInlineAsText[] = "tele-inline-as-text";
+ const char kOptionStartParam[] = "tele-start-param";
+ const char kOptionHideBotEdited[] = "tele-hide-bot-edited";
+ const char kOptionTrustedAppLinks[] = "tele-trusted-app-links";
++const char kOptionWebAppsNoFullscreen[] = "tele-webapps-no-fullscreen";
+ const char kOptionNoRichPastePrompt[] = "tele-no-rich-paste-prompt";
+ const char kOptionLiveMarkdown[] = "tele-live-markdown";
+ const char kOptionHideGiftButton[] = "tele-hide-gift-button";
+@@ -1015,6 +1016,12 @@ base::options::toggle TrustedAppLinksOption({
+ 	.description = "Links to a mini app you've opened before skip the terms box.",
+ });
+ 
++base::options::toggle WebAppsNoFullscreenOption({
++	.id = kOptionWebAppsNoFullscreen,
++	.name = "Never open web apps in fullscreen",
++	.description = "Mini apps always open in a window and can't go fullscreen.",
++});
++
+ base::options::toggle HideBotEditedOption({
+ 	.id = kOptionHideBotEdited,
+ 	.name = "No edited mark on bot messages",
+@@ -2542,6 +2549,10 @@ bool TrustedAppLinks() {
+ 	return TrustedAppLinksOption.value();
+ }
+ 
++bool WebAppsNoFullscreen() {
++	return WebAppsNoFullscreenOption.value();
++}
++
+ bool HideBotEdited() {
+ 	return HideBotEditedOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index f37d1f00f28f5ed30103113fde0588f90810aad6..71c11d9b8f7753ec5e8c3545e84d4510d5498a8e 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -131,6 +131,7 @@ extern const char kOptionInlineAsText[];
+ extern const char kOptionStartParam[];
+ extern const char kOptionHideBotEdited[];
+ extern const char kOptionTrustedAppLinks[];
++extern const char kOptionWebAppsNoFullscreen[];
+ extern const char kOptionNoRichPastePrompt[];
+ extern const char kOptionLiveMarkdown[];
+ extern const char kOptionHideGiftButton[];
+@@ -415,6 +416,7 @@ void ClearMessageMenuLegacy();
+ [[nodiscard]] bool HideBotEdited();
+ [[nodiscard]] rpl::producer<> HideBotEditedChanges();
+ [[nodiscard]] bool TrustedAppLinks();
++[[nodiscard]] bool WebAppsNoFullscreen();
+ [[nodiscard]] bool NoRichPastePrompt();
+ [[nodiscard]] rpl::producer<bool> LiveMarkdownValue();
+ [[nodiscard]] bool HideGiftButton();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 2d4d5c700832469d52ab5fb4ff87488aff3bd462..3a578e3fe688069c09a45d87ed9394e3946b31f5 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -112,6 +112,7 @@ struct Spec {
+ 		Toggle(kOptionStartParam),
+ 		Toggle(kOptionHideBotEdited),
+ 		Toggle(kOptionTrustedAppLinks),
++		Toggle(kOptionWebAppsNoFullscreen),
+ 		Toggle(kOptionAutoUpdate),
+ 		Toggle(kOptionShowChangelog),
+ 		Toggle(kOptionGroupQuickReplies),
+diff --git a/Telegram/SourceFiles/ui/chat/attach/attach_bot_webview.cpp b/Telegram/SourceFiles/ui/chat/attach/attach_bot_webview.cpp
+index 82b48be2cdcbc9696410e21422d207bb3ea80e49..d7f7a67458ad0fcaa54603b0013d6a76d3b3e757 100644
+--- a/Telegram/SourceFiles/ui/chat/attach/attach_bot_webview.cpp
++++ b/Telegram/SourceFiles/ui/chat/attach/attach_bot_webview.cpp
+@@ -39,6 +39,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "webview/webview_dialog.h"
+ #include "webview/webview_embed.h"
+ #include "webview/webview_interface.h"
++#include "tele/tele_links.h"
++#include "tele/tele_options.h"
+ 
+ #include "styles/style_chat.h"
+ #include "styles/style_info.h"
+@@ -1242,7 +1244,7 @@ Panel::Panel(Args &&args)
+ , _externalLayer(_externalShell
+ 	? std::make_unique<StandaloneLayerStack>()
+ 	: nullptr)
+-, _fullscreen(args.fullscreen)
++, _fullscreen(args.fullscreen && !::Tele::WebAppsNoFullscreen())
+ , _allowClipboardRead(args.allowClipboardRead)
+ , _sameOrigin(args.sameOrigin) {
+ 	if (_externalShell) {
+@@ -1662,6 +1664,9 @@ void Panel::hideWebviewProgress() {
+ }
+ 
+ bool Panel::showWebview(Args &&args, const Webview::ThemeParams &params) {
++	if (::Tele::WebAppsNoFullscreen()) {
++		args.url = ::Tele::WebAppUrlWithoutFullscreen(args.url);
++	}
+ 	_bottomText = std::move(args.bottom);
+ 	_externalUrl = args.url;
+ 	_sameOrigin = args.sameOrigin;
+@@ -2441,7 +2446,11 @@ bool Panel::createWebview(const Webview::ThemeParams &params) {
+ 		} else if (command == "web_app_request_content_safe_area") {
+ 			sendContentSafeArea();
+ 		} else if (command == "web_app_request_fullscreen") {
+-			if (_fullscreen.current()) {
++			if (!_fullscreen.current() && ::Tele::WebAppsNoFullscreen()) {
++				postEvent("fullscreen_failed", QJsonObject{
++					{ u"error"_q, u"UNSUPPORTED"_q },
++				});
++			} else if (_fullscreen.current()) {
+ 				sendFullScreen();
+ 			} else if (_externalShell) {
+ 				applyExternalShellFullscreen(true);

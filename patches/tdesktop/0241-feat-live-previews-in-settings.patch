@@ -1,0 +1,1543 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 4 Oct 2026 18:54:45 +0300
+Subject: [PATCH] feat: live previews in settings
+
+---
+ Telegram/CMakeLists.txt                       |   4 +
+ .../SourceFiles/settings/settings_tele.cpp    |  93 ++-
+ .../SourceFiles/tele/tele_ghost_preview.cpp   | 768 ++++++++++++++++++
+ .../SourceFiles/tele/tele_ghost_preview.h     |  17 +
+ Telegram/SourceFiles/tele/tele_invisible.cpp  | 193 ++++-
+ Telegram/SourceFiles/tele/tele_invisible.h    |  18 +
+ .../SourceFiles/tele/tele_profile_preview.cpp | 198 +++++
+ .../SourceFiles/tele/tele_profile_preview.h   |  19 +
+ 8 files changed, 1274 insertions(+), 36 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_ghost_preview.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_ghost_preview.h
+ create mode 100644 Telegram/SourceFiles/tele/tele_profile_preview.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_profile_preview.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 6eca9948e0e1255c6d4b7874010fc1d0e2cc6464..31c62de9366d2f88d9ef3977d5ac56de12276ab8 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3135,6 +3135,8 @@ PRIVATE
+     tele/tele_gifts.h
+     tele/tele_ghost.cpp
+     tele/tele_ghost.h
++    tele/tele_ghost_preview.cpp
++    tele/tele_ghost_preview.h
+     tele/tele_ghost_pending.cpp
+     tele/tele_ghost_pending.h
+     tele/tele_hidden_words.cpp
+@@ -3231,6 +3233,8 @@ PRIVATE
+     tele/tele_phones.h
+     tele/tele_pin_sets.cpp
+     tele/tele_pin_sets.h
++    tele/tele_profile_preview.cpp
++    tele/tele_profile_preview.h
+     tele/tele_protected.cpp
+     tele/tele_protected.h
+     tele/tele_punctual_scheduled.cpp
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 0cc4602994a5752d99f855f4a0715b4e8cfa2edc..1a146f5fdee2d1d414087b4682663831902961b9 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -31,6 +31,7 @@
+ #include "tele/tele_drafts.h"
+ #include "tele/tele_drafts_box.h"
+ #include "tele/tele_ghost.h"
++#include "tele/tele_ghost_preview.h"
+ #include "tele/tele_gift_grid.h"
+ #include "tele/tele_gift_studio.h"
+ #include "tele/tele_hidden_words.h"
+@@ -52,6 +53,7 @@
+ #include "tele/tele_mtp_log.h"
+ #include "tele/tele_new_settings.h"
+ #include "tele/tele_options.h"
++#include "tele/tele_profile_preview.h"
+ #include "tele/tele_reaction_editor.h"
+ #include "tele/tele_server_notices.h"
+ #include "tele/tele_settings_io_box.h"
+@@ -80,6 +82,7 @@
+ #include "window/window_controller.h"
+ #include "window/window_session_controller.h"
+ #include "styles/style_chat_helpers.h"
++#include "styles/style_dialogs.h"
+ #include "styles/style_edit_peer_members.h"
+ #include "styles/style_info.h"
+ #include "styles/style_menu_icons.h"
+@@ -1825,6 +1828,20 @@ void ShowGhostChatsBox(
+ 		});
+ }
+ 
++void AddGhostPreview(SectionBuilder &builder) {
++	if (Picked) {
++		return;
++	}
++	builder.add([](const WidgetContext &ctx) {
++		return SectionBuilder::WidgetToAdd{
++			.widget = ::Tele::CreateGhostPreview(
++				ctx.container,
++				ctx.controller),
++			.align = style::al_justify,
++		};
++	});
++}
++
+ void AddGhostChats(SectionBuilder &builder) {
+ 	const auto &option = base::options::lookup<QString>(
+ 		::Tele::kOptionGhostChats);
+@@ -2436,7 +2453,9 @@ void AddLocalNames(SectionBuilder &builder) {
+ 	AddAbout(builder, option.id(), description);
+ }
+ 
+-void InvisibleNamesPhraseBox(not_null<Ui::GenericBox*> box) {
++void InvisibleNamesPhraseBox(
++		not_null<Ui::GenericBox*> box,
++		not_null<::Main::Session*> session) {
+ 	const auto &option = base::options::lookup<QString>(
+ 		::Tele::kOptionInvisibleNamesPhrase);
+ 	box->setTitle(rpl::single(::Tele::Lower(option.name())));
+@@ -2445,6 +2464,20 @@ void InvisibleNamesPhraseBox(not_null<Ui::GenericBox*> box) {
+ 		st::defaultInputField,
+ 		rpl::single(::Tele::DefaultInvisibleNamesPhrase()),
+ 		::Tele::InvisibleNamesPhrase()));
++	box->addRow(
++		::Tele::CreateInvisibleNamesPreview(
++			box,
++			session,
++			rpl::single(
++				rpl::empty
++			) | rpl::then(field->changes()) | rpl::map([=] {
++				return field->getLastText();
++			})),
++		style::margins(
++			st::boxRowPadding.left() - st::defaultDialogRow.padding.left(),
++			0,
++			0,
++			0));
+ 	const auto save = [=] {
+ 		const auto phrase = ::Tele::NormalizeInvisibleNamesPhrase(
+ 			field->getLastText());
+@@ -2493,7 +2526,9 @@ void AddInvisibleNamesPhrase(SectionBuilder &builder) {
+ 					: phrase;
+ 			}),
+ 			.onClick = [=] {
+-				controller->show(Box(InvisibleNamesPhraseBox));
++				controller->show(Box(
++					InvisibleNamesPhraseBox,
++					&controller->session()));
+ 			},
+ 			.keywords = { u"unknown name"_q, u"placeholder"_q },
+ 		});
+@@ -2503,6 +2538,39 @@ void AddInvisibleNamesPhrase(SectionBuilder &builder) {
+ 	});
+ }
+ 
++void AddInvisibleNamesPreview(SectionBuilder &builder) {
++	if (Picked) {
++		return;
++	}
++	builder.add([&](const WidgetContext &ctx) {
++		return SectionBuilder::WidgetToAdd{
++			.widget = ::Tele::CreateInvisibleNamesPreview(
++				ctx.container,
++				&ctx.controller->session(),
++				::Tele::InvisibleNamesPhraseValue()),
++			.margin = style::margins(
++				(st::settingsButtonNoIcon.padding.left()
++					- st::defaultDialogRow.padding.left()),
++				0,
++				0,
++				0),
++		};
++	}, nullptr);
++}
++
++void AddHiddenCharsPreview(SectionBuilder &builder) {
++	if (Picked) {
++		return;
++	}
++	builder.add([&](const WidgetContext &ctx) {
++		return SectionBuilder::WidgetToAdd{
++			.widget = ::Tele::CreateHiddenCharsPreview(
++				ctx.container,
++				st::settingsExperimentalAboutPadding),
++		};
++	}, nullptr);
++}
++
+ void AddGiftStudio(SectionBuilder &builder) {
+ 	const auto id = u"tele-gift-studio"_q;
+ 	const auto controller = builder.controller();
+@@ -3394,6 +3462,7 @@ void AddLocalPassword(SectionBuilder &builder) {
+ void FillPrivacy(SectionBuilder &builder) {
+ 	AddSkip(builder);
+ 	AddGroupTitle(builder, u"Ghost mode"_q);
++	AddGhostPreview(builder);
+ 	AddOptionToggle(builder, ::Tele::kOptionGhost);
+ 	AddOptionToggle(
+ 		builder,
+@@ -3492,9 +3561,27 @@ void FillPrivacy(SectionBuilder &builder) {
+ 	AddSkip(builder);
+ }
+ 
++void AddProfilePreview(SectionBuilder &builder) {
++	if (Picked) {
++		return;
++	}
++	builder.add([&](const WidgetContext &ctx) {
++		const auto &padding = st::settingsButtonNoIcon.padding;
++		return SectionBuilder::WidgetToAdd{
++			.widget = ::Tele::CreateProfilePreview(
++				ctx.container,
++				ctx.controller),
++			.margin = { padding.left(), 0, padding.right(), 0 },
++			.align = style::al_justify,
++		};
++	});
++	builder.addSkip();
++}
++
+ void FillProfiles(SectionBuilder &builder) {
+ 	AddSkip(builder);
+ 	AddGroupTitle(builder, u"Peer IDs"_q);
++	AddProfilePreview(builder);
+ 	AddOptionToggle(
+ 		builder,
+ 		::Info::Profile::kOptionShowPeerIdBelowAbout,
+@@ -3549,11 +3636,13 @@ void FillProfiles(SectionBuilder &builder) {
+ 				{ u"no username"_q, u"unknown name"_q },
+ 				::Tele::kOptionInvisibleNames);
+ 			AddInvisibleNamesPhrase(builder);
++			AddInvisibleNamesPreview(builder);
+ 		});
+ 	AddOptionToggle(
+ 		builder,
+ 		::Tele::kOptionShowHiddenChars,
+ 		{ u"invisible"_q, u"unicode"_q, u"zero width"_q, u"blank"_q });
++	AddHiddenCharsPreview(builder);
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Gifts"_q);
+ 	AddOptionToggle(builder, ::Tele::kOptionShowGiftIds);
+diff --git a/Telegram/SourceFiles/tele/tele_ghost_preview.cpp b/Telegram/SourceFiles/tele/tele_ghost_preview.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..37e4ac0eac61233f3cfff876fc1286c5bc99e856
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_ghost_preview.cpp
+@@ -0,0 +1,768 @@
++#include "tele/tele_ghost_preview.h"
++
++#include "base/options.h"
++#include "base/unixtime.h"
++#include "data/data_changes.h"
++#include "data/data_session.h"
++#include "data/data_user.h"
++#include "history/admin_log/history_admin_log_item.h"
++#include "history/history.h"
++#include "history/history_item.h"
++#include "history/view/history_view_element.h"
++#include "lang/lang_keys.h"
++#include "main/main_session.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_options.h"
++#include "ui/chat/chat_style.h"
++#include "ui/chat/chat_theme.h"
++#include "ui/effects/animations.h"
++#include "ui/empty_userpic.h"
++#include "ui/image/image_prepare.h"
++#include "ui/painter.h"
++#include "ui/userpic_view.h"
++#include "ui/widgets/labels.h"
++#include "ui/wrap/vertical_layout.h"
++#include "window/section_widget.h"
++#include "window/window_session_controller.h"
++#include "styles/style_chat.h"
++#include "styles/style_chat_style.h"
++#include "styles/style_layers.h"
++#include "styles/style_media_view.h"
++#include "styles/style_menu_icons.h"
++#include "styles/style_settings.h"
++#include "styles/style_widgets.h"
++
++namespace Tele {
++namespace {
++
++constexpr auto kDimmedOpacity = 0.4;
++constexpr auto kOverOpacity = 0.5;
++constexpr auto kStoryViews = 12;
++constexpr auto kMarkSize = 16;
++constexpr auto kMarkStroke = 2;
++constexpr auto kMarkShift = 2;
++
++enum class Row {
++	Online,
++	Typing,
++	Read,
++	Stories,
++};
++
++constexpr auto kRows = std::array{
++	Row::Online,
++	Row::Typing,
++	Row::Read,
++	Row::Stories,
++};
++
++[[nodiscard]] const char *RowOption(Row row) {
++	switch (row) {
++	case Row::Online: return kOptionGhostOnline;
++	case Row::Typing: return kOptionGhostTyping;
++	case Row::Read: return kOptionGhostRead;
++	case Row::Stories: return kOptionGhostStories;
++	}
++	Unexpected("Row in RowOption.");
++}
++
++[[nodiscard]] bool Hidden(Row row) {
++	switch (row) {
++	case Row::Online: return GhostOnline();
++	case Row::Typing: return GhostTyping();
++	case Row::Read: return GhostRead();
++	case Row::Stories: return GhostStories() || WatchStoriesInvisibly();
++	}
++	Unexpected("Row in Hidden.");
++}
++
++[[nodiscard]] bool Clickable(Row row) {
++	return (row != Row::Stories) || !WatchStoriesInvisibly();
++}
++
++[[nodiscard]] rpl::producer<> Changes() {
++	const auto changes = [](const char id[]) {
++		return base::options::lookup<bool>(id).changes();
++	};
++	return rpl::merge(
++		InvisibleStoriesChanges(),
++		GhostOnlineChanges(),
++		changes(kOptionGhostRead),
++		changes(kOptionGhostReadOnReply),
++		changes(kOptionGhostTyping),
++		changes(kOptionGhostSchedule));
++}
++
++[[nodiscard]] QString RevealsText() {
++	auto list = QStringList{
++		u"reactions"_q,
++		u"story replies"_q,
++		u"live stories"_q,
++	};
++	if (GhostRead() && GhostReadOnReply()) {
++		list.push_back(u"replying (it reads the chat)"_q);
++	}
++	if (GhostOnline() && !GhostSchedule()) {
++		list.push_back(u"sending (online for a moment)"_q);
++	}
++	return Lower(u"Click a row to switch it. Still reveals you: %1."_q.arg(
++		list.join(u", "_q)));
++}
++
++[[nodiscard]] AdminLog::OwnedItem GenerateItem(
++		not_null<HistoryView::ElementDelegate*> delegate,
++		not_null<History*> history,
++		bool out) {
++	const auto item = history->makeMessage({
++		.id = history->nextNonHistoryEntryId(),
++		.flags = (MessageFlag::FakeHistoryItem
++			| MessageFlag::HasFromId
++			| (out ? MessageFlag::Outgoing : MessageFlag(0))),
++		.from = (out ? history->session().userPeerId() : history->peer->id),
++		.date = base::unixtime::now(),
++	}, TextWithEntities{ Lower(u"See you tomorrow?"_q) },
++		MTP_messageMediaEmpty());
++	auto result = AdminLog::OwnedItem(delegate, item);
++	result->initDimensions();
++	return result;
++}
++
++class PreviewDelegate final : public HistoryView::SimpleElementDelegate {
++public:
++	using SimpleElementDelegate::SimpleElementDelegate;
++
++	HistoryView::Context elementContext() override {
++		return HistoryView::Context::ContactPreview;
++	}
++	bool elementShownUnread(
++			not_null<const HistoryView::Element*> view) override {
++		return GhostRead();
++	}
++
++};
++
++[[nodiscard]] QRect BubbleGeometry(not_null<HistoryView::Element*> view) {
++	auto result = view->innerGeometry();
++	result.setTop(
++		result.top() - st::msgPadding.top() - st::mediaInBubbleSkip);
++	const auto tail = st::historyBubbleTailInLeft.width();
++	return view->hasOutLayout()
++		? result.marginsAdded({ 0, 0, tail, 0 })
++		: result.marginsAdded({ tail, 0, 0, 0 });
++}
++
++class Preview final : public Ui::RpWidget {
++public:
++	Preview(
++		QWidget *parent,
++		not_null<Window::SessionController*> controller);
++
++protected:
++	int resizeGetHeight(int newWidth) override;
++	void paintEvent(QPaintEvent *e) override;
++	void mouseMoveEvent(QMouseEvent *e) override;
++	void mousePressEvent(QMouseEvent *e) override;
++	void mouseReleaseEvent(QMouseEvent *e) override;
++	void leaveEventHook(QEvent *e) override;
++
++private:
++	struct Message {
++		not_null<HistoryView::Element*> view;
++		QPoint position;
++	};
++
++	void paintContent(Painter &p);
++	void paintCaption(QPainter &p, QRect column, const QString &text);
++	void paintCard(QPainter &p, QRect card, const style::color &bg);
++	void paintLines(
++		QPainter &p,
++		QRect card,
++		int left,
++		const QString &title,
++		const QString &status,
++		const QString &shorter,
++		bool active);
++	void paintHeader(
++		QPainter &p,
++		QRect card,
++		const QString &status,
++		bool active,
++		bool marked);
++	void paintField(QPainter &p, QRect card);
++	void paintStory(QPainter &p, QRect card);
++	void paintViews(QPainter &p, QRect card, bool seen);
++	void paintMark(QPainter &p, QRect icon, const style::color &ring);
++	void paintMessage(
++		Painter &p,
++		const Message &message,
++		Ui::ChatPaintContext context);
++	void paintStatus(QPainter &p);
++	[[nodiscard]] int rowAt(QPoint position) const;
++	void setOver(int index);
++
++	const not_null<Window::SessionController*> _controller;
++	const not_null<UserData*> _self;
++	const std::unique_ptr<Ui::ChatStyle> _chatStyle;
++	const std::unique_ptr<PreviewDelegate> _delegate;
++	AdminLog::OwnedItem _incoming;
++	AdminLog::OwnedItem _outgoing;
++	Ui::EmptyUserpic _friend;
++	Ui::PeerUserpicView _userpic;
++	Ui::Animations::Simple _dim;
++	std::array<QRect, kRows.size()> _rows;
++	QRect _leftColumn;
++	QRect _rightColumn;
++	std::optional<Message> _left;
++	std::optional<Message> _right;
++	int _skip = 0;
++	int _padding = 0;
++	int _over = -1;
++	int _pressed = -1;
++
++};
++
++Preview::Preview(
++	QWidget *parent,
++	not_null<Window::SessionController*> controller)
++: RpWidget(parent)
++, _controller(controller)
++, _self(controller->session().user())
++, _chatStyle(std::make_unique<Ui::ChatStyle>(
++	controller->session().colorIndicesValue()))
++, _delegate(std::make_unique<PreviewDelegate>(controller, [=] {
++	update();
++}))
++, _incoming(GenerateItem(
++	_delegate.get(),
++	controller->session().data().history(
++		PeerData::kServiceNotificationsId),
++	false))
++, _outgoing(GenerateItem(
++	_delegate.get(),
++	controller->session().data().history(
++		PeerData::kServiceNotificationsId),
++	true))
++, _friend(
++	Ui::EmptyUserpic::UserpicColor(Ui::EmptyUserpic::ColorIndex(0)),
++	Lower(u"Friend"_q))
++, _skip(2 * st::defaultVerticalListSkip)
++, _padding(st::msgServicePadding.left() * 2 / 3) {
++	_chatStyle->apply(controller->defaultChatTheme().get());
++	setMouseTracking(true);
++
++	const auto session = &controller->session();
++	session->data().viewRepaintRequest(
++	) | rpl::on_next([=](Data::RequestViewRepaint data) {
++		if (data.view == _incoming.get() || data.view == _outgoing.get()) {
++			update();
++		}
++	}, lifetime());
++
++	rpl::merge(
++		session->changes().peerUpdates(
++			_self,
++			(Data::PeerUpdate::Flag::Name | Data::PeerUpdate::Flag::Photo)
++		) | rpl::to_empty,
++		session->downloaderTaskFinished()
++	) | rpl::on_next([=] {
++		update();
++	}, lifetime());
++
++	rpl::merge(
++		Changes(),
++		controller->defaultChatTheme()->repaintBackgroundRequests()
++	) | rpl::on_next([=] {
++		update();
++	}, lifetime());
++
++	GhostValue() | rpl::on_next([=](bool ghost) {
++		if (!ghost) {
++			_pressed = -1;
++			setOver(-1);
++		}
++		if (!width()) {
++			return;
++		}
++		_dim.start(
++			[=] { update(); },
++			ghost ? kDimmedOpacity : 1.,
++			ghost ? 1. : kDimmedOpacity,
++			st::universalDuration);
++	}, lifetime());
++}
++
++int Preview::resizeGetHeight(int newWidth) {
++	const auto column = (newWidth - 3 * _skip) / 2;
++	if (column < st::msgMinWidth / 2) {
++		return height();
++	}
++	auto top = _skip;
++	const auto caption = st::msgServiceFont->height
++		+ st::msgServicePadding.top()
++		+ st::msgServicePadding.bottom();
++	_leftColumn = QRect(_skip, top, column, caption);
++	_rightColumn = QRect(2 * _skip + column, top, column, caption);
++	top += caption + _skip;
++	const auto card = st::msgPhotoSize + 2 * _padding;
++	const auto element = column
++		+ st::msgMargin.left()
++		+ st::msgMargin.right()
++		- st::historyBubbleTailInLeft.width();
++	for (auto i = 0; i != int(kRows.size()); ++i) {
++		auto height = card;
++		if (kRows[i] == Row::Read) {
++			_incoming->resizeGetHeight(element);
++			_outgoing->resizeGetHeight(element);
++			const auto incoming = BubbleGeometry(_incoming.get());
++			const auto outgoing = BubbleGeometry(_outgoing.get());
++			height = std::max(incoming.height(), outgoing.height());
++			_left = Message{
++				_incoming.get(),
++				QPoint(
++					_leftColumn.x() - incoming.x(),
++					top + height - incoming.y() - incoming.height()),
++			};
++			_right = Message{
++				_outgoing.get(),
++				QPoint(
++					_rightColumn.x()
++						+ column
++						- outgoing.x()
++						- outgoing.width(),
++					top + height - outgoing.y() - outgoing.height()),
++			};
++		}
++		_rows[i] = QRect(_skip, top, newWidth - 2 * _skip, height);
++		top += height + _skip;
++	}
++	return top;
++}
++
++void Preview::paintEvent(QPaintEvent *e) {
++	const auto ratio = style::DevicePixelRatio();
++	const auto theme = _controller->defaultChatTheme().get();
++	auto frame = QImage(
++		size() * ratio,
++		QImage::Format_ARGB32_Premultiplied);
++	frame.setDevicePixelRatio(ratio);
++	{
++		auto p = Painter(&frame);
++		Window::SectionWidget::PaintBackground(p, theme, size(), rect());
++		const auto opacity = _dim.value(Ghost() ? 1. : kDimmedOpacity);
++		if (opacity < 1.) {
++			auto content = QImage(
++				size() * ratio,
++				QImage::Format_ARGB32_Premultiplied);
++			content.setDevicePixelRatio(ratio);
++			content.fill(Qt::transparent);
++			{
++				auto q = Painter(&content);
++				paintContent(q);
++			}
++			p.setOpacity(opacity);
++			p.drawImage(0, 0, content);
++		} else {
++			paintContent(p);
++		}
++	}
++	QPainter(this).drawImage(
++		0,
++		0,
++		Images::Round(std::move(frame), ImageRoundRadius::Large));
++}
++
++void Preview::paintContent(Painter &p) {
++	if (!_left || !_right) {
++		return;
++	}
++	if (_over >= 0) {
++		auto hq = PainterHighQualityEnabler(p);
++		p.setPen(Qt::NoPen);
++		p.setBrush(_chatStyle->msgServiceBg());
++		p.setOpacity(kOverOpacity);
++		const auto radius = st::roundRadiusLarge;
++		const auto half = _skip / 2;
++		p.drawRoundedRect(
++			_rows[_over].marginsAdded({ half, half, half, half }),
++			radius,
++			radius);
++		p.setOpacity(1.);
++	}
++	paintCaption(p, _leftColumn, Lower(u"You"_q));
++	paintCaption(p, _rightColumn, Lower(u"What they see"_q));
++
++	const auto theme = _controller->defaultChatTheme().get();
++	const auto context = theme->preparePaintContext(
++		_chatStyle.get(),
++		rect(),
++		rect(),
++		rect(),
++		_controller->isGifPausedAtLeastFor(Window::GifPauseReason::Any));
++	const auto online = !Hidden(Row::Online);
++	const auto status = online
++		? tr::lng_status_online(tr::now)
++		: tr::lng_status_recently(tr::now);
++	for (auto i = 0; i != int(kRows.size()); ++i) {
++		const auto row = kRows[i];
++		const auto &geometry = _rows[i];
++		const auto left = QRect(
++			_leftColumn.x(),
++			geometry.y(),
++			_leftColumn.width(),
++			geometry.height());
++		const auto right = QRect(
++			_rightColumn.x(),
++			geometry.y(),
++			_rightColumn.width(),
++			geometry.height());
++		const auto hidden = Hidden(row);
++		switch (row) {
++		case Row::Online:
++			paintHeader(p, left, tr::lng_status_online(tr::now), true, false);
++			paintHeader(p, right, status, online, hidden);
++			break;
++		case Row::Typing:
++			paintField(p, left);
++			if (hidden) {
++				paintHeader(p, right, status, online, true);
++			} else {
++				paintHeader(
++					p,
++					right,
++					tr::lng_typing(tr::now) + QChar(0x2026),
++					true,
++					false);
++			}
++			break;
++		case Row::Read:
++			paintMessage(p, *_left, context);
++			paintMessage(p, *_right, context);
++			if (hidden) {
++				const auto bubble = BubbleGeometry(_outgoing.get()).translated(
++					_right->position);
++				const auto &icon = st::menuIconStealth;
++				const auto size = icon.width() + st::defaultVerticalListSkip;
++				const auto mark = QRect(
++					bubble.x() - _skip - size,
++					bubble.y() + (bubble.height() - size) / 2,
++					size,
++					size);
++				if (mark.x() >= right.x()) {
++					auto hq = PainterHighQualityEnabler(p);
++					p.setPen(Qt::NoPen);
++					p.setBrush(_chatStyle->msgServiceBg());
++					p.drawEllipse(mark);
++					icon.paint(
++						p,
++						mark.x() + (size - icon.width()) / 2,
++						mark.y() + (size - icon.height()) / 2,
++						width(),
++						_chatStyle->msgServiceFg()->c);
++				}
++			}
++			break;
++		case Row::Stories:
++			paintStory(p, left);
++			paintViews(p, right, !hidden);
++			break;
++		}
++	}
++}
++
++void Preview::paintCaption(QPainter &p, QRect column, const QString &text) {
++	const auto &font = st::msgServiceFont;
++	const auto &padding = st::msgServicePadding;
++	const auto available = column.width() - padding.left() - padding.right();
++	const auto elided = font->elided(text, available);
++	const auto width = font->width(elided) + padding.left() + padding.right();
++	const auto pill = QRect(
++		column.x() + (column.width() - width) / 2,
++		column.y(),
++		width,
++		column.height());
++	auto hq = PainterHighQualityEnabler(p);
++	p.setPen(Qt::NoPen);
++	p.setBrush(_chatStyle->msgServiceBg());
++	const auto radius = pill.height() / 2.;
++	p.drawRoundedRect(pill, radius, radius);
++	p.setPen(_chatStyle->msgServiceFg());
++	p.setFont(font);
++	p.drawText(
++		pill.x() + padding.left(),
++		pill.y() + padding.top() + font->ascent,
++		elided);
++}
++
++void Preview::paintCard(QPainter &p, QRect card, const style::color &bg) {
++	auto hq = PainterHighQualityEnabler(p);
++	p.setPen(Qt::NoPen);
++	p.setBrush(bg);
++	const auto radius = st::roundRadiusLarge;
++	p.drawRoundedRect(card, radius, radius);
++}
++
++void Preview::paintLines(
++		QPainter &p,
++		QRect card,
++		int left,
++		const QString &title,
++		const QString &status,
++		const QString &shorter,
++		bool active) {
++	const auto available = card.x() + card.width() - _padding - left;
++	if (available <= 0) {
++		return;
++	}
++	const auto &bold = st::semiboldFont;
++	const auto &normal = st::normalFont;
++	const auto line = (normal->width(status) <= available || shorter.isEmpty())
++		? status
++		: shorter;
++	const auto top = card.y()
++		+ (card.height() - bold->height - normal->height) / 2;
++	p.setFont(bold);
++	p.setPen(st::windowBoldFg);
++	p.drawText(left, top + bold->ascent, bold->elided(title, available));
++	p.setFont(normal);
++	p.setPen(active ? st::windowActiveTextFg : st::windowSubTextFg);
++	p.drawText(
++		left,
++		top + bold->height + normal->ascent,
++		normal->elided(line, available));
++}
++
++void Preview::paintHeader(
++		QPainter &p,
++		QRect card,
++		const QString &status,
++		bool active,
++		bool marked) {
++	paintCard(p, card, st::windowBg);
++	const auto size = st::msgPhotoSize;
++	const auto userpic = QRect(
++		card.x() + _padding,
++		card.y() + (card.height() - size) / 2,
++		size,
++		size);
++	_self->paintUserpic(p, _userpic, userpic.x(), userpic.y(), size);
++	if (marked) {
++		paintMark(p, userpic, st::windowBg);
++	}
++	paintLines(
++		p,
++		card,
++		card.x() + 2 * _padding + size,
++		_self->name(),
++		status,
++		marked ? Lower(u"Recently"_q) : QString(),
++		active);
++}
++
++void Preview::paintField(QPainter &p, QRect card) {
++	paintCard(p, card, st::historyComposeAreaBg);
++	const auto &font = st::normalFont;
++	const auto left = card.x() + 2 * _padding;
++	const auto available = card.width() - 4 * _padding - st::lineWidth;
++	auto text = QString();
++	for (const auto &word : Lower(u"On my way, be there in"_q).split(' ')) {
++		const auto longer = text.isEmpty() ? word : (text + ' ' + word);
++		if (font->width(longer) > available) {
++			break;
++		}
++		text = longer;
++	}
++	if (text.isEmpty()) {
++		return;
++	}
++	const auto top = card.y() + (card.height() - font->height) / 2;
++	p.setFont(font);
++	p.setPen(st::historyComposeAreaFg);
++	p.drawText(left, top + font->ascent, text);
++	p.fillRect(
++		left + font->width(text) + st::lineWidth,
++		top,
++		st::lineWidth,
++		font->height,
++		st::historyComposeAreaFg);
++}
++
++void Preview::paintStory(QPainter &p, QRect card) {
++	paintCard(p, card, st::windowBg);
++	const auto size = st::msgPhotoSize;
++	const auto outer = QRect(
++		card.x() + _padding,
++		card.y() + (card.height() - size) / 2,
++		size,
++		size);
++	const auto line = 2 * st::lineWidth;
++	{
++		auto hq = PainterHighQualityEnabler(p);
++		p.setPen(QPen(st::windowActiveTextFg, line));
++		p.setBrush(Qt::NoBrush);
++		const auto half = line / 2.;
++		p.drawEllipse(QRectF(outer).marginsRemoved({ half, half, half, half }));
++	}
++	const auto inset = 2 * line;
++	_friend.paintCircle(
++		p,
++		outer.x() + inset,
++		outer.y() + inset,
++		width(),
++		size - 2 * inset);
++	paintLines(
++		p,
++		card,
++		card.x() + 2 * _padding + size,
++		Lower(u"Their story"_q),
++		Lower(u"You watch it"_q),
++		QString(),
++		false);
++}
++
++void Preview::paintViews(QPainter &p, QRect card, bool seen) {
++	paintCard(p, card, st::windowBg);
++	const auto size = st::msgPhotoSize;
++	const auto &icon = st::storiesViewsIcon;
++	const auto area = QRect(
++		card.x() + _padding,
++		card.y() + (card.height() - size) / 2,
++		size,
++		size);
++	icon.paint(
++		p,
++		area.x() + (size - icon.width()) / 2,
++		area.y() + (size - icon.height()) / 2,
++		width(),
++		st::windowSubTextFg->c);
++	if (!seen) {
++		paintMark(p, area, st::windowBg);
++	}
++	paintLines(
++		p,
++		card,
++		card.x() + 2 * _padding + size,
++		tr::lng_stories_views(
++			tr::now,
++			lt_count,
++			kStoryViews - (seen ? 0 : 1)),
++		Lower(seen ? u"Including you"_q : u"Without you"_q),
++		QString(),
++		seen);
++}
++
++void Preview::paintMark(QPainter &p, QRect icon, const style::color &ring) {
++	const auto badge = style::ConvertScale(kMarkSize);
++	const auto stroke = style::ConvertScale(kMarkStroke);
++	const auto shift = style::ConvertScale(kMarkShift);
++	const auto mark = QRect(
++		icon.x() + icon.width() - badge + shift,
++		icon.y() + icon.height() - badge + shift,
++		badge,
++		badge);
++	auto hq = PainterHighQualityEnabler(p);
++	p.setPen(Qt::NoPen);
++	p.setBrush(ring);
++	p.drawEllipse(mark.marginsAdded({ stroke, stroke, stroke, stroke }));
++	p.setBrush(st::windowBgActive);
++	p.drawEllipse(mark);
++	const auto &stealth = st::menuIconStealth;
++	const auto inner = badge - 2 * stroke;
++	const auto percent = inner * 100 / stealth.width();
++	const auto image = stealth.instance(
++		st::windowFgActive->c,
++		style::Scale() * style::DevicePixelRatio() * percent / 100,
++		true);
++	p.drawImage(
++		QRect(
++			mark.x() + (badge - inner) / 2,
++			mark.y() + (badge - inner) / 2,
++			inner,
++			inner),
++		image);
++}
++
++void Preview::paintMessage(
++		Painter &p,
++		const Message &message,
++		Ui::ChatPaintContext context) {
++	context.outbg = message.view->hasOutLayout();
++	p.translate(message.position);
++	message.view->draw(p, context.translated(-message.position));
++	p.translate(-message.position);
++}
++
++int Preview::rowAt(QPoint position) const {
++	if (!Ghost()) {
++		return -1;
++	}
++	const auto half = _skip / 2;
++	for (auto i = 0; i != int(kRows.size()); ++i) {
++		const auto area = _rows[i].marginsAdded({ half, half, half, half });
++		if (area.contains(position)) {
++			return Clickable(kRows[i]) ? i : -1;
++		}
++	}
++	return -1;
++}
++
++void Preview::setOver(int index) {
++	if (_over == index) {
++		return;
++	}
++	_over = index;
++	setCursor((index >= 0) ? style::cur_pointer : style::cur_default);
++	update();
++}
++
++void Preview::mouseMoveEvent(QMouseEvent *e) {
++	setOver(rowAt(e->pos()));
++}
++
++void Preview::mousePressEvent(QMouseEvent *e) {
++	if (e->button() == Qt::LeftButton) {
++		_pressed = rowAt(e->pos());
++	}
++}
++
++void Preview::mouseReleaseEvent(QMouseEvent *e) {
++	const auto pressed = std::exchange(_pressed, -1);
++	if (e->button() != Qt::LeftButton
++		|| pressed < 0
++		|| pressed != rowAt(e->pos())) {
++		return;
++	}
++	auto &option = base::options::lookup<bool>(RowOption(kRows[pressed]));
++	option.set(!option.value());
++}
++
++void Preview::leaveEventHook(QEvent *e) {
++	setOver(-1);
++}
++
++} // namespace
++
++object_ptr<Ui::RpWidget> CreateGhostPreview(
++		not_null<QWidget*> parent,
++		not_null<Window::SessionController*> controller) {
++	auto result = object_ptr<Ui::VerticalLayout>(parent);
++	const auto raw = result.data();
++	const auto &padding = st::settingsButtonNoIcon.padding;
++	raw->add(
++		object_ptr<Preview>(raw, controller),
++		QMargins(
++			padding.left(),
++			st::defaultVerticalListSkip,
++			padding.left(),
++			st::defaultVerticalListSkip));
++	raw->add(
++		object_ptr<Ui::FlatLabel>(
++			raw,
++			rpl::single(rpl::empty) | rpl::then(
++				Changes()
++			) | rpl::map(RevealsText),
++			st::settingsExperimentalAbout),
++		st::settingsExperimentalAboutPadding);
++	return result;
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_ghost_preview.h b/Telegram/SourceFiles/tele/tele_ghost_preview.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..67487f26a706a3305700d2ea668958c16e451c58
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_ghost_preview.h
+@@ -0,0 +1,17 @@
++#pragma once
++
++namespace Ui {
++class RpWidget;
++} // namespace Ui
++
++namespace Window {
++class SessionController;
++} // namespace Window
++
++namespace Tele {
++
++[[nodiscard]] object_ptr<Ui::RpWidget> CreateGhostPreview(
++	not_null<QWidget*> parent,
++	not_null<Window::SessionController*> controller);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_invisible.cpp b/Telegram/SourceFiles/tele/tele_invisible.cpp
+index e68b228710f689cfb519f4cde332c08d789fc8f4..75103e6b8f788b58442e10220e215402d89df700 100644
+--- a/Telegram/SourceFiles/tele/tele_invisible.cpp
++++ b/Telegram/SourceFiles/tele/tele_invisible.cpp
+@@ -12,18 +12,27 @@
+ #include "history/history.h"
+ #include "history/history_item.h"
+ #include "history/view/history_view_element.h"
++#include "info/profile/info_profile_text.h"
++#include "lang/lang_keys.h"
+ #include "main/main_session.h"
+ #include "tele/tele_ignored.h"
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_options.h"
+ #include "tele/tele_peer_id.h"
+ #include "ui/effects/animation_value.h"
++#include "ui/empty_userpic.h"
++#include "ui/rp_widget.h"
+ #include "ui/text/text.h"
+ #include "ui/text/text_entity.h"
+ #include "ui/text/text_custom_emoji.h"
++#include "ui/text/text_options.h"
++#include "ui/wrap/slide_wrap.h"
++#include "ui/wrap/vertical_layout.h"
+ #include "ui/painter.h"
+ #include "ui/widgets/tooltip.h"
+ #include "styles/style_basic.h"
++#include "styles/style_boxes.h"
++#include "styles/style_dialogs.h"
+ 
+ #include <QtGui/QCursor>
+ #include <QtWidgets/QApplication>
+@@ -667,8 +676,12 @@ void Track(not_null<Main::Session*> session) {
+ 	return name.isEmpty() || IsInvisibleText(name);
+ }
+ 
+-[[nodiscard]] QString Phrase() {
+-	const auto phrase = InvisibleNamesPhrase();
++[[nodiscard]] QString Fallback(
++		not_null<PeerData*> peer,
++		const QString &phrase) {
++	if (InvisibleNamesFallback() == u"id"_q) {
++		return Lower(u"ID %1"_q).arg(FormatPeerId(peer));
++	}
+ 	return phrase.isEmpty() ? DefaultInvisibleNamesPhrase() : phrase;
+ }
+ 
+@@ -683,10 +696,8 @@ void Track(not_null<Main::Session*> session) {
+ 		: peer->username();
+ 	if (!value.isEmpty()) {
+ 		return '@' + value;
+-	} else if (InvisibleNamesFallback() == u"id"_q) {
+-		return Lower(u"ID %1"_q).arg(FormatPeerId(peer));
+ 	}
+-	return Phrase();
++	return Fallback(peer, InvisibleNamesPhrase());
+ }
+ 
+ [[nodiscard]] bool IsShownReplacement(const QString &name) {
+@@ -719,6 +730,35 @@ void Track(not_null<Main::Session*> session) {
+ 		|| (category == QChar::Mark_Enclosing);
+ }
+ 
++[[nodiscard]] TextWithEntities MarkName(const QString &name) {
++	auto result = TextWithEntities{ name };
++	const auto prefix = NamePrefix();
++	auto chunkStart = -1;
++	auto chunkEnd = 0;
++	const auto flush = [&] {
++		if (chunkStart < 0) {
++			return;
++		}
++		const auto length = chunkEnd - chunkStart;
++		result.entities.push_back({
++			EntityType::CustomEmoji,
++			chunkStart,
++			length,
++			prefix + name.mid(chunkStart, length),
++		});
++	};
++	EnumerateCodePoints(name, [&](int offset, int length, char32_t code) {
++		if (chunkStart < 0 || !IsCombining(code)) {
++			flush();
++			chunkStart = offset;
++		}
++		chunkEnd = offset + length;
++		return true;
++	});
++	flush();
++	return result;
++}
++
+ } // namespace
+ 
+ bool IsInvisibleChar(char32_t ch) {
+@@ -828,35 +868,9 @@ QString DefaultInvisibleNamesPhrase() {
+ }
+ 
+ TextWithEntities InvisibleNameMarked(const QString &name) {
+-	auto result = TextWithEntities{ name };
+-	if (!IsShownReplacement(name)) {
+-		return result;
+-	}
+-	const auto prefix = NamePrefix();
+-	auto chunkStart = -1;
+-	auto chunkEnd = 0;
+-	const auto flush = [&] {
+-		if (chunkStart < 0) {
+-			return;
+-		}
+-		const auto length = chunkEnd - chunkStart;
+-		result.entities.push_back({
+-			EntityType::CustomEmoji,
+-			chunkStart,
+-			length,
+-			prefix + name.mid(chunkStart, length),
+-		});
+-	};
+-	EnumerateCodePoints(name, [&](int offset, int length, char32_t code) {
+-		if (chunkStart < 0 || !IsCombining(code)) {
+-			flush();
+-			chunkStart = offset;
+-		}
+-		chunkEnd = offset + length;
+-		return true;
+-	});
+-	flush();
+-	return result;
++	return IsShownReplacement(name)
++		? MarkName(name)
++		: TextWithEntities{ name };
+ }
+ 
+ std::unique_ptr<Ui::Text::CustomEmoji> MakeNameObject(
+@@ -1005,4 +1019,115 @@ std::shared_ptr<ClickHandler> HiddenCharLink(const EntityLinkData &data) {
+ 	return std::make_shared<HiddenCharClickHandler>(*code);
+ }
+ 
++object_ptr<Ui::RpWidget> CreateInvisibleNamesPreview(
++		not_null<QWidget*> parent,
++		not_null<Main::Session*> session,
++		rpl::producer<QString> phrase) {
++	struct Row {
++		Ui::EmptyUserpic userpic;
++		QString username;
++		QString status;
++		Ui::Text::String name;
++	};
++	struct PreviewState {
++		std::vector<Row> rows;
++		QString phrase;
++	};
++	const auto &st = st::defaultDialogRow;
++	auto result = object_ptr<Ui::RpWidget>(parent.get());
++	const auto raw = result.data();
++	const auto state = raw->lifetime().make_state<PreviewState>();
++	const auto blank = QString(QChar(0x3164));
++	state->rows.reserve(2);
++	state->rows.push_back({
++		.userpic = Ui::EmptyUserpic(Ui::EmptyUserpic::UserpicColor(1), blank),
++		.username = u"username"_q,
++		.status = Lower(u"Blank name, has a username"_q),
++	});
++	state->rows.push_back({
++		.userpic = Ui::EmptyUserpic(Ui::EmptyUserpic::UserpicColor(4), blank),
++		.status = Lower(u"Blank name, no username"_q),
++	});
++	const auto refresh = [=] {
++		const auto &style = st::semiboldTextStyle;
++		for (auto &row : state->rows) {
++			if (!InvisibleNames()) {
++				row.name.setText(style, blank, Ui::NameTextOptions());
++				continue;
++			}
++			const auto shown = row.username.isEmpty()
++				? Fallback(session->user(), state->phrase)
++				: ('@' + row.username);
++			row.name.setMarkedText(
++				style,
++				MarkName(shown),
++				Ui::NameTextOptions(),
++				NameContext(style));
++		}
++		raw->update();
++	};
++	rpl::merge(
++		InvisibleNamesValue() | rpl::to_empty,
++		InvisibleNamesFallbackValue() | rpl::to_empty,
++		std::move(phrase) | rpl::map([=](const QString &value) {
++			state->phrase = NormalizeInvisibleNamesPhrase(value);
++			return rpl::empty;
++		}),
++		base::options::details::Lookup(kOptionBotApiPeerIds).changes(),
++		base::options::details::Lookup(
++			kOptionPeerIdsWithoutSpaces).changes()
++	) | rpl::on_next(refresh, raw->lifetime());
++	raw->resize(raw->width(), int(state->rows.size()) * st.height);
++	raw->paintRequest() | rpl::on_next([=] {
++		auto p = Painter(raw);
++		const auto width = raw->width();
++		const auto available = std::max(
++			width - st.nameLeft - st.padding.right(),
++			0);
++		auto top = 0;
++		for (const auto &row : state->rows) {
++			row.userpic.paintCircle(
++				p,
++				st.padding.left(),
++				top + st.padding.top(),
++				width,
++				st.photoSize);
++			p.setPen(st::dialogsNameFg);
++			row.name.draw(p, {
++				.position = QPoint(st.nameLeft, top + st.nameTop),
++				.outerWidth = width,
++				.availableWidth = available,
++				.elisionLines = 1,
++			});
++			p.setFont(st::dialogsTextFont);
++			p.setPen(st::dialogsTextFg);
++			p.drawTextLeft(
++				st.textLeft,
++				top + st.textTop,
++				width,
++				st::dialogsTextFont->elided(row.status, available));
++			top += st.height;
++		}
++	}, raw->lifetime());
++	return result;
++}
++
++object_ptr<Ui::RpWidget> CreateHiddenCharsPreview(
++		not_null<QWidget*> parent,
++		const style::margins &padding) {
++	const auto bio = QString()
++		+ QChar(0x3164)
++		+ QChar(0xFE0E)
++		+ QChar(0x200B)
++		+ QChar(0xFE0E);
++	auto line = Info::Profile::CreateTextWithLabel(
++		parent,
++		tr::lng_info_bio_label(tr::marked),
++		rpl::single(TextWithEntities{ bio }),
++		st::infoLabel,
++		st::infoLabeled,
++		padding);
++	return std::move(line.wrap);
++}
++
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_invisible.h b/Telegram/SourceFiles/tele/tele_invisible.h
+index b9496e606f637a3da23089e6f57ab106bc7f4c84..228948e1fd84285ecc88ad6cb6f99c9a82a9578b 100644
+--- a/Telegram/SourceFiles/tele/tele_invisible.h
++++ b/Telegram/SourceFiles/tele/tele_invisible.h
+@@ -1,15 +1,25 @@
+ #pragma once
+ 
++#include "base/object_ptr.h"
++
+ class ClickHandler;
+ class PeerData;
+ class UserData;
+ struct EntityLinkData;
+ struct TextParseOptions;
+ 
++namespace Main {
++class Session;
++} // namespace Main
++
+ namespace style {
+ struct TextStyle;
+ } // namespace style
+ 
++namespace Ui {
++class RpWidget;
++} // namespace Ui
++
+ namespace Ui::Text {
+ class String;
+ class CustomEmoji;
+@@ -54,4 +64,12 @@ void SetProfileNameText(
+ [[nodiscard]] std::shared_ptr<ClickHandler> HiddenCharLink(
+ 	const EntityLinkData &data);
+ 
++[[nodiscard]] object_ptr<Ui::RpWidget> CreateInvisibleNamesPreview(
++	not_null<QWidget*> parent,
++	not_null<Main::Session*> session,
++	rpl::producer<QString> phrase);
++[[nodiscard]] object_ptr<Ui::RpWidget> CreateHiddenCharsPreview(
++	not_null<QWidget*> parent,
++	const style::margins &padding);
++
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_profile_preview.cpp b/Telegram/SourceFiles/tele/tele_profile_preview.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..9044b604de98d4ccbdd7ac9737a3eb00a7ff5d0b
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_profile_preview.cpp
+@@ -0,0 +1,198 @@
++#include "tele/tele_profile_preview.h"
++
++#include "base/options.h"
++#include "data/data_channel.h"
++#include "data/data_peer.h"
++#include "data/data_session.h"
++#include "data/data_user.h"
++#include "dialogs/dialogs_indexed_list.h"
++#include "dialogs/dialogs_main_list.h"
++#include "history/history.h"
++#include "info/profile/info_profile_text.h"
++#include "info/profile/info_profile_values.h"
++#include "lang/lang_keys.h"
++#include "main/main_session.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_menu_apply.h"
++#include "tele/tele_options.h"
++#include "tele/tele_peer_id.h"
++#include "tele/tele_phones.h"
++#include "ui/controls/userpic_button.h"
++#include "ui/painter.h"
++#include "ui/text/text_utilities.h"
++#include "ui/widgets/labels.h"
++#include "ui/widgets/menu/menu_toggle.h"
++#include "ui/widgets/popup_menu.h"
++#include "ui/wrap/slide_wrap.h"
++#include "ui/wrap/vertical_layout.h"
++#include "window/window_session_controller.h"
++#include "styles/style_boxes.h"
++#include "styles/style_info.h"
++#include "styles/style_info_profile_actions.h"
++#include "styles/style_layers.h"
++#include "styles/style_menu_icons.h"
++#include "styles/style_settings.h"
++
++namespace Tele {
++namespace {
++
++[[nodiscard]] not_null<PeerData*> SamplePeer(
++		not_null<Main::Session*> session) {
++	for (const auto &row : *session->data().chatsList()->indexed()) {
++		const auto history = row->history();
++		const auto channel = history
++			? history->peer->asBroadcast()
++			: nullptr;
++		if (channel
++			&& channel->amIn()
++			&& channel->hasUsername()
++			&& channel->hasUserpic()) {
++			return channel;
++		}
++	}
++	return session->user();
++}
++
++void AddFormatToggle(
++		not_null<Ui::PopupMenu*> menu,
++		const char id[],
++		const style::icon *icon,
++		bool enabled) {
++	const auto option = &base::options::lookup<bool>(id);
++	auto item = base::make_unique_q<Ui::Menu::Toggle>(
++		menu->menu(),
++		menu->st().menu,
++		Lower(option->name()),
++		[=] { option->set(!option->value()); },
++		icon,
++		icon);
++	item->setCheckable(true);
++	item->setChecked(option->value());
++	item->setEnabled(enabled);
++	FitMenuToggle(item.get());
++	menu->addAction(std::move(item));
++}
++
++[[nodiscard]] object_ptr<Ui::RpWidget> CreateHeader(
++		not_null<QWidget*> parent,
++		not_null<PeerData*> peer) {
++	const auto &st = st::infoPersonalChannelUserpic;
++	const auto &padding = st::infoProfileLabeledPadding;
++	auto result = object_ptr<Ui::RpWidget>(parent);
++	const auto raw = result.data();
++	const auto userpic = Ui::CreateChild<Ui::UserpicButton>(raw, peer, st);
++	userpic->setAttribute(Qt::WA_TransparentForMouseEvents);
++	const auto name = Ui::CreateChild<Ui::FlatLabel>(
++		raw,
++		Info::Profile::NameValue(peer),
++		st::settingsCoverName);
++	name->setAttribute(Qt::WA_TransparentForMouseEvents);
++	raw->resize(
++		raw->width(),
++		padding.top() + st.size.height() + padding.bottom());
++	rpl::combine(
++		raw->widthValue(),
++		name->heightValue()
++	) | rpl::on_next([=](int width, int) {
++		const auto left = padding.left() + st.size.width() + padding.left();
++		userpic->moveToLeft(padding.left(), padding.top(), width);
++		name->resizeToNaturalWidth(
++			std::max(width - left - padding.right(), 1));
++		name->moveToLeft(
++			left,
++			padding.top() + (st.size.height() - name->height()) / 2,
++			width);
++	}, raw->lifetime());
++	return result;
++}
++
++} // namespace
++
++object_ptr<Ui::RpWidget> CreateProfilePreview(
++		not_null<QWidget*> parent,
++		not_null<Window::SessionController*> controller) {
++	const auto peer = SamplePeer(&controller->session());
++	auto result = object_ptr<Ui::VerticalLayout>(parent);
++	const auto raw = result.data();
++	raw->paintRequest() | rpl::on_next([=] {
++		auto p = QPainter(raw);
++		auto hq = PainterHighQualityEnabler(p);
++		p.setPen(Qt::NoPen);
++		p.setBrush(st::boxDividerBg);
++		p.drawRoundedRect(
++			raw->rect(),
++			st::roundRadiusLarge,
++			st::roundRadiusLarge);
++	}, raw->lifetime());
++	raw->add(CreateHeader(raw, peer));
++	const auto add = [&](
++			rpl::producer<TextWithEntities> label,
++			rpl::producer<TextWithEntities> text) {
++		auto line = Info::Profile::CreateTextWithLabel(
++			raw,
++			std::move(label),
++			std::move(text),
++			st::infoLabel,
++			st::infoLabeledOneLine,
++			st::infoProfileLabeledPadding,
++			st::popupMenuWithIcons);
++		const auto result = line.text;
++		raw->add(std::move(line.wrap));
++		return result;
++	};
++	if (const auto user = peer->asUser()) {
++		add(
++			tr::lng_info_mobile_label(tr::marked),
++			ProfilePhoneValue(Info::Profile::PhoneWithSpoilerValue(
++				user,
++				Info::Profile::PhoneOrHiddenValue(user))));
++		add(
++			tr::lng_info_username_label(tr::marked),
++			Info::Profile::UsernameValue(user, true));
++	} else {
++		add(
++			tr::lng_info_link_label(tr::marked),
++			Info::Profile::LinkValue(
++				peer,
++				true
++			) | rpl::map([](const Info::Profile::LinkWithUrl &link) {
++				return tr::marked(link.text.startsWith(u"https://"_q)
++					? link.text.mid(u"https://"_q.size())
++					: link.text);
++			}));
++	}
++	const auto id = add(
++		rpl::single(tr::marked(Lower(u"ID"_q))),
++		PeerIdTextValue(peer));
++	SetupPeerIdLabel(id, peer, controller);
++	id->setContextMenuHook([=](Ui::FlatLabel::ContextMenuRequest request) {
++		if (!request.selection.empty()) {
++			id->fillContextMenu(request);
++			return;
++		}
++		AddFormatToggle(
++			request.menu,
++			kOptionPeerIdsWithoutSpaces,
++			&st::menuIconEdit,
++			true);
++		AddFormatToggle(
++			request.menu,
++			kOptionBotApiPeerIds,
++			&st::menuIconBot,
++			true);
++		AddFormatToggle(
++			request.menu,
++			kOptionMergeIdDc,
++			&st::menuIconIpAddress,
++			ShowDc());
++	});
++	SetupPeerDcLabel(
++		add(
++			rpl::single(tr::marked(Lower(u"DC"_q))),
++			PeerDcTextValue(peer)),
++		peer,
++		controller);
++	return result;
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_profile_preview.h b/Telegram/SourceFiles/tele/tele_profile_preview.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..be6d1e05836d4bf1026659069097c6697ae60361
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_profile_preview.h
+@@ -0,0 +1,19 @@
++#pragma once
++
++#include "base/object_ptr.h"
++
++namespace Ui {
++class RpWidget;
++} // namespace Ui
++
++namespace Window {
++class SessionController;
++} // namespace Window
++
++namespace Tele {
++
++[[nodiscard]] object_ptr<Ui::RpWidget> CreateProfilePreview(
++	not_null<QWidget*> parent,
++	not_null<Window::SessionController*> controller);
++
++} // namespace Tele

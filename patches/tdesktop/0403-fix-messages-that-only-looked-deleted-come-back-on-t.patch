@@ -1,0 +1,334 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Mon, 7 Dec 2026 04:07:47 +0300
+Subject: [PATCH] fix: messages that only looked deleted come back on the next
+ load
+
+---
+ Telegram/SourceFiles/data/data_histories.cpp  |  3 +-
+ Telegram/SourceFiles/tele/tele_deleted.cpp    | 74 ++++++++++++++++---
+ Telegram/SourceFiles/tele/tele_deleted.h      |  1 +
+ Telegram/SourceFiles/tele/tele_kept_store.cpp | 27 +++++--
+ Telegram/SourceFiles/tele/tele_kept_store.h   |  4 +-
+ 5 files changed, 91 insertions(+), 18 deletions(-)
+
+diff --git a/Telegram/SourceFiles/data/data_histories.cpp b/Telegram/SourceFiles/data/data_histories.cpp
+index 45e0ac163270edf839077e3f1268e34730e36503..851d591fb9d8ca1918f5bdeee05aff85890871ca 100644
+--- a/Telegram/SourceFiles/data/data_histories.cpp
++++ b/Telegram/SourceFiles/data/data_histories.cpp
+@@ -1059,7 +1059,8 @@ void Histories::deleteMessages(const MessageIdsList &ids, bool revoke) {
+ 				continue;
+ 			}
+ 			remove.push_back(item);
+-			if (item->isRegular() && !Tele::IsKeptDeleted(item)) {
++			if (item->isRegular()
++				&& (!Tele::IsKeptDeleted(item) || Tele::KeptInferred(item))) {
+ 				history->rememberDeletedMessage(itemId.msg);
+ 				idsByPeer[history].push_back(MTP_int(itemId.msg));
+ 			}
+diff --git a/Telegram/SourceFiles/tele/tele_deleted.cpp b/Telegram/SourceFiles/tele/tele_deleted.cpp
+index 53a2a43681fdc9bb1e9c1d8cc484c9284fa0e4cc..1d34b7da1a1057ad27b15f764f4230661a5bec9f 100644
+--- a/Telegram/SourceFiles/tele/tele_deleted.cpp
++++ b/Telegram/SourceFiles/tele/tele_deleted.cpp
+@@ -40,6 +40,9 @@ constexpr auto kExpiryMargin = TimeId(60);
+ constexpr auto kExpiryCheckLimit = TimeId(86400);
+ 
+ using Items = base::flat_map<MsgId, not_null<HistoryItem*>>;
++using Marks = base::flat_map<
++	not_null<Main::Session*>,
++	base::flat_map<not_null<History*>, base::flat_set<MsgId>>>;
+ 
+ auto ServerCleanups = 0;
+ 
+@@ -55,9 +58,8 @@ struct State {
+ 	base::flat_map<
+ 		not_null<Main::Session*>,
+ 		base::flat_map<not_null<History*>, Items>> sessions;
+-	base::flat_map<
+-		not_null<Main::Session*>,
+-		base::flat_map<not_null<History*>, base::flat_set<MsgId>>> withChat;
++	Marks withChat;
++	Marks inferred;
+ 	base::flat_map<
+ 		not_null<Main::Session*>,
+ 		base::flat_set<not_null<const HistoryItem*>>> restored;
+@@ -184,11 +186,22 @@ State::State() {
+ 	}, lifetime);
+ }
+ 
+-void ForgetWithChat(
++[[nodiscard]] const base::flat_set<MsgId> *FindMarks(
++		const Marks &all,
++		not_null<History*> history) {
++	const auto i = all.find(not_null<Main::Session*>(&history->session()));
++	if (i == end(all)) {
++		return nullptr;
++	}
++	const auto j = i->second.find(history);
++	return (j != end(i->second)) ? &j->second : nullptr;
++}
++
++void ForgetMark(
++		Marks &all,
+ 		not_null<Main::Session*> session,
+ 		not_null<History*> history,
+ 		MsgId id) {
+-	auto &all = Get().withChat;
+ 	const auto i = all.find(session);
+ 	if (i == end(all)) {
+ 		return;
+@@ -231,7 +244,8 @@ void Forget(
+ 		; r != end(Get().restored)) {
+ 		r->second.remove(item);
+ 	}
+-	ForgetWithChat(session, history, item->id);
++	ForgetMark(Get().withChat, session, history, item->id);
++	ForgetMark(Get().inferred, session, history, item->id);
+ 	ForgetKeptDeleted(item);
+ 	Get().changes.fire_copy(history);
+ }
+@@ -250,11 +264,13 @@ void Forget(
+ 	) | rpl::on_next([=] {
+ 		Get().sessions.remove(session);
+ 		Get().withChat.remove(session);
++		Get().inferred.remove(session);
+ 		Get().restored.remove(session);
+ 	}, session->lifetime());
+ 	session->lifetime().add([=] {
+ 		Get().sessions.remove(session);
+ 		Get().withChat.remove(session);
++		Get().inferred.remove(session);
+ 		Get().restored.remove(session);
+ 	});
+ 	return sessions[session];
+@@ -366,7 +382,8 @@ void ScheduleExpiry(
+ void Keep(
+ 		std::vector<not_null<HistoryItem*>> &items,
+ 		bool own,
+-		bool withChat) {
++		bool withChat,
++		bool inferred = false) {
+ 	if (!KeepDeletedMessages() || (own && !KeepDeletedOwn())) {
+ 		return;
+ 	}
+@@ -383,13 +400,18 @@ void Keep(
+ 		if (withChat) {
+ 			Get().withChat[session][history].emplace(item->id);
+ 		}
+-		StoreKeptDeleted(item, own, withChat);
++		if (inferred) {
++			Get().inferred[session][history].emplace(item->id);
++		} else {
++			ForgetMark(Get().inferred, session, history, item->id);
++		}
++		StoreKeptDeleted(item, own, withChat, inferred);
+ 		kept.push_back(item);
+ 		return true;
+ 	}), end(items));
+ 	auto histories = base::flat_set<not_null<History*>>();
+ 	for (const auto &item : kept) {
+-		if (item->isPinned()) {
++		if (!inferred && item->isPinned()) {
+ 			item->setIsPinned(false);
+ 		}
+ 		RefreshViews(item);
+@@ -398,6 +420,9 @@ void Keep(
+ 	for (const auto &history : histories) {
+ 		Get().changes.fire_copy(history);
+ 	}
++	if (inferred) {
++		return;
++	}
+ 	if (DeletedOutOfLists()) {
+ 		LeaveLists(kept);
+ 	}
+@@ -420,12 +445,15 @@ void Restore(not_null<History*> history) {
+ 	const auto session = not_null<Main::Session*>(&history->session());
+ 	auto &items = SessionItems(session)[history];
+ 	auto &fromDisk = Get().restored[session];
+-	for (const auto &[item, withChat, expires] : restored) {
++	for (const auto &[item, withChat, expires, inferred] : restored) {
+ 		items.emplace(item->id, item);
+ 		fromDisk.emplace(item);
+ 		if (withChat) {
+ 			Get().withChat[session][history].emplace(item->id);
+ 		}
++		if (inferred) {
++			Get().inferred[session][history].emplace(item->id);
++		}
+ 		if (expires) {
+ 			ScheduleExpiry(session, item->fullId(), expires);
+ 		}
+@@ -529,6 +557,14 @@ bool KeptWithChat(not_null<const HistoryItem*> item) {
+ 	return (j != end(i->second)) && j->second.contains(item->id);
+ }
+ 
++bool KeptInferred(not_null<const HistoryItem*> item) {
++	if (!IsKeptDeleted(item)) {
++		return false;
++	}
++	const auto marks = FindMarks(Get().inferred, item->history());
++	return marks && marks->contains(item->id);
++}
++
+ bool LeftOutOfLists(not_null<const HistoryItem*> item) {
+ 	return DeletedOutOfLists() && IsKeptDeleted(item);
+ }
+@@ -690,6 +726,22 @@ void KeepMissingFromSlice(
+ 		not_null<History*> history,
+ 		const QVector<MTPMessage> &slice,
+ 		const std::unordered_set<std::unique_ptr<HistoryItem>> &loaded) {
++	if (const auto marks = FindMarks(Get().inferred, history)) {
++		auto present = std::vector<not_null<HistoryItem*>>();
++		for (const auto &message : slice) {
++			const auto id = IdFromMessage(message);
++			if (message.type() != mtpc_messageEmpty && marks->contains(id)) {
++				if (const auto item = history->owner().message(
++						history->peer->id,
++						id)) {
++					present.push_back(item);
++				}
++			}
++		}
++		for (const auto &item : present) {
++			UnkeepDeleted(item);
++		}
++	}
+ 	if (slice.size() < 2
+ 		|| !KeepDeletedMessages()
+ 		|| !WantedIn(history)
+@@ -723,7 +775,7 @@ void KeepMissingFromSlice(
+ 		}
+ 	}
+ 	if (!missing.empty()) {
+-		Keep(missing, false, false);
++		Keep(missing, false, false, true);
+ 	}
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_deleted.h b/Telegram/SourceFiles/tele/tele_deleted.h
+index 8446ffe068b99675a5b089f3a2ce577236cbbf12..1a43d2f77b7be5fe4be917ea70b0d4fa5b26bf43 100644
+--- a/Telegram/SourceFiles/tele/tele_deleted.h
++++ b/Telegram/SourceFiles/tele/tele_deleted.h
+@@ -25,6 +25,7 @@ void MarkKeptWithChat(
+ void UnkeepDeleted(not_null<HistoryItem*> item);
+ [[nodiscard]] bool IsKeptDeleted(not_null<const HistoryItem*> item);
+ [[nodiscard]] bool KeptWithChat(not_null<const HistoryItem*> item);
++[[nodiscard]] bool KeptInferred(not_null<const HistoryItem*> item);
+ [[nodiscard]] bool LeftOutOfLists(not_null<const HistoryItem*> item);
+ [[nodiscard]] std::optional<HistoryItem*> LastListedMessage(
+ 	not_null<const History*> history);
+diff --git a/Telegram/SourceFiles/tele/tele_kept_store.cpp b/Telegram/SourceFiles/tele/tele_kept_store.cpp
+index 9547b9d35f8f6a80e5a918927bb447f1d3c2a982..fb03e4576aa564690450b32ce2ad676a1d4e25c0 100644
+--- a/Telegram/SourceFiles/tele/tele_kept_store.cpp
++++ b/Telegram/SourceFiles/tele/tele_kept_store.cpp
+@@ -101,6 +101,7 @@ struct Entry {
+ 	bool own = false;
+ 	bool withChat = false;
+ 	bool expiring = false;
++	bool inferred = false;
+ 	qint32 appVersion = AppVersion;
+ };
+ 
+@@ -836,6 +837,7 @@ void WritePut(
+ 		<< qint32(entry.stamp)
+ 		<< quint8((entry.own ? 1 : 0)
+ 			| (entry.withChat ? 2 : 0)
++			| (entry.inferred ? 4 : 0)
+ 			| (entry.expiring ? 8 : 0))
+ 		<< qint32(entry.appVersion)
+ 		<< entry.blob
+@@ -876,7 +878,11 @@ public:
+ 
+ 	[[nodiscard]] static Store *Find(not_null<Main::Session*> session);
+ 
+-	void storeDeleted(not_null<HistoryItem*> item, bool own, bool withChat);
++	void storeDeleted(
++		not_null<HistoryItem*> item,
++		bool own,
++		bool withChat,
++		bool inferred);
+ 	void markDeletedWithChat(FullMsgId id);
+ 	void forgetDeleted(FullMsgId id);
+ 	[[nodiscard]] std::vector<KeptDeletedRestored> restoreDeleted(
+@@ -1173,6 +1179,7 @@ bool Store::apply(QDataStream &stream) {
+ 			entry.stamp = stamp;
+ 			entry.own = (own & 1) != 0;
+ 			entry.withChat = (own & 2) != 0;
++			entry.inferred = (own & 4) != 0;
+ 			entry.expiring = (own & 8) != 0;
+ 			entry.appVersion = appVersion;
+ 			entry.mediaSize = mediaSize;
+@@ -1376,12 +1383,19 @@ void Store::collectGarbage() {
+ void Store::storeDeleted(
+ 		not_null<HistoryItem*> item,
+ 		bool own,
+-		bool withChat) {
++		bool withChat,
++		bool inferred) {
+ 	if (!KeepDeletedPersist() || !ensureLoaded()) {
+ 		return;
+ 	}
+ 	const auto id = item->fullId();
+-	if (_deleted.contains(id)) {
++	if (const auto i = _deleted.find(id); i != end(_deleted)) {
++		if (i->second.inferred && !inferred) {
++			auto entry = i->second;
++			entry.inferred = false;
++			put(EntryKind::Deleted, id, std::move(entry));
++			changed();
++		}
+ 		return;
+ 	}
+ 	put(EntryKind::Deleted, id, Entry{
+@@ -1390,6 +1404,7 @@ void Store::storeDeleted(
+ 		.own = own,
+ 		.withChat = withChat,
+ 		.expiring = (item->ttlDestroyAt() != 0),
++		.inferred = inferred,
+ 	});
+ 	copyMedia(id, item);
+ 	changed();
+@@ -1591,6 +1606,7 @@ std::vector<KeptDeletedRestored> Store::restoreDeleted(
+ 			.item = item,
+ 			.withChat = entry.withChat,
+ 			.expires = expires,
++			.inferred = entry.inferred,
+ 		});
+ 	}
+ 	for (const auto &id : broken) {
+@@ -1844,9 +1860,10 @@ void SetupKeptStore(not_null<Main::Session*> session) {
+ void StoreKeptDeleted(
+ 		not_null<HistoryItem*> item,
+ 		bool own,
+-		bool withChat) {
++		bool withChat,
++		bool inferred) {
+ 	if (const auto store = StoreFor(item)) {
+-		store->storeDeleted(item, own, withChat);
++		store->storeDeleted(item, own, withChat, inferred);
+ 	}
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_kept_store.h b/Telegram/SourceFiles/tele/tele_kept_store.h
+index 8fd90904772250d641f0b54d1a37a90229499022..91f03b45812055b4f8b4e8b4fc8a58de44cc2228 100644
+--- a/Telegram/SourceFiles/tele/tele_kept_store.h
++++ b/Telegram/SourceFiles/tele/tele_kept_store.h
+@@ -33,6 +33,7 @@ struct KeptDeletedRestored {
+ 	not_null<HistoryItem*> item;
+ 	bool withChat = false;
+ 	TimeId expires = 0;
++	bool inferred = false;
+ };
+ 
+ void SetupKeptStore(not_null<Main::Session*> session);
+@@ -40,7 +41,8 @@ void SetupKeptStore(not_null<Main::Session*> session);
+ void StoreKeptDeleted(
+ 	not_null<HistoryItem*> item,
+ 	bool own,
+-	bool withChat = false);
++	bool withChat = false,
++	bool inferred = false);
+ void MarkKeptDeletedWithChat(not_null<Main::Session*> session, FullMsgId id);
+ void ForgetKeptDeleted(not_null<const HistoryItem*> item);
+ [[nodiscard]] std::vector<KeptDeletedRestored> RestoreKeptDeleted(

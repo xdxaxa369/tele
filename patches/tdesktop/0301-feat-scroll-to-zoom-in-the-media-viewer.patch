@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 11 Oct 2026 18:35:22 +0300
+Subject: [PATCH] feat: scroll to zoom in the media viewer
+
+---
+ .../media/view/media_view_overlay_widget.cpp          |  6 ++++--
+ Telegram/SourceFiles/settings/settings_tele.cpp       |  4 ++++
+ Telegram/SourceFiles/tele/tele_options.cpp            | 11 +++++++++++
+ Telegram/SourceFiles/tele/tele_options.h              |  2 ++
+ Telegram/SourceFiles/tele/tele_settings_io.cpp        |  1 +
+ 5 files changed, 22 insertions(+), 2 deletions(-)
+
+diff --git a/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp b/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
+index 235364160dba17bb84553bd93be67bc8a15cc833..37d2c1e88dd40d99ced44858300094b10b337c82 100644
+--- a/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
++++ b/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
+@@ -8051,18 +8051,20 @@ void OverlayWidget::handleWheelEvent(not_null<QWheelEvent*> e) {
+ 		&& ((e->source() == Qt::MouseEventNotSynthesized)
+ 			|| (e->source() == Qt::MouseEventSynthesizedBySystem));
+ 	const auto anchor = zoomAnchor(e->globalPosition());
++	const auto zoom = (e->modifiers().testFlag(Qt::ControlModifier)
++		!= (Tele::ScrollZoom() && !_stories));
+ 	_verticalWheelDelta += angle.y();
+ 	while (std::abs(_verticalWheelDelta) >= step) {
+ 		if (_verticalWheelDelta < 0) {
+ 			_verticalWheelDelta += step;
+-			if (e->modifiers().testFlag(Qt::ControlModifier)) {
++			if (zoom) {
+ 				zoomOut(anchor);
+ 			} else if (acceptForJump) {
+ 				moveToNext(1);
+ 			}
+ 		} else {
+ 			_verticalWheelDelta -= step;
+-			if (e->modifiers().testFlag(Qt::ControlModifier)) {
++			if (zoom) {
+ 				zoomIn(anchor);
+ 			} else if (acceptForJump) {
+ 				moveToNext(-1);
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 09b4f619afafb3bca0c7c039c2fc644571611bd7..1fbb4d91221ae7c900ce4457aabf1719a3f16396 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -2793,6 +2793,10 @@ void FillInterface(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionSmoothScroll,
+ 		{ u"wheel"_q, u"mouse"_q, u"animation"_q, u"scroll"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionScrollZoom,
++		{ u"trackpad"_q, u"touchpad"_q, u"wheel"_q, u"photo"_q });
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Chat list"_q);
+ 	AddOptionToggle(builder, ::Tele::kOptionHideAllChats);
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index f224d15f5d17f764b041b8a4872c171349d5c13f..a02f2343d8f8947be17f05be0e826e159083405b 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -63,6 +63,7 @@ const char kOptionReduceMotion[] = "tele-reduce-motion";
+ const char kOptionReduceMotionSaved[] = "tele-reduce-motion-saved";
+ const char kOptionListKeys[] = "tele-list-keys";
+ const char kOptionSmoothScroll[] = "tele-smooth-scroll";
++const char kOptionScrollZoom[] = "tele-scroll-zoom";
+ const char kOptionStaticUserpicsChats[] = "tele-static-userpics-chats";
+ const char kOptionHideMentionsButton[] = "tele-hide-mentions-button";
+ const char kOptionHideReactionsButton[] = "tele-hide-reactions-button";
+@@ -619,6 +620,12 @@ base::options::toggle SmoothScrollOption({
+ 	.description = "Eases each mouse wheel step, like profiles already do.",
+ });
+ 
++base::options::toggle ScrollZoomOption({
++	.id = kOptionScrollZoom,
++	.name = "Scroll to zoom in the media viewer",
++	.description = "Hold Ctrl or Cmd while scrolling to switch photos.",
++});
++
+ base::options::toggle StaticUserpicsChatsOption({
+ 	.id = kOptionStaticUserpicsChats,
+ 	.name = "Static userpics in chats and profiles",
+@@ -3464,6 +3471,10 @@ bool ViewerLoop() {
+ 	return ViewerLoopOption.value();
+ }
+ 
++bool ScrollZoom() {
++	return ScrollZoomOption.value();
++}
++
+ void SetViewerLoop(bool enabled) {
+ 	ViewerLoopOption.set(enabled);
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 395e0409b1247e0a16d99fe21a858107c8069311..4bc9bd418150fc86705cee3eadf617fb6ace44a8 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -57,6 +57,7 @@ extern const char kOptionReduceMotion[];
+ extern const char kOptionReduceMotionSaved[];
+ extern const char kOptionListKeys[];
+ extern const char kOptionSmoothScroll[];
++extern const char kOptionScrollZoom[];
+ extern const char kOptionGhostInMenu[];
+ extern const char kOptionStaticUserpicsChats[];
+ extern const char kOptionHideMentionsButton[];
+@@ -333,6 +334,7 @@ void SetLinkPreviews(const QString &value);
+ void SetReduceMotionSaved(const QString &value);
+ [[nodiscard]] rpl::producer<bool> ListKeysValue();
+ [[nodiscard]] rpl::producer<bool> SmoothScrollValue();
++[[nodiscard]] bool ScrollZoom();
+ [[nodiscard]] bool StaticUserpicsChats();
+ [[nodiscard]] rpl::producer<> StaticUserpicsChatsChanges();
+ [[nodiscard]] bool HideMentionsButton();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index be1bc2f9e87b2d58613eb3103723913d24cf4266..a11f6a883471ae69feb9050c57fec96c64425ef7 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -147,6 +147,7 @@ struct Spec {
+ 		Toggle(kOptionReduceMotion),
+ 		Toggle(kOptionListKeys),
+ 		Toggle(kOptionSmoothScroll),
++		Toggle(kOptionScrollZoom),
+ 		Toggle(kOptionLocalFolders),
+ 		Toggle(kOptionUnsortedFolder),
+ 		Toggle(kOptionCompactFolders),

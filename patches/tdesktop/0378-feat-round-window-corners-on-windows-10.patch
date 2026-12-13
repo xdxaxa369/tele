@@ -1,0 +1,225 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 6 Dec 2026 03:25:44 +0300
+Subject: [PATCH] feat: round window corners on windows 10
+
+---
+ Telegram/CMakeLists.txt                       |  2 ++
+ Telegram/Resources/tele/translations/ru.json  |  1 +
+ Telegram/Resources/tele/translations/uk.json  |  1 +
+ Telegram/SourceFiles/core/application.cpp     |  2 ++
+ .../SourceFiles/settings/settings_tele.cpp    |  7 +++++
+ Telegram/SourceFiles/tele/tele_options.cpp    | 17 +++++++++++
+ Telegram/SourceFiles/tele/tele_options.h      |  2 ++
+ .../SourceFiles/tele/tele_settings_io.cpp     |  1 +
+ .../SourceFiles/tele/tele_window_corners.cpp  | 29 +++++++++++++++++++
+ .../SourceFiles/tele/tele_window_corners.h    |  8 +++++
+ 10 files changed, 70 insertions(+)
+ create mode 100644 Telegram/SourceFiles/tele/tele_window_corners.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_window_corners.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index f9abeb5652e60dd17ffd4aa3cd7dc2a91a8103b2..4cfdf61c82c25d80c380c350ce11fe2e6a2684ac 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3547,6 +3547,8 @@ PRIVATE
+     tele/tele_who_reacted.h
+     tele/tele_who_read.cpp
+     tele/tele_who_read.h
++    tele/tele_window_corners.cpp
++    tele/tele_window_corners.h
+     tele/tele_window_size.cpp
+     tele/tele_window_size.h
+ )
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index 767c9dee68f6d018af986aaf48610632e300aed8..409c0df37598fb7e3b94bc5abc608294eabee4aa 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -1820,6 +1820,7 @@
+ 		"Round": "Круглый",
+ 		"Round videos": "Видеосообщения",
+ 		"Rounded corners": "Скруглённые углы",
++		"Rounded window corners β": "Скруглённые углы окна β",
+ 		"Rows shrink to a single line.": "Каждый чат занимает одну строку.",
+ 		"Rows to export, up to %1": "Число рядов для экспорта, не более %1",
+ 		"Run any program on your computer, with your rights.": "Запускать любые программы на вашем компьютере с вашими правами.",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index dc59d605b7b70aa23a575eb4ce586e36ae01823d..a70ab7531fdfa20f034f61dac1cebe10baaf41f5 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -1820,6 +1820,7 @@
+ 		"Round": "Круглий",
+ 		"Round videos": "Відеоповідомлення",
+ 		"Rounded corners": "Заокруглені кути",
++		"Rounded window corners β": "Заокруглені кути вікна β",
+ 		"Rows shrink to a single line.": "Рядки стискаються до одного рядка.",
+ 		"Rows to export, up to %1": "Ряди для експорту, до %1",
+ 		"Run any program on your computer, with your rights.": "Запускати будь-які програми на вашому комп'ютері з вашими правами.",
+diff --git a/Telegram/SourceFiles/core/application.cpp b/Telegram/SourceFiles/core/application.cpp
+index a99c49b28d94679e7628f1928f87ed3adf817c35..f9f557d06c3e4e00744c83cea93a6c2992b26bd4 100644
+--- a/Telegram/SourceFiles/core/application.cpp
++++ b/Telegram/SourceFiles/core/application.cpp
+@@ -124,6 +124,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_smooth_scroll.h"
+ #include "tele/tele_start_menu.h"
+ #include "tele/tele_silent.h"
++#include "tele/tele_window_corners.h"
+ 
+ #include <QtCore/QStandardPaths>
+ #include <QtCore/QMimeDatabase>
+@@ -393,6 +394,7 @@ void Application::run() {
+ 	Tele::StartStartMenuShortcut();
+ 	Tele::StartSilent();
+ 	Tele::StartAppIcons(_lifetime);
++	Tele::StartRoundedWindowCorners();
+ 
+ 	if (MediaControlsManager::Supported()) {
+ 		_mediaControlsManager = std::make_unique<MediaControlsManager>();
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index f01430bf7db2986a978b92691dd1d63f9d1dfab9..9d306919f063fa43a6e9ec574d5be5d9c4406206 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -66,6 +66,7 @@
+ #include "tele/tele_updater.h"
+ #include "tele/tele_username_aliases.h"
+ #include "tele/tele_volumes.h"
++#include "tele/tele_window_corners.h"
+ #include "ui/boxes/confirm_box.h"
+ #include "ui/boxes/single_choice_box.h"
+ #include "ui/controls/sub_tabs.h"
+@@ -2954,6 +2955,12 @@ void FillInterface(SectionBuilder &builder) {
+ 	AddSkip(builder);
+ 	AddGroupTitle(builder, u"Title bar"_q);
+ 	AddTitle(builder);
++	if (::Tele::RoundedWindowCornersSupported()) {
++		AddOptionToggle(
++			builder,
++			::Tele::kOptionRoundedWindowCorners,
++			{ u"round"_q, u"radius"_q, u"frame"_q });
++	}
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"App icon"_q);
+ 	AddAppIcons(builder);
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index be2d039b16dd005ca9aa79070134df38a9d020c7..e98910490ba2e6b78b86258439d4b46d5f406b80 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -40,6 +40,7 @@ const char kOptionGroupCallButton[] = "tele-group-call-button";
+ const char kOptionLowercase[] = "tele-lowercase";
+ const char kOptionScaleOnePercent[] = "tele-scale-1";
+ const char kOptionSmallWindow[] = "tele-small-window";
++const char kOptionRoundedWindowCorners[] = "tele-rounded-window-corners";
+ const char kOptionFontFix[] = "tele-font-fix";
+ const char kOptionClassicOpenSans[] = "tele-classic-open-sans";
+ const char kOptionForceWallet[] = "tele-force-wallet";
+@@ -487,6 +488,12 @@ base::options::toggle SmallWindowOption({
+ 	.description = "256x256 px instead of 380x480.",
+ });
+ 
++base::options::toggle RoundedWindowCornersOption({
++	.id = kOptionRoundedWindowCorners,
++	.name = "Rounded window corners β",
++	.scope = base::options::windows,
++});
++
+ base::options::toggle ClassicOpenSansOption({
+ 	.id = kOptionClassicOpenSans,
+ 	.name = "Classic Open Sans",
+@@ -2289,6 +2296,16 @@ rpl::producer<> SmallWindowChanges() {
+ 	return SmallWindowOption.changes() | rpl::to_empty;
+ }
+ 
++rpl::producer<bool> RoundedWindowCornersValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(
++		RoundedWindowCornersOption.changes() | rpl::to_empty
++	) | rpl::map([] {
++		return RoundedWindowCornersOption.value();
++	});
++}
++
+ bool FontFix() {
+ 	return FontFixOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index c68e6aebfc16747edca99f058ace2a5d2fea5ffc..f34432b4a65dcb17d768149a9a88e56956ad042b 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -35,6 +35,7 @@ extern const char kOptionGroupCallButton[];
+ extern const char kOptionLowercase[];
+ extern const char kOptionScaleOnePercent[];
+ extern const char kOptionSmallWindow[];
++extern const char kOptionRoundedWindowCorners[];
+ extern const char kOptionFontFix[];
+ extern const char kOptionClassicOpenSans[];
+ extern const char kOptionForceWallet[];
+@@ -333,6 +334,7 @@ void SetKnownSettings(const QString &value);
+ [[nodiscard]] bool ScaleOnePercent();
+ [[nodiscard]] bool SmallWindow();
+ [[nodiscard]] rpl::producer<> SmallWindowChanges();
++[[nodiscard]] rpl::producer<bool> RoundedWindowCornersValue();
+ [[nodiscard]] bool FontFix();
+ [[nodiscard]] bool ClassicOpenSans();
+ [[nodiscard]] bool ForceWallet();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index ea9560b954fcdfd1730219e7fb5da719105e11d8..ceddf7539567e717933d1997b3c956b9cd7a0fd4 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -143,6 +143,7 @@ struct Spec {
+ 		Toggle(kOptionLowercase),
+ 		Toggle(kOptionScaleOnePercent),
+ 		Toggle(kOptionSmallWindow),
++		Toggle(kOptionRoundedWindowCorners),
+ 		Toggle(kOptionFontFix),
+ 		Toggle(kOptionClassicOpenSans),
+ 		Toggle(kOptionForceWallet),
+diff --git a/Telegram/SourceFiles/tele/tele_window_corners.cpp b/Telegram/SourceFiles/tele/tele_window_corners.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..7d496fe7d6ea5dba03feabd18a158a583063f19e
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_window_corners.cpp
+@@ -0,0 +1,29 @@
++#include "tele/tele_window_corners.h"
++
++#include "base/platform/base_platform_info.h"
++#include "tele/tele_options.h"
++
++#ifdef Q_OS_WIN
++#include "ui/platform/ui_platform_window.h"
++#endif // Q_OS_WIN
++
++namespace Tele {
++
++bool RoundedWindowCornersSupported() {
++	return ::Platform::IsWindows() && !::Platform::IsWindows11OrGreater();
++}
++
++void StartRoundedWindowCorners() {
++#ifdef Q_OS_WIN
++	if (!RoundedWindowCornersSupported()) {
++		return;
++	}
++	static auto lifetime = rpl::lifetime();
++	RoundedWindowCornersValue(
++	) | rpl::on_next([](bool enabled) {
++		Ui::Platform::SetWindowsRoundedCorners(enabled);
++	}, lifetime);
++#endif // Q_OS_WIN
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_window_corners.h b/Telegram/SourceFiles/tele/tele_window_corners.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..d8f7fc05c639fa55dfc720e024dff17d87f3cc3d
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_window_corners.h
+@@ -0,0 +1,8 @@
++#pragma once
++
++namespace Tele {
++
++[[nodiscard]] bool RoundedWindowCornersSupported();
++void StartRoundedWindowCorners();
++
++} // namespace Tele

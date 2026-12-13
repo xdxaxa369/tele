@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 21 Oct 2026 04:07:54 +0300
+Subject: [PATCH] feat: update buttons open tele's updates
+
+---
+ Telegram/CMakeLists.txt                       |  2 ++
+ Telegram/SourceFiles/core/update_checker.cpp  |  4 +++
+ .../history/history_item_helpers.cpp          |  2 +-
+ .../SourceFiles/tele/tele_update_buttons.cpp  | 36 +++++++++++++++++++
+ .../SourceFiles/tele/tele_update_buttons.h    |  7 ++++
+ 5 files changed, 50 insertions(+), 1 deletion(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_update_buttons.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_update_buttons.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index fda416c0ebf55a568f88ab3d4bc0784226ef075b..a4009ca9f6c9511a992e68f025531a5544e4eee5 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3484,6 +3484,8 @@ PRIVATE
+     tele/tele_translate_out.h
+     tele/tele_unsorted_folder.cpp
+     tele/tele_unsorted_folder.h
++    tele/tele_update_buttons.cpp
++    tele/tele_update_buttons.h
+     tele/tele_updater.cpp
+     tele/tele_updater.h
+     tele/tele_upload_retry.cpp
+diff --git a/Telegram/SourceFiles/core/update_checker.cpp b/Telegram/SourceFiles/core/update_checker.cpp
+index 8ac7abfa7af40c9cf85586bd5c369d34882faa56..845a95d812c4a52b49f3d21cb29c18b0e9ac0f03 100644
+--- a/Telegram/SourceFiles/core/update_checker.cpp
++++ b/Telegram/SourceFiles/core/update_checker.cpp
+@@ -37,6 +37,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "settings/settings_intro.h"
+ #include "test/test_agent.h"
+ #include "ui/layers/box_content.h"
++#include "tele/tele_update_buttons.h"
+ 
+ #include <QtCore/QJsonDocument>
+ #include <QtCore/QJsonObject>
+@@ -2368,6 +2369,9 @@ ReadyUpdateInstall prepareReadyUpdate() {
+ #endif // Q_OS_MACOS || Q_OS_WIN
+ 
+ void UpdateApplication() {
++	if (Tele::OpenTeleUpdates()) {
++		return;
++	}
+ 	if (UpdaterDisabled()) {
+ 		const auto url = [&] {
+ #ifdef OS_WIN_STORE
+diff --git a/Telegram/SourceFiles/history/history_item_helpers.cpp b/Telegram/SourceFiles/history/history_item_helpers.cpp
+index 6ce457f2e4d6dbe6b1a942aed3a5566a3c7e0ecc..2300cd4c74b983416d522e3b041976c2c8e01938 100644
+--- a/Telegram/SourceFiles/history/history_item_helpers.cpp
++++ b/Telegram/SourceFiles/history/history_item_helpers.cpp
+@@ -1469,7 +1469,7 @@ bool CanHoldItemNotification(not_null<const HistoryItem*> item) {
+ }
+ 
+ [[nodiscard]] TextWithEntities UnsupportedMessageText() {
+-	const auto siteLink = u"https://desktop.telegram.org"_q;
++	const auto siteLink = u"https://gettele.app"_q;
+ 	auto result = TextWithEntities{
+ 		tr::lng_message_unsupported(tr::now, lt_link, siteLink)
+ 	};
+diff --git a/Telegram/SourceFiles/tele/tele_update_buttons.cpp b/Telegram/SourceFiles/tele/tele_update_buttons.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..9526021e952d006035050a1af4eb8129dc0aa3df
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_update_buttons.cpp
+@@ -0,0 +1,36 @@
++#include "tele/tele_update_buttons.h"
++
++#include "core/application.h"
++#include "settings/settings_tele.h"
++#include "tele/tele_updater.h"
++#include "ui/basic_click_handlers.h"
++#include "window/window_controller.h"
++#include "window/window_session_controller.h"
++
++namespace Tele {
++
++bool OpenTeleUpdates() {
++	if (!Core::IsAppLaunched()) {
++		return false;
++	}
++	const auto window = Core::App().activePrimaryWindow();
++	const auto controller = window ? window->sessionController() : nullptr;
++	if (!controller
++		|| CurrentUpdateStatus().state == UpdateState::Disabled) {
++		UrlClickHandler::Open(u"https://gettele.app"_q);
++		return true;
++	}
++	if (!UpdateReady()) {
++		CheckForUpdates();
++	}
++	for (const auto &[path, type] : ::Settings::TeleSettingsPaths()) {
++		if (path == u"tele/updates"_q) {
++			controller->setHighlightControlId(u"tele-check-updates"_q);
++			controller->showSettings(type);
++			break;
++		}
++	}
++	return true;
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_update_buttons.h b/Telegram/SourceFiles/tele/tele_update_buttons.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..b6a45c82ec77dc37ed7845d435b1bff34ff0a6a0
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_update_buttons.h
+@@ -0,0 +1,7 @@
++#pragma once
++
++namespace Tele {
++
++[[nodiscard]] bool OpenTeleUpdates();
++
++} // namespace Tele

@@ -1,0 +1,312 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Fri, 2 Oct 2026 11:24:37 +0300
+Subject: [PATCH] fix: who reacted list matches the reaction count
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ Telegram/SourceFiles/api/api_who_reacted.cpp  |  17 ++-
+ .../data/data_message_reactions.cpp           |   3 +
+ .../SourceFiles/tele/tele_who_reacted.cpp     | 139 ++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_who_reacted.h  |  40 +++++
+ 5 files changed, 197 insertions(+), 4 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_who_reacted.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_who_reacted.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index a7fefa184b6bf2665120a67014e403291e0dc55a..7d8a24e9eca6e80a3c8ab4712ea46e65fc5ee054 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3219,6 +3219,8 @@ PRIVATE
+     tele/tele_view_tl.h
+     tele/tele_view_tl_window.cpp
+     tele/tele_view_tl_window.h
++    tele/tele_who_reacted.cpp
++    tele/tele_who_reacted.h
+     tele/tele_who_read.cpp
+     tele/tele_who_read.h
+ )
+diff --git a/Telegram/SourceFiles/api/api_who_reacted.cpp b/Telegram/SourceFiles/api/api_who_reacted.cpp
+index 967f8a5d84c0da40a34f709497265fdc767bcecc..66e3ae49145343d76c57ca2afa613ffb9cba9bfd 100644
+--- a/Telegram/SourceFiles/api/api_who_reacted.cpp
++++ b/Telegram/SourceFiles/api/api_who_reacted.cpp
+@@ -28,6 +28,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "main/main_app_config.h"
+ #include "main/main_session.h"
+ #include "ui/controls/who_reacted_context_action.h"
++#include "tele/tele_who_reacted.h"
+ 
+ #include "styles/style_chat_helpers.h"
+ 
+@@ -370,6 +371,7 @@ struct State {
+ 		}
+ 		const auto context = PreparedContextAt(weak.get(), session);
+ 		auto &entry = context->cacheReacted(item, reaction);
++		Tele::CancelWhoReactedRequest(session, entry.requestId);
+ 		if (!entry.requestId) {
+ 			using Flag = MTPmessages_GetMessageReactionsList::Flag;
+ 			entry.requestId = session->api().request(
+@@ -429,7 +431,7 @@ struct State {
+ 	not_null<QWidget*> context)
+ -> rpl::producer<PeersWithReactions> {
+ 	return rpl::combine(
+-		WhoReactedIds(item, {}, context),
++		Tele::RefreshedWhoReacted(item, WhoReactedIds(item, {}, context)),
+ 		WhoReadIds(item, context)
+ 	) | rpl::map([=](PeersWithReactions &&reacted, Peers &&read) {
+ 		if (reacted.state == WhoReadState::Unknown
+@@ -562,7 +564,9 @@ void RegenerateParticipants(not_null<State*> state, int small, int large) {
+ 		const auto date = userpic.date;
+ 		const auto id = peer->id.value;
+ 		const auto self = peer->isSelf();
+-		const auto was = ranges::find(old, id, &Ui::WhoReadParticipant::id);
++		const auto was = ranges::find_if(old, [&](const auto &entry) {
++			return (entry.id == id) && (entry.reaction == userpic.reaction);
++		});
+ 		if (was != end(old)) {
+ 			was->name = peer->name();
+ 			was->date = FormatReadDate(date, currentDate);
+@@ -616,7 +620,9 @@ rpl::producer<Ui::WhoReadContent> WhoReacted(
+ 			? WhoReadOrReactedIds(item, context)
+ 			: resolveWhoRead
+ 			? (WhoReadIds(item, context) | rpl::map(WithEmptyReactions))
+-			: WhoReactedIds(item, reaction, context);
++			: Tele::RefreshedWhoReacted(
++				item,
++				WhoReactedIds(item, reaction, context));
+ 		state->current.type = resolveWhoRead
+ 			? DetectSeenType(item)
+ 			: Ui::WhoReadType::Reacted;
+@@ -656,6 +662,9 @@ rpl::producer<Ui::WhoReadContent> WhoReacted(
+ 				});
+ 				return;
+ 			}
++			const auto recounted = (state->current.fullReactionsCount
++				!= peers.fullReactionsCount)
++				|| (state->current.fullReadCount != int(peers.read.size()));
+ 			state->current.state = peers.state;
+ 			state->current.fullReadCount = int(peers.read.size());
+ 			state->current.fullReactionsCount = peers.fullReactionsCount;
+@@ -671,7 +680,7 @@ rpl::producer<Ui::WhoReadContent> WhoReacted(
+ 			if (UpdateUserpics(state, item, peers.list)) {
+ 				RegenerateParticipants(state, small, large);
+ 				pushNext();
+-			} else if (peers.list.empty()) {
++			} else if (peers.list.empty() || recounted) {
+ 				pushNext();
+ 			}
+ 		}, lifetime);
+diff --git a/Telegram/SourceFiles/data/data_message_reactions.cpp b/Telegram/SourceFiles/data/data_message_reactions.cpp
+index 13b53548671e17f4e636ed618be1f1a2f0ff9ff9..af789187b400d36fbce0b5f5b9c58dd49aceda77 100644
+--- a/Telegram/SourceFiles/data/data_message_reactions.cpp
++++ b/Telegram/SourceFiles/data/data_message_reactions.cpp
+@@ -38,6 +38,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/image/image_location_factory.h"
+ #include "ui/animated_icon.h"
+ #include "tele/tele_ghost.h"
++#include "tele/tele_who_reacted.h"
+ 
+ #include "styles/style_chat.h"
+ 
+@@ -1503,8 +1504,10 @@ void Reactions::send(not_null<HistoryItem*> item, bool addToRecent) {
+ 	)).done([=](const MTPUpdates &result) {
+ 		_sentRequests.remove(id);
+ 		_owner->session().api().applyUpdates(result);
++		Tele::ReactionSendFinished(_owner, id, true);
+ 	}).fail([=](const MTP::Error &error) {
+ 		_sentRequests.remove(id);
++		Tele::ReactionSendFinished(_owner, id, false);
+ 	}).send();
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_who_reacted.cpp b/Telegram/SourceFiles/tele/tele_who_reacted.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..2f1ebdfc5d6608aeb3954616c18844d0934c5d3d
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_who_reacted.cpp
+@@ -0,0 +1,139 @@
++#include "tele/tele_who_reacted.h"
++
++#include "apiwrap.h"
++#include "base/timer.h"
++#include "data/data_message_reaction_id.h"
++#include "data/data_message_reactions.h"
++#include "data/data_session.h"
++#include "history/history.h"
++#include "history/history_item.h"
++#include "main/main_session.h"
++
++namespace Tele {
++namespace {
++
++constexpr auto kRefreshDelay = crl::time(1000);
++
++struct Counted {
++	Data::ReactionId id;
++	int count = 0;
++	bool my = false;
++	std::vector<not_null<PeerData*>> recent;
++
++	friend inline bool operator==(
++		const Counted &a,
++		const Counted &b) = default;
++};
++
++[[nodiscard]] std::vector<Counted> Snapshot(not_null<HistoryItem*> item) {
++	auto result = std::vector<Counted>();
++	const auto &recent = item->recentReactions();
++	for (const auto &reaction : item->reactions()) {
++		if (reaction.id.paid()) {
++			continue;
++		}
++		auto entry = Counted{
++			.id = reaction.id,
++			.count = reaction.count,
++			.my = reaction.my,
++		};
++		const auto i = recent.find(reaction.id);
++		if (i != end(recent)) {
++			entry.recent = i->second
++				| ranges::views::transform(&Data::RecentReaction::peer)
++				| ranges::to_vector;
++		}
++		result.push_back(std::move(entry));
++	}
++	ranges::sort(result, std::less<>(), &Counted::id);
++	return result;
++}
++
++[[nodiscard]] rpl::event_stream<not_null<HistoryItem*>> &SendsFinished() {
++	static auto result = rpl::event_stream<not_null<HistoryItem*>>();
++	return result;
++}
++
++} // namespace
++
++void ReactionSendFinished(
++		not_null<Data::Session*> owner,
++		FullMsgId itemId,
++		bool success) {
++	if (const auto item = owner->message(itemId)) {
++		if (!success) {
++			item->updateReactionsUnknown();
++		}
++		SendsFinished().fire_copy(item);
++	}
++}
++
++void CancelWhoReactedRequest(
++		not_null<Main::Session*> session,
++		mtpRequestId &requestId) {
++	if (const auto id = base::take(requestId)) {
++		session->api().request(id).cancel();
++	}
++}
++
++rpl::producer<> WhoReactedRefreshes(not_null<HistoryItem*> item) {
++	return [=](auto consumer) {
++		struct State {
++			std::vector<Counted> snapshot;
++			crl::time fired = 0;
++			base::Timer timer;
++			bool removed = false;
++		};
++		auto lifetime = rpl::lifetime();
++		const auto state = lifetime.make_state<State>();
++		const auto fire = [=] {
++			state->fired = crl::now();
++			consumer.put_next({});
++		};
++		state->snapshot = Snapshot(item);
++		state->timer.setCallback(fire);
++
++		const auto owner = &item->history()->owner();
++		rpl::merge(
++			owner->itemDataChanges(
++			) | rpl::filter([=](not_null<HistoryItem*> changed) {
++				if (changed != item || state->removed) {
++					return false;
++				}
++				auto now = Snapshot(item);
++				if (now == state->snapshot) {
++					return false;
++				}
++				state->snapshot = std::move(now);
++				return true;
++			}) | rpl::to_empty,
++			SendsFinished().events(
++			) | rpl::filter([=](not_null<HistoryItem*> finished) {
++				return (finished == item) && !state->removed;
++			}) | rpl::to_empty
++		) | rpl::on_next([=] {
++			if (state->timer.isActive()) {
++				return;
++			}
++			const auto left = state->fired + kRefreshDelay - crl::now();
++			if (left > 0) {
++				state->timer.callOnce(left);
++			} else {
++				fire();
++			}
++		}, lifetime);
++
++		owner->itemRemoved(
++		) | rpl::filter([=](not_null<const HistoryItem*> removed) {
++			return (removed == item);
++		}) | rpl::on_next([=] {
++			state->removed = true;
++			state->timer.cancel();
++		}, lifetime);
++
++		fire();
++		return lifetime;
++	};
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_who_reacted.h b/Telegram/SourceFiles/tele/tele_who_reacted.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..4d8ac88d7cecd43e0b36261df8294a33607a928b
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_who_reacted.h
+@@ -0,0 +1,40 @@
++#pragma once
++
++#include "data/data_msg_id.h"
++
++class HistoryItem;
++
++namespace Data {
++class Session;
++} // namespace Data
++
++namespace Main {
++class Session;
++} // namespace Main
++
++namespace Tele {
++
++void ReactionSendFinished(
++	not_null<Data::Session*> owner,
++	FullMsgId itemId,
++	bool success);
++
++void CancelWhoReactedRequest(
++	not_null<Main::Session*> session,
++	mtpRequestId &requestId);
++
++[[nodiscard]] rpl::producer<> WhoReactedRefreshes(
++	not_null<HistoryItem*> item);
++
++template <typename Value>
++[[nodiscard]] rpl::producer<Value> RefreshedWhoReacted(
++		not_null<HistoryItem*> item,
++		rpl::producer<Value> ids) {
++	return WhoReactedRefreshes(
++		item
++	) | rpl::map([=] {
++		return ids;
++	}) | rpl::flatten_latest();
++}
++
++} // namespace Tele

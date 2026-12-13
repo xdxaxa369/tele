@@ -1,0 +1,248 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Thu, 1 Oct 2026 04:42:16 +0300
+Subject: [PATCH] feat: choose how quoted names of deleted messages link
+
+---
+ .../SourceFiles/settings/settings_tele.cpp    | 13 ++++
+ .../SourceFiles/tele/tele_deleted_reply.cpp   | 68 ++++++++++++++++---
+ Telegram/SourceFiles/tele/tele_options.cpp    | 24 +++++++
+ Telegram/SourceFiles/tele/tele_options.h      |  4 ++
+ .../SourceFiles/tele/tele_settings_io.cpp     |  3 +
+ 5 files changed, 103 insertions(+), 9 deletions(-)
+
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 9f0cc4afe711e5cb031258e1ae08ee32d8baa4cf..c99181998cba48a2202b11449001889501ffd9d3 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -2652,6 +2652,19 @@ void FillMessages(SectionBuilder &builder) {
+ 				},
+ 				{ u"reply"_q, u"quote"_q, u"deleted"_q },
+ 				::Tele::kOptionKeepDeleted);
++			AddButtonChoice(
++				builder,
++				::Tele::kOptionDeletedQuoteName,
++				::Tele::DeletedQuoteName,
++				::Tele::SetDeletedQuoteName,
++				::Tele::DeletedQuoteNameValue,
++				{
++					{ QString(), u"Bold"_q },
++					{ u"link"_q, u"Link"_q },
++					{ u"mention"_q, u"Mention"_q },
++				},
++				{ u"username"_q, u"author"_q, u"deleted"_q },
++				{ ::Tele::kOptionKeepDeleted, ::Tele::kOptionDeletedReply });
+ 		});
+ 	AddOptionToggle(builder, ::Tele::kOptionCopyProtected);
+ 	AddGroupDivider(builder);
+diff --git a/Telegram/SourceFiles/tele/tele_deleted_reply.cpp b/Telegram/SourceFiles/tele/tele_deleted_reply.cpp
+index 8ca7ddbd4075dea631d0f0a6e22a103cb5c254b8..ed9aaae468f591a8c4aa51c0185b01eb485ccc36 100644
+--- a/Telegram/SourceFiles/tele/tele_deleted_reply.cpp
++++ b/Telegram/SourceFiles/tele/tele_deleted_reply.cpp
+@@ -5,6 +5,7 @@
+ #include "data/data_peer.h"
+ #include "data/data_premium_limits.h"
+ #include "data/data_session.h"
++#include "data/data_user.h"
+ #include "data/stickers/data_custom_emoji.h"
+ #include "history/history.h"
+ #include "history/history_item.h"
+@@ -45,6 +46,37 @@ void MarkQuoted(QuotedKey key) {
+ 	return (DeletedReply() == u"quote"_q);
+ }
+ 
++[[nodiscard]] std::optional<EntityInText> NameLink(
++		not_null<Main::Session*> session,
++		not_null<PeerData*> author,
++		int length) {
++	const auto mode = DeletedQuoteName();
++	if (!length || mode.isEmpty()) {
++		return std::nullopt;
++	}
++	const auto user = author->asUser();
++	if (user && mode == u"mention"_q) {
++		return EntityInText(
++			EntityType::MentionName,
++			0,
++			length,
++			TextUtilities::MentionNameDataFromFields({
++				.selfId = session->userId().bare,
++				.userId = peerToUser(user->id).bare,
++				.accessHash = user->accessHash(),
++			}));
++	}
++	const auto username = author->username();
++	if (username.isEmpty()) {
++		return std::nullopt;
++	}
++	return EntityInText(
++		EntityType::CustomUrl,
++		0,
++		length,
++		u"https://t.me/"_q + username);
++}
++
+ [[nodiscard]] HistoryItem *DeletedTarget(
+ 		not_null<History*> history,
+ 		const FullReplyTo &replyTo) {
+@@ -134,7 +166,8 @@ void Truncate(TextWithEntities &text, int limit) {
+ 		not_null<HistoryItem*> item,
+ 		const TextWithEntities &quote,
+ 		const TextWithTags &own,
+-		Kind kind) {
++		Kind kind,
++		const std::optional<EntityInText> &link) {
+ 	const auto session = &history->session();
+ 	const auto limits = Data::PremiumLimits(session);
+ 	const auto limit = (kind == Kind::Message)
+@@ -165,6 +198,9 @@ void Truncate(TextWithEntities &text, int limit) {
+ 		prefix.text = name;
+ 		prefix.entities.push_back(
+ 			EntityInText(EntityType::Bold, 0, int(name.size())));
++		if (link) {
++			prefix.entities.push_back(*link);
++		}
+ 	}
+ 	if (!quoted.empty()) {
+ 		if (!prefix.text.isEmpty()) {
+@@ -204,25 +240,33 @@ void Truncate(TextWithEntities &text, int limit) {
+ 	return result;
+ }
+ 
+-void Apply(Api::SendAction &action, TextWithTags *text, Kind kind) {
++bool Apply(Api::SendAction &action, TextWithTags *text, Kind kind) {
+ 	const auto history = action.history;
+ 	const auto item = DeletedTarget(history, action.replyTo);
+ 	if (!item) {
+-		return;
++		return false;
+ 	}
+ 	const auto quote = action.replyTo.quote;
+ 	Strip(history, action.replyTo, item);
+ 	if (!text || kind == Kind::None || !QuoteMode()) {
+-		return;
++		return false;
+ 	}
+ 	const auto key = QuotedKey(item->fullId(), history->peer->id);
+ 	if (Quoted().contains(key)) {
+-		return;
++		return false;
+ 	}
+-	if (auto result = Compose(history, item, quote, *text, kind)) {
+-		*text = std::move(*result);
+-		MarkQuoted(key);
++	const auto author = item->author();
++	const auto link = NameLink(
++		&history->session(),
++		author,
++		int(author->name().size()));
++	auto result = Compose(history, item, quote, *text, kind, link);
++	if (!result) {
++		return false;
+ 	}
++	*text = std::move(*result);
++	MarkQuoted(key);
++	return link && (link->type() == EntityType::CustomUrl);
+ }
+ 
+ } // namespace
+@@ -246,7 +290,13 @@ void StripDeletedReply(
+ }
+ 
+ void QuoteDeletedReply(Api::MessageToSend &message) {
+-	Apply(message.action, &message.textWithTags, Kind::Message);
++	const auto linked = Apply(
++		message.action,
++		&message.textWithTags,
++		Kind::Message);
++	if (linked && message.webPage.url.isEmpty()) {
++		message.webPage.removed = true;
++	}
+ }
+ 
+ void QuoteDeletedCaption(Api::MessageToSend &message) {
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index eb038743b6e437f1dd6d089cc93e0500e5f02b11..e52914f37f0a99ff110721cba31c8977b2109588 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -81,6 +81,7 @@ const char kOptionKeepDeletedSaved[] = "tele-keep-deleted-saved";
+ const char kOptionKeepDeletedOwn[] = "tele-keep-deleted-own";
+ const char kOptionDeletedIcon[] = "tele-deleted-icon";
+ const char kOptionDeletedReply[] = "tele-deleted-reply";
++const char kOptionDeletedQuoteName[] = "tele-deleted-quote-name";
+ const char kOptionRevealSpoilers[] = "tele-reveal-spoilers";
+ const char kOptionCodeLineNumbers[] = "tele-code-line-numbers";
+ const char kOptionCopyProtected[] = "tele-copy-protected";
+@@ -631,6 +632,11 @@ base::options::option<QString> DeletedReplyOption({
+ 		"quoted instead.",
+ });
+ 
++base::options::option<QString> DeletedQuoteNameOption({
++	.id = kOptionDeletedQuoteName,
++	.name = "Name in quotes",
++});
++
+ base::options::toggle RevealSpoilersOption({
+ 	.id = kOptionRevealSpoilers,
+ 	.name = "Reveal spoilers automatically",
+@@ -1735,6 +1741,24 @@ rpl::producer<QString> DeletedReplyValue() {
+ 	});
+ }
+ 
++QString DeletedQuoteName() {
++	return DeletedQuoteNameOption.value();
++}
++
++void SetDeletedQuoteName(const QString &value) {
++	DeletedQuoteNameOption.set(value);
++}
++
++rpl::producer<QString> DeletedQuoteNameValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(
++		DeletedQuoteNameOption.changes()
++	) | rpl::map([] {
++		return DeletedQuoteNameOption.value();
++	});
++}
++
+ bool RevealSpoilers() {
+ 	return RevealSpoilersOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index d43a2413a04725683b432a95c2d6d148ae1835c7..edbbf2185b740df03cc495e6f5a7882b2421107a 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -76,6 +76,7 @@ extern const char kOptionKeepDeletedSaved[];
+ extern const char kOptionKeepDeletedOwn[];
+ extern const char kOptionDeletedIcon[];
+ extern const char kOptionDeletedReply[];
++extern const char kOptionDeletedQuoteName[];
+ extern const char kOptionRevealSpoilers[];
+ extern const char kOptionCodeLineNumbers[];
+ extern const char kOptionCopyProtected[];
+@@ -274,6 +275,9 @@ void SetHiddenWords(const QString &value);
+ [[nodiscard]] QString DeletedReply();
+ void SetDeletedReply(const QString &value);
+ [[nodiscard]] rpl::producer<QString> DeletedReplyValue();
++[[nodiscard]] QString DeletedQuoteName();
++void SetDeletedQuoteName(const QString &value);
++[[nodiscard]] rpl::producer<QString> DeletedQuoteNameValue();
+ [[nodiscard]] bool RevealSpoilers();
+ [[nodiscard]] rpl::producer<> RevealSpoilersChanges();
+ [[nodiscard]] bool CodeLineNumbers();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index f75336b907ff6aee20fe03ca3af4bb6d44ecab23..278baec2e568e59745df4b6a9260ae65ef3505bb 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -233,6 +233,9 @@ struct Spec {
+ 			kOptionGroupCallButton,
+ 			{ QString(), u"hide"_q, u"confirm"_q }),
+ 		Choice(kOptionDeletedReply, { QString(), u"quote"_q }),
++		Choice(
++			kOptionDeletedQuoteName,
++			{ QString(), u"link"_q, u"mention"_q }),
+ 		Choice(
+ 			kOptionLinkPreviews,
+ 			{ QString(), u"pasted"_q, u"added"_q }),

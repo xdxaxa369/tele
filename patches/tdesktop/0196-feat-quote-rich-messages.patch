@@ -1,0 +1,569 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sat, 3 Oct 2026 10:50:22 +0300
+Subject: [PATCH] feat: quote rich messages
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ .../history/history_inner_widget.cpp          |   8 +-
+ .../SourceFiles/history/history_widget.cpp    |   7 +
+ .../history_view_compose_controls.cpp         |   7 +
+ .../view/history_view_context_menu.cpp        |   5 +-
+ Telegram/SourceFiles/iv/iv_rich_page.cpp      |   2 +-
+ .../SourceFiles/settings/settings_tele.cpp    |   4 +
+ Telegram/SourceFiles/tele/tele_options.cpp    |  13 +
+ Telegram/SourceFiles/tele/tele_options.h      |   2 +
+ Telegram/SourceFiles/tele/tele_rich_quote.cpp | 269 ++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_rich_quote.h   |  42 +++
+ .../SourceFiles/tele/tele_settings_io.cpp     |   1 +
+ 12 files changed, 359 insertions(+), 3 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_rich_quote.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_rich_quote.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 99d77885b489c48a52521f6787ab334726b3c155..e9e4737d4ed519d23658044cf6e79f8ec2b2b67a 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3200,6 +3200,8 @@ PRIVATE
+     tele/tele_reduce_motion.h
+     tele/tele_regex_search.cpp
+     tele/tele_regex_search.h
++    tele/tele_rich_quote.cpp
++    tele/tele_rich_quote.h
+     tele/tele_rich_timestamps.cpp
+     tele/tele_rich_timestamps.h
+     tele/tele_rmb_beside_bubble.cpp
+diff --git a/Telegram/SourceFiles/history/history_inner_widget.cpp b/Telegram/SourceFiles/history/history_inner_widget.cpp
+index 03b3a913c2c093527a8514b049d5240bed1ca3f3..0451f6f3fd23f7897f7ad4640df42cce96d55cfc 100644
+--- a/Telegram/SourceFiles/history/history_inner_widget.cpp
++++ b/Telegram/SourceFiles/history/history_inner_widget.cpp
+@@ -146,6 +146,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_message_menu.h"
+ #include "tele/tele_options.h"
+ #include "tele/tele_protected.h"
++#include "tele/tele_rich_quote.h"
+ #include "tele/tele_rmb_beside_bubble.h"
+ 
+ #include "styles/style_chat.h"
+@@ -3416,7 +3417,11 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
+ 		const auto canReply = canSendReply || item->allowsForward();
+ 		if (canReply) {
+ 			const auto selected = selectedQuote(item);
+-			auto text = (selected
++			const auto rich = Tele::RichQuoteBlocks(
++				selected,
++				(_selectedTextItem == item) ? item->mainView() : nullptr,
++				_selectedTextSelection);
++			auto text = ((selected || !rich.empty())
+ 				? tr::lng_context_quote_and_reply
+ 				: todoListTaskId
+ 				? tr::lng_context_reply_to_task
+@@ -3426,6 +3431,7 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
+ 			const auto replyToItem = selected.item ? selected.item : item;
+ 			const auto itemId = replyToItem->fullId();
+ 			_menu->addAction(std::move(text), [=] {
++				Tele::RequestRichQuote(itemId, rich);
+ 				_widget->replyToMessage({
+ 					.messageId = itemId,
+ 					.quote = selected.highlight.quote,
+diff --git a/Telegram/SourceFiles/history/history_widget.cpp b/Telegram/SourceFiles/history/history_widget.cpp
+index ab6555b76e3b03b83e7742ea5d16b83816a2e05f..238c923e7cbe7d581affa3197d9f71332fdf615f 100644
+--- a/Telegram/SourceFiles/history/history_widget.cpp
++++ b/Telegram/SourceFiles/history/history_widget.cpp
+@@ -189,6 +189,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_ghost.h"
+ #include "tele/tele_shortcuts.h"
+ #include "tele/tele_deleted_reply.h"
++#include "tele/tele_rich_quote.h"
+ #include "tele/tele_emoji_panel.h"
+ #include "tele/tele_inline_text.h"
+ #include "tele/tele_send_order.h"
+@@ -11207,6 +11208,12 @@ void HistoryWidget::setReplyFieldsFromProcessing() {
+ 
+ 	saveDraftWithTextNow();
+ 	setInnerFocus();
++	Tele::ApplyRichQuote(_history, id, editingMessage(), {
++		.rich = [=](std::shared_ptr<QMimeData> data) {
++			showRichEditorWithPaste(std::move(data));
++		},
++		.field = _field.data(),
++	});
+ }
+ 
+ void HistoryWidget::editMessage(
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
+index 62a08785bb5c5d884bfdbe2519a4945f0cdbac11..50215ebfe1729c54467d37348595407901dc94d5 100644
+--- a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
++++ b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
+@@ -116,6 +116,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_link_previews.h"
+ #include "tele/tele_translate_out.h"
+ #include "tele/tele_deleted_reply.h"
++#include "tele/tele_rich_quote.h"
+ #include "tele/tele_confirm_send.h"
+ #include "tele/tele_drafts_compose.h"
+ #include "tele/tele_docked_media.h"
+@@ -6591,6 +6592,12 @@ void ComposeControls::replyToMessage(FullReplyTo id) {
+ 		_header->replyToMessage(id);
+ 	}
+ 	saveDraftWithTextNow();
++	Tele::ApplyRichQuote(_history, id, isEditingMessage(), {
++		.rich = [=](std::shared_ptr<QMimeData> data) {
++			showRichEditorWithPaste(std::move(data));
++		},
++		.field = _field,
++	});
+ }
+ 
+ void ComposeControls::replyToMessageExternal(FullReplyTo id) {
+diff --git a/Telegram/SourceFiles/history/view/history_view_context_menu.cpp b/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
+index 81a683396e9c7705dc0e45cd4dad3bfa207b3fee..a56733885f0862b858534a96315103dad858b16e 100644
+--- a/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
+@@ -131,6 +131,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_ghost.h"
+ #include "tele/tele_protected.h"
+ #include "tele/tele_read_log.h"
++#include "tele/tele_rich_quote.h"
+ 
+ #include "styles/style_chat.h"
+ #include "styles/style_chat_helpers.h"
+@@ -859,14 +860,16 @@ bool AddReplyToMessageAction(
+ 		? request.link->property(kTodoListItemIdProperty).toInt()
+ 		: 0;
+ 	const auto &quote = request.quote;
++	const auto rich = Tele::RichQuoteBlocks(list, request);
+ 	auto text = (todoListTaskId
+ 		? tr::lng_context_reply_to_task
+-		: !quote
++		: (!quote && rich.empty())
+ 		? tr::lng_context_reply_msg
+ 		: tr::lng_context_quote_and_reply)(
+ 			tr::now,
+ 			Ui::Text::FixAmpersandInAction);
+ 	menu->addAction(std::move(text), [=, itemId = item->fullId()] {
++		Tele::RequestRichQuote(itemId, rich);
+ 		list->replyToMessageRequestNotify({
+ 			.messageId = itemId,
+ 			.quote = quote.highlight.quote,
+diff --git a/Telegram/SourceFiles/iv/iv_rich_page.cpp b/Telegram/SourceFiles/iv/iv_rich_page.cpp
+index bcd7ac976f303a0962b662e98d999629f362edce..714c432ea1113f015714767e0c4d1b6664259b96 100644
+--- a/Telegram/SourceFiles/iv/iv_rich_page.cpp
++++ b/Telegram/SourceFiles/iv/iv_rich_page.cpp
+@@ -2336,7 +2336,7 @@ bool AppendSimpleBlock(
+ 		const QString &wrapData = QString(),
+ 		int emptyLinesBefore = 0) {
+ 	if (wrap != EntityType::Invalid) {
+-		block.entities.push_back(
++		block.entities.push_front(
+ 			EntityInText(wrap, 0, int(block.text.size()), wrapData));
+ 	}
+ 	TextUtilities::Trim(block);
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 9cb978e673874efa32358d6cbbbd0e58dde6961f..a253582787bb2d71090bdc9218aa0651a34c2454 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -2806,6 +2806,10 @@ void FillMessages(SectionBuilder &builder) {
+ 		});
+ 	AddSavedHistory(builder);
+ 	AddOptionToggle(builder, ::Tele::kOptionCopyProtected);
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionRichQuote,
++		{ u"reply"_q, u"blockquote"_q, u"selection"_q });
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Bookmarks"_q);
+ 	AddOptionToggle(
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index cd08e26664bd8292676d497b7857a75fb14f8072..95166fe43f3ae41021ff024097b27416ed5ac4c4 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -97,6 +97,7 @@ const char kOptionSavedHistoryPeriod[] = "tele-saved-history-period";
+ const char kOptionRevealSpoilers[] = "tele-reveal-spoilers";
+ const char kOptionCodeLineNumbers[] = "tele-code-line-numbers";
+ const char kOptionCopyProtected[] = "tele-copy-protected";
++const char kOptionRichQuote[] = "tele-rich-quote";
+ const char kOptionKeepSecretMedia[] = "tele-keep-secret-media";
+ const char kOptionScreenshotSecretMedia[] = "tele-screenshot-secret-media";
+ const char kOptionAllowScreenCapture[] = "tele-allow-screen-capture";
+@@ -752,6 +753,14 @@ base::options::toggle CopyProtectedOption({
+ 		"and copying and saving get unlocked too.",
+ });
+ 
++base::options::toggle RichQuoteOption({
++	.id = kOptionRichQuote,
++	.name = "Quote rich messages",
++	.description = "The selection goes into your message as a blockquote, "
++		"in the rich editor when you can send rich messages.",
++	.defaultValue = true,
++});
++
+ base::options::toggle KeepSecretMediaOption({
+ 	.id = kOptionKeepSecretMedia,
+ 	.name = "Open disappearing media without burning it",
+@@ -2064,6 +2073,10 @@ bool CopyProtected() {
+ 	return CopyProtectedOption.value();
+ }
+ 
++bool RichQuote() {
++	return RichQuoteOption.value();
++}
++
+ bool KeepSecretMedia() {
+ 	return KeepSecretMediaOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index d9ccc6f7b3b4d54c60b1d1af71294326280075dd..e70eccde827dd0ebac5c952fa3e5746f9fcc2ab1 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -92,6 +92,7 @@ extern const char kOptionSavedHistoryPeriod[];
+ extern const char kOptionRevealSpoilers[];
+ extern const char kOptionCodeLineNumbers[];
+ extern const char kOptionCopyProtected[];
++extern const char kOptionRichQuote[];
+ extern const char kOptionKeepSecretMedia[];
+ extern const char kOptionScreenshotSecretMedia[];
+ extern const char kOptionAllowScreenCapture[];
+@@ -327,6 +328,7 @@ void SetSavedHistoryPeriod(const QString &value);
+ [[nodiscard]] bool CodeLineNumbers();
+ [[nodiscard]] rpl::producer<> CodeLineNumbersChanges();
+ [[nodiscard]] bool CopyProtected();
++[[nodiscard]] bool RichQuote();
+ [[nodiscard]] bool KeepSecretMedia();
+ [[nodiscard]] bool ScreenshotSecretMedia();
+ [[nodiscard]] bool AllowScreenCapture();
+diff --git a/Telegram/SourceFiles/tele/tele_rich_quote.cpp b/Telegram/SourceFiles/tele/tele_rich_quote.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..638dedd73826a222807ed9d33047f935d92ae8dd
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_rich_quote.cpp
+@@ -0,0 +1,269 @@
++#include "tele/tele_rich_quote.h"
++
++#include "data/data_premium_limits.h"
++#include "data/stickers/data_custom_emoji.h"
++#include "history/history.h"
++#include "history/history_item.h"
++#include "history/view/history_view_context_menu.h"
++#include "history/view/history_view_element.h"
++#include "history/view/history_view_list_widget.h"
++#include "iv/editor/iv_editor_clipboard.h"
++#include "iv/editor/iv_editor_page_blocks.h"
++#include "iv/editor/iv_editor_session.h"
++#include "iv/editor/iv_editor_window.h"
++#include "main/main_session.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_options.h"
++#include "ui/delayed_activation.h"
++#include "ui/text/text_entity.h"
++#include "ui/toast/toast.h"
++#include "ui/widgets/fields/input_field.h"
++#include "ui/widgets/popup_menu.h"
++
++#include <QtCore/QMimeData>
++#include <QtWidgets/QApplication>
++
++namespace Tele {
++namespace {
++
++using Block = Iv::RichPage::Block;
++
++struct Pending {
++	FullMsgId itemId;
++	Iv::RichPageBlocksSlice slice;
++};
++
++[[nodiscard]] std::optional<Pending> &PendingQuote() {
++	static auto result = std::optional<Pending>();
++	return result;
++}
++
++void DropUneditable(std::vector<Block> &blocks, bool &dropped) {
++	for (auto &block : blocks) {
++		DropUneditable(block.blocks, dropped);
++		for (auto &item : block.listItems) {
++			DropUneditable(item.blocks, dropped);
++		}
++	}
++	const auto from = ranges::remove_if(blocks, [](const Block &block) {
++		return !Iv::Editor::CanEditBlock(block);
++	});
++	if (from != end(blocks)) {
++		dropped = true;
++		blocks.erase(from, end(blocks));
++	}
++}
++
++void Truncate(TextWithEntities &text, int limit) {
++	if (text.text.size() <= limit) {
++		return;
++	}
++	auto length = limit - 1;
++	if (text.text.at(length - 1).isHighSurrogate()) {
++		--length;
++	}
++	text.text = text.text.left(length) + QChar(0x2026);
++	auto &entities = text.entities;
++	for (auto i = entities.begin(); i != entities.end();) {
++		const auto from = i->offset();
++		const auto till = from + i->length();
++		const auto atomic = (i->type() == EntityType::CustomEmoji)
++			|| (i->type() == EntityType::MentionName)
++			|| (i->type() == EntityType::CustomUrl);
++		if (from >= length || (till > length && atomic)) {
++			i = entities.erase(i);
++			continue;
++		} else if (till > length) {
++			i->shrinkFromRight(till - length);
++		}
++		++i;
++	}
++}
++
++void WrapInQuotes(TextWithEntities &text) {
++	auto quotes = EntitiesInText();
++	const auto add = [&](int from, int till) {
++		while (from < till && text.text.at(from) == QChar('\n')) {
++			++from;
++		}
++		while (till > from && text.text.at(till - 1) == QChar('\n')) {
++			--till;
++		}
++		if (from < till) {
++			quotes.push_back(
++				EntityInText(EntityType::Blockquote, from, till - from));
++		}
++	};
++	auto from = 0;
++	for (const auto &entity : text.entities) {
++		if (entity.type() == EntityType::Pre) {
++			add(from, entity.offset());
++			from = std::max(from, entity.offset() + entity.length());
++		}
++	}
++	add(from, int(text.text.size()));
++	quotes.append(std::move(text.entities));
++	std::stable_sort(
++		quotes.begin(),
++		quotes.end(),
++		[](const EntityInText &a, const EntityInText &b) {
++			return a.offset() < b.offset();
++		});
++	text.entities = std::move(quotes);
++}
++
++void OpenFocused(
++		const Fn<void(std::shared_ptr<QMimeData>)> &open,
++		std::shared_ptr<QMimeData> data) {
++	const auto popup = QApplication::activePopupWidget();
++	if (const auto menu = dynamic_cast<Ui::PopupMenu*>(popup)) {
++		menu->hideMenu(true);
++	}
++	Ui::PreventDelayedActivation();
++	const auto editors = [] {
++		auto result = std::vector<QPointer<QWidget>>();
++		for (const auto widget : QApplication::topLevelWidgets()) {
++			if (dynamic_cast<Iv::Editor::Window*>(widget)) {
++				result.push_back(widget);
++			}
++		}
++		return result;
++	};
++	const auto before = editors();
++	open(std::move(data));
++	for (const auto &window : editors()) {
++		if (ranges::contains(before, window)) {
++			continue;
++		}
++		crl::on_main(window.data(), [=] {
++			if (window && window->isVisible()) {
++				window->raise();
++				window->activateWindow();
++			}
++		});
++	}
++}
++
++void InsertPlain(
++		not_null<History*> history,
++		const Iv::RichPageBlocksSlice &slice,
++		not_null<Ui::InputField*> field) {
++	const auto session = &history->session();
++	auto page = Iv::RichPage();
++	page.blocks = slice.blocks;
++	page.rtl = slice.rtl;
++	auto quoted = Iv::FlattenRichPageToSimpleText(page);
++	const auto customEmoji = session->premium()
++		|| Data::AllowEmojiWithoutPremium(history->peer);
++	quoted.entities.erase(ranges::remove_if(quoted.entities, [&](
++			const EntityInText &entity) {
++		const auto type = entity.type();
++		return (type == EntityType::Blockquote)
++			|| (!customEmoji && type == EntityType::CustomEmoji);
++	}), quoted.entities.end());
++	const auto own = field->getTextWithTags();
++	const auto limit = Data::PremiumLimits(session).messageLengthCurrent();
++	const auto available = limit
++		- (own.text.isEmpty() ? 0 : int(own.text.size()) + 1);
++	if (available < 2 || quoted.empty()) {
++		return;
++	}
++	Truncate(quoted, available);
++	WrapInQuotes(quoted);
++	auto result = TextWithTags{
++		quoted.text,
++		TextUtilities::ConvertEntitiesToTextTags(quoted.entities),
++	};
++	result.text.append(QChar('\n'));
++	const auto cursor = int(result.text.size());
++	for (auto tag : own.tags) {
++		tag.offset += cursor;
++		result.tags.push_back(std::move(tag));
++	}
++	result.text.append(own.text);
++	field->setTextWithTags(result, Ui::InputField::HistoryAction::NewEntry);
++	field->setCursorPosition(cursor);
++	field->ensureCursorVisible();
++	field->setFocus();
++}
++
++} // namespace
++
++Iv::RichPageBlocksSlice RichQuoteBlocks(
++		const HistoryView::SelectedQuote &quote,
++		HistoryView::Element *view,
++		const HistoryView::MessageSelection &selection) {
++	if (!RichQuote() || quote || !view || !selection.isRichPage()) {
++		return {};
++	}
++	return view->selectedRichBlocks(selection);
++}
++
++Iv::RichPageBlocksSlice RichQuoteBlocks(
++		not_null<HistoryView::ListWidget*> list,
++		const HistoryView::ContextMenuRequest &request) {
++	const auto view = request.view;
++	if (!view || request.item != view->data()) {
++		return {};
++	}
++	return RichQuoteBlocks(
++		request.quote,
++		view,
++		list->getSelectedTextSelection(view->data()));
++}
++
++void RequestRichQuote(FullMsgId itemId, Iv::RichPageBlocksSlice slice) {
++	if (slice.empty()) {
++		return;
++	}
++	PendingQuote() = Pending{ itemId, std::move(slice) };
++	crl::on_main([] {
++		PendingQuote() = std::nullopt;
++	});
++}
++
++void ApplyRichQuote(
++		not_null<History*> history,
++		const FullReplyTo &replyTo,
++		bool editing,
++		RichQuoteCompose compose) {
++	auto &pending = PendingQuote();
++	if (!pending
++		|| pending->itemId != replyTo.messageId
++		|| !replyTo.quote.empty()) {
++		return;
++	}
++	auto slice = std::move(pending->slice);
++	pending = std::nullopt;
++	if (editing) {
++		return;
++	}
++	const auto session = &history->session();
++	if (Iv::Editor::CanAuthorRichMessages(session)) {
++		auto blocks = slice.blocks;
++		auto dropped = false;
++		DropUneditable(blocks, dropped);
++		if (!blocks.empty()) {
++			auto quote = Block();
++			quote.kind = Iv::RichPage::BlockKind::Quote;
++			quote.blocks = std::move(blocks);
++			auto data = Iv::Editor::ClipboardBlockData();
++			data.blocks.push_back(std::move(quote));
++			data.blocks.push_back(Iv::Editor::MakeParagraphBlock());
++			auto mime = Iv::Editor::MimeDataFromClipboardData(
++				Iv::Editor::ClipboardData(std::move(data)));
++			if (dropped) {
++				Ui::Toast::Show(
++					compose.field->window(),
++					Lower(u"Some blocks can't be quoted and were left out"_q));
++			}
++			OpenFocused(
++				compose.rich,
++				std::shared_ptr<QMimeData>(mime.release()));
++			return;
++		}
++	}
++	InsertPlain(history, slice, compose.field);
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_rich_quote.h b/Telegram/SourceFiles/tele/tele_rich_quote.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..86010f8ab87ded9806a8675ab0f74bfcb50d1d43
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_rich_quote.h
+@@ -0,0 +1,42 @@
++#pragma once
++
++#include "iv/iv_rich_page.h"
++
++class History;
++class QMimeData;
++struct FullReplyTo;
++
++namespace HistoryView {
++class Element;
++class ListWidget;
++struct ContextMenuRequest;
++struct MessageSelection;
++struct SelectedQuote;
++} // namespace HistoryView
++
++namespace Ui {
++class InputField;
++} // namespace Ui
++
++namespace Tele {
++
++struct RichQuoteCompose {
++	Fn<void(std::shared_ptr<QMimeData>)> rich;
++	not_null<Ui::InputField*> field;
++};
++
++[[nodiscard]] Iv::RichPageBlocksSlice RichQuoteBlocks(
++	const HistoryView::SelectedQuote &quote,
++	HistoryView::Element *view,
++	const HistoryView::MessageSelection &selection);
++[[nodiscard]] Iv::RichPageBlocksSlice RichQuoteBlocks(
++	not_null<HistoryView::ListWidget*> list,
++	const HistoryView::ContextMenuRequest &request);
++void RequestRichQuote(FullMsgId itemId, Iv::RichPageBlocksSlice slice);
++void ApplyRichQuote(
++	not_null<History*> history,
++	const FullReplyTo &replyTo,
++	bool editing,
++	RichQuoteCompose compose);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 67b1b927510da88c671c3da86871d255da9308fd..8449da9e8cef0515e50a17bd30f268eb77c56fc2 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -175,6 +175,7 @@ struct Spec {
+ 		Toggle(kOptionRevealSpoilers),
+ 		Toggle(kOptionCodeLineNumbers),
+ 		Toggle(kOptionCopyProtected),
++		Toggle(kOptionRichQuote),
+ 		Toggle(kOptionBookmarks),
+ 		Toggle(kOptionReturnPoint),
+ 		Toggle(kOptionNoGestures),

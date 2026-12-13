@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Mon, 7 Dec 2026 04:07:48 +0300
+Subject: [PATCH] fix: open threads show newly kept deleted messages right away
+
+---
+ Telegram/SourceFiles/data/data_replies_list.cpp  |  4 ++++
+ Telegram/SourceFiles/data/data_saved_sublist.cpp |  4 ++++
+ Telegram/SourceFiles/tele/tele_deleted.cpp       | 15 ++++++++++-----
+ 3 files changed, 18 insertions(+), 5 deletions(-)
+
+diff --git a/Telegram/SourceFiles/data/data_replies_list.cpp b/Telegram/SourceFiles/data/data_replies_list.cpp
+index 8d79649137e6ed2a50212643b28097050ba64a25..781e9192dc6da5884f9c7c88d091f735eb2ecc21 100644
+--- a/Telegram/SourceFiles/data/data_replies_list.cpp
++++ b/Telegram/SourceFiles/data/data_replies_list.cpp
+@@ -224,6 +224,10 @@ rpl::producer<MessagesSlice> RepliesList::source(
+ 		_listChanges.events(
+ 		) | rpl::on_next(pushDelayed, lifetime);
+ 
++		Tele::KeptDeletedChanges(
++			_history
++		) | rpl::on_next(pushDelayed, lifetime);
++
+ 		_instantChanges.events(
+ 		) | rpl::on_next(pushInstant, lifetime);
+ 
+diff --git a/Telegram/SourceFiles/data/data_saved_sublist.cpp b/Telegram/SourceFiles/data/data_saved_sublist.cpp
+index 12cfd7215efc3d96c1fd342923c66e5f9f542348..a5d4d98b112e4b42aa3bf6a75b11865d53d3cd4c 100644
+--- a/Telegram/SourceFiles/data/data_saved_sublist.cpp
++++ b/Telegram/SourceFiles/data/data_saved_sublist.cpp
+@@ -174,6 +174,10 @@ rpl::producer<MessagesSlice> SavedSublist::source(
+ 		_listChanges.events(
+ 		) | rpl::on_next(pushDelayed, lifetime);
+ 
++		Tele::KeptDeletedChanges(
++			owningHistory()
++		) | rpl::on_next(pushDelayed, lifetime);
++
+ 		_instantChanges.events(
+ 		) | rpl::on_next(pushInstant, lifetime);
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_deleted.cpp b/Telegram/SourceFiles/tele/tele_deleted.cpp
+index dac9341a8175a5aea7f397c639c331a1621ccac9..bfd8821012766cc99453d006a37574f5e54c0cdc 100644
+--- a/Telegram/SourceFiles/tele/tele_deleted.cpp
++++ b/Telegram/SourceFiles/tele/tele_deleted.cpp
+@@ -805,12 +805,17 @@ int AddKeptToSlice(
+ 	if (!kept) {
+ 		return 0;
+ 	}
++	auto present = base::flat_set<MsgId>();
++	present.reserve(ids.size());
++	for (const auto &id : ids) {
++		present.emplace(id.msg);
++	}
+ 	auto add = std::vector<FullMsgId>();
+-	for (const auto &[id, item] : *kept) {
+-		if (id > after
+-			&& id < before
+-			&& belongs(item)
+-			&& !ranges::contains(ids, item->fullId())) {
++	for (auto i = kept->upper_bound(after)
++		; i != end(*kept) && i->first < before
++		; ++i) {
++		const auto item = i->second;
++		if (belongs(item) && !present.contains(i->first)) {
+ 			add.push_back(item->fullId());
+ 		}
+ 	}

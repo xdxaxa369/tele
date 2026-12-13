@@ -1,0 +1,262 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Mon, 7 Dec 2026 03:24:21 +0300
+Subject: [PATCH] fix: topics, comments and saved chats show kept deleted
+ messages
+
+---
+ .../SourceFiles/data/data_replies_list.cpp    | 27 ++++++++
+ .../SourceFiles/data/data_saved_sublist.cpp   | 27 ++++++++
+ Telegram/SourceFiles/tele/tele_deleted.cpp    | 63 +++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_deleted.h      | 10 +++
+ 4 files changed, 127 insertions(+)
+
+diff --git a/Telegram/SourceFiles/data/data_replies_list.cpp b/Telegram/SourceFiles/data/data_replies_list.cpp
+index 0940b6febd4ce86e403c94d8f90b297008e5663e..8d79649137e6ed2a50212643b28097050ba64a25 100644
+--- a/Telegram/SourceFiles/data/data_replies_list.cpp
++++ b/Telegram/SourceFiles/data/data_replies_list.cpp
+@@ -23,6 +23,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "lang/lang_keys.h"
+ #include "main/main_session.h"
+ #include "window/notifications_manager.h"
++#include "tele/tele_deleted.h"
+ #include "tele/tele_ghost.h"
+ #include "tele/tele_kept_chats.h"
+ #include "tele/tele_send_order.h"
+@@ -386,6 +387,9 @@ bool RepliesList::buildFromData(not_null<Viewer*> viewer) {
+ 		_skippedBefore = _skippedAfter = 0;
+ 		_fullCount = std::make_optional(int(_list.size()));
+ 	}
++	const auto keptBelongs = [=](not_null<const HistoryItem*> item) {
++		return item->inThread(_rootId) && (item->id != _rootId);
++	};
+ 	if (_creating
+ 		|| (_list.empty() && _skippedBefore == 0 && _skippedAfter == 0)) {
+ 		viewer->slice.ids.clear();
+@@ -394,6 +398,17 @@ bool RepliesList::buildFromData(not_null<Viewer*> viewer) {
+ 			= viewer->slice.skippedBefore
+ 			= viewer->slice.skippedAfter
+ 			= 0;
++		if (!_creating) {
++			viewer->slice.fullCount = Tele::AddKeptToSlice(
++				_history,
++				viewer->slice.ids,
++				_list,
++				0,
++				0,
++				true,
++				true,
++				keptBelongs);
++		}
+ 		viewer->injectedForRoot = 0;
+ 		injectRootMessageAndReverse(viewer);
+ 		return true;
+@@ -459,7 +474,19 @@ bool RepliesList::buildFromData(not_null<Viewer*> viewer) {
+ 		peerId,
+ 		nearestToAround.value_or(
+ 			slice->ids.empty() ? 0 : slice->ids.back().msg));
++	const auto kept = Tele::AddKeptToSlice(
++		_history,
++		slice->ids,
++		_list,
++		int(i - begin(_list)) - useAfter,
++		int(i - begin(_list)) + useBefore,
++		(_skippedBefore == 0),
++		(_skippedAfter == 0),
++		keptBelongs);
+ 	slice->fullCount = _fullCount.current();
++	if (kept && slice->fullCount) {
++		*slice->fullCount += kept;
++	}
+ 
+ 	injectRootMessageAndReverse(viewer);
+ 
+diff --git a/Telegram/SourceFiles/data/data_saved_sublist.cpp b/Telegram/SourceFiles/data/data_saved_sublist.cpp
+index eeb60aed6c8e492960918792b1471b2ebca07997..12cfd7215efc3d96c1fd342923c66e5f9f542348 100644
+--- a/Telegram/SourceFiles/data/data_saved_sublist.cpp
++++ b/Telegram/SourceFiles/data/data_saved_sublist.cpp
+@@ -25,6 +25,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "history/history_item.h"
+ #include "history/history_unread_things.h"
+ #include "main/main_session.h"
++#include "tele/tele_deleted.h"
+ #include "tele/tele_ghost.h"
+ #include "tele/tele_send_order.h"
+ #include "window/notifications_manager.h"
+@@ -313,6 +314,11 @@ void SavedSublist::readTillEnd() {
+ }
+ 
+ bool SavedSublist::buildFromData(not_null<Viewer*> viewer) {
++	const auto keptBelongs = [=](not_null<const HistoryItem*> item) {
++		return (item->sublistPeerId() == sublistPeer()->id)
++			&& !(owningHistory()->peer->isSelf()
++				&& Tele::RestoredFromDisk(item));
++	};
+ 	if (_list.empty() && _skippedBefore == 0 && _skippedAfter == 0) {
+ 		viewer->slice.ids.clear();
+ 		viewer->slice.nearestToAround = FullMsgId();
+@@ -320,6 +326,15 @@ bool SavedSublist::buildFromData(not_null<Viewer*> viewer) {
+ 			= viewer->slice.skippedBefore
+ 			= viewer->slice.skippedAfter
+ 			= 0;
++		viewer->slice.fullCount = Tele::AddKeptToSlice(
++			owningHistory(),
++			viewer->slice.ids,
++			_list,
++			0,
++			0,
++			true,
++			true,
++			keptBelongs);
+ 		ranges::reverse(viewer->slice.ids);
+ 		return true;
+ 	}
+@@ -367,7 +382,19 @@ bool SavedSublist::buildFromData(not_null<Viewer*> viewer) {
+ 		peerId,
+ 		nearestToAround.value_or(
+ 			slice->ids.empty() ? 0 : slice->ids.back().msg));
++	const auto kept = Tele::AddKeptToSlice(
++		owningHistory(),
++		slice->ids,
++		_list,
++		int(i - begin(_list)) - useAfter,
++		int(i - begin(_list)) + useBefore,
++		(_skippedBefore == 0),
++		(_skippedAfter == 0),
++		keptBelongs);
+ 	slice->fullCount = _fullCount.current();
++	if (kept && slice->fullCount) {
++		*slice->fullCount += kept;
++	}
+ 
+ 	ranges::reverse(viewer->slice.ids);
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_deleted.cpp b/Telegram/SourceFiles/tele/tele_deleted.cpp
+index 5396a5453e941f83c204f6ed282e9a41599ed776..ae721258d44a9805b816eb729bda75be6db9524b 100644
+--- a/Telegram/SourceFiles/tele/tele_deleted.cpp
++++ b/Telegram/SourceFiles/tele/tele_deleted.cpp
+@@ -52,6 +52,9 @@ struct State {
+ 	base::flat_map<
+ 		not_null<Main::Session*>,
+ 		base::flat_map<not_null<History*>, base::flat_set<MsgId>>> withChat;
++	base::flat_map<
++		not_null<Main::Session*>,
++		base::flat_set<not_null<const HistoryItem*>>> restored;
+ 	Icon icon;
+ 	rpl::event_stream<not_null<History*>> changes;
+ 	rpl::event_stream<KeptDeletedEvent> added;
+@@ -218,6 +221,10 @@ void Forget(
+ 	if (j->second.empty()) {
+ 		i->second.erase(j);
+ 	}
++	if (const auto r = Get().restored.find(session)
++		; r != end(Get().restored)) {
++		r->second.remove(item);
++	}
+ 	ForgetWithChat(session, history, item->id);
+ 	ForgetKeptDeleted(item);
+ 	Get().changes.fire_copy(history);
+@@ -237,10 +244,12 @@ void Forget(
+ 	) | rpl::on_next([=] {
+ 		Get().sessions.remove(session);
+ 		Get().withChat.remove(session);
++		Get().restored.remove(session);
+ 	}, session->lifetime());
+ 	session->lifetime().add([=] {
+ 		Get().sessions.remove(session);
+ 		Get().withChat.remove(session);
++		Get().restored.remove(session);
+ 	});
+ 	return sessions[session];
+ }
+@@ -382,8 +391,10 @@ void Restore(not_null<History*> history) {
+ 	}
+ 	const auto session = not_null<Main::Session*>(&history->session());
+ 	auto &items = SessionItems(session)[history];
++	auto &fromDisk = Get().restored[session];
+ 	for (const auto &[item, withChat] : restored) {
+ 		items.emplace(item->id, item);
++		fromDisk.emplace(item);
+ 		if (withChat) {
+ 			Get().withChat[session][history].emplace(item->id);
+ 		}
+@@ -685,6 +696,58 @@ void KeepMissingFromSlice(
+ 	}
+ }
+ 
++int AddKeptToSlice(
++		not_null<History*> history,
++		std::vector<FullMsgId> &ids,
++		const std::vector<MsgId> &list,
++		int windowFrom,
++		int windowTill,
++		bool loadedFromStart,
++		bool loadedTillEnd,
++		Fn<bool(not_null<const HistoryItem*>)> belongs) {
++	if (!KeepDeletedMessages() || !WantedIn(history)) {
++		return 0;
++	} else if (windowFrom >= windowTill
++		&& !(list.empty() && loadedFromStart && loadedTillEnd)) {
++		return 0;
++	}
++	const auto after = (windowTill == int(list.size()) && loadedFromStart)
++		? MsgId(0)
++		: list[windowTill - 1];
++	const auto before = (windowFrom == 0 && loadedTillEnd)
++		? ServerMaxMsgId
++		: list[windowFrom];
++	Restore(history);
++	const auto kept = Find(history);
++	if (!kept) {
++		return 0;
++	}
++	auto add = std::vector<FullMsgId>();
++	for (const auto &[id, item] : *kept) {
++		if (id > after
++			&& id < before
++			&& belongs(item)
++			&& !ranges::contains(ids, item->fullId())) {
++			add.push_back(item->fullId());
++		}
++	}
++	if (add.empty()) {
++		return 0;
++	}
++	ids.insert(end(ids), begin(add), end(add));
++	ranges::stable_sort(ids, [](const FullMsgId &a, const FullMsgId &b) {
++		return a.msg > b.msg;
++	});
++	return int(add.size());
++}
++
++bool RestoredFromDisk(not_null<const HistoryItem*> item) {
++	const auto &all = Get().restored;
++	const auto i = all.find(
++		not_null<Main::Session*>(&item->history()->session()));
++	return (i != end(all)) && i->second.contains(item);
++}
++
+ std::vector<not_null<HistoryItem*>> KeptDeletedItems(
+ 		not_null<History*> history) {
+ 	Restore(history);
+diff --git a/Telegram/SourceFiles/tele/tele_deleted.h b/Telegram/SourceFiles/tele/tele_deleted.h
+index c9029b66f7ac7e03e3ee89593f45f0b02b7e6184..9fffe3e19164d7aa7dfc82c92a67e4c2639bf98d 100644
+--- a/Telegram/SourceFiles/tele/tele_deleted.h
++++ b/Telegram/SourceFiles/tele/tele_deleted.h
+@@ -45,6 +45,16 @@ void KeepMissingFromSlice(
+ 	not_null<History*> history,
+ 	const QVector<MTPMessage> &slice,
+ 	const std::unordered_set<std::unique_ptr<HistoryItem>> &loaded);
++[[nodiscard]] int AddKeptToSlice(
++	not_null<History*> history,
++	std::vector<FullMsgId> &ids,
++	const std::vector<MsgId> &list,
++	int windowFrom,
++	int windowTill,
++	bool loadedFromStart,
++	bool loadedTillEnd,
++	Fn<bool(not_null<const HistoryItem*>)> belongs);
++[[nodiscard]] bool RestoredFromDisk(not_null<const HistoryItem*> item);
+ 
+ [[nodiscard]] std::vector<not_null<HistoryItem*>> KeptDeletedItems(
+ 	not_null<History*> history);

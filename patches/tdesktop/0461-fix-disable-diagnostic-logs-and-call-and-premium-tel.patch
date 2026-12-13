@@ -1,0 +1,439 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 15:46:50 +0100
+Subject: [PATCH] fix: disable diagnostic logs and call and premium telemetry
+
+---
+ Telegram/CMakeLists.txt                       |  2 ++
+ Telegram/SourceFiles/calls/calls_call.cpp     |  3 +-
+ Telegram/SourceFiles/core/launcher.cpp        | 17 ++++++---
+ Telegram/SourceFiles/logs.cpp                 | 19 ++++++++--
+ Telegram/SourceFiles/main.cpp                 |  2 ++
+ .../settings/sections/settings_premium.cpp    |  4 +++
+ .../SourceFiles/settings/settings_codes.cpp   | 13 ++++---
+ .../SourceFiles/settings/settings_tele.cpp    | 35 ++++++++++++-------
+ .../SourceFiles/tele/tele_diagnostics.cpp     | 32 +++++++++++++++++
+ Telegram/SourceFiles/tele/tele_diagnostics.h  | 19 ++++++++++
+ .../SourceFiles/tele/tele_smooth_scroll.cpp   |  3 +-
+ 11 files changed, 122 insertions(+), 27 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_diagnostics.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_diagnostics.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index ac0feff27bb5dd9d5a8964e521854842f677868b..e554396a209d39c2400d0e76fb1773f084e0191b 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3205,6 +3205,8 @@ PRIVATE
+     tele/tele_custom_emoji.h
+     tele/tele_debug_logs.cpp
+     tele/tele_debug_logs.h
++    tele/tele_diagnostics.cpp
++    tele/tele_diagnostics.h
+     tele/tele_docked_media.cpp
+     tele/tele_docked_media.h
+     tele/tele_download_folders.cpp
+diff --git a/Telegram/SourceFiles/calls/calls_call.cpp b/Telegram/SourceFiles/calls/calls_call.cpp
+index b1b6a49aba32e5df0bf75d86654e1733b9b2cca6..89f32a8676936effefa479c45f26eca15da50aba 100644
+--- a/Telegram/SourceFiles/calls/calls_call.cpp
++++ b/Telegram/SourceFiles/calls/calls_call.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "calls/calls_call.h"
++#include "tele/tele_diagnostics.h"
+ 
+ #include "apiwrap.h"
+ #include "base/platform/base_platform_info.h"
+@@ -933,7 +934,7 @@ bool Call::handleUpdate(const MTPPhoneCall &call) {
+ 		if (data.vid().v != _id) {
+ 			return false;
+ 		}
+-		if (data.is_need_debug()) {
++		if (Tele::kDiagnosticLogging && data.is_need_debug()) {
+ 			const auto debugLog = _instance
+ 				? _instance->getDebugInfo()
+ 				: std::string();
+diff --git a/Telegram/SourceFiles/core/launcher.cpp b/Telegram/SourceFiles/core/launcher.cpp
+index 835d818ffc70176def3d387cc7366d4c69fa28a8..e9946af96413f05fdd8e6d598006d825d177515f 100644
+--- a/Telegram/SourceFiles/core/launcher.cpp
++++ b/Telegram/SourceFiles/core/launcher.cpp
+@@ -18,6 +18,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "core/sandbox.h"
+ #include "core/version.h"
+ #include "tele/tele_launch_flags.h"
++#include "tele/tele_diagnostics.h"
+ #include "tele/tele_quantum_edition.h"
+ #include "base/concurrent_timer.h"
+ 
+@@ -339,7 +340,9 @@ Launcher::~Launcher() {
+ 
+ void Launcher::init() {
+ 	prepareSettings();
+-	initQtMessageLogging();
++	if (Tele::kDiagnosticLogging) {
++		initQtMessageLogging();
++	}
+ 
+ 	QApplication::setApplicationName(AppDataName.utf16());
+ 
+@@ -400,7 +403,9 @@ int Launcher::exec() {
+ 
+ 	// Must be called after options are inited.
+ 	initHighDpi();
+-	initFFmpegMessageLogging();
++	if (Tele::kDiagnosticLogging) {
++		initFFmpegMessageLogging();
++	}
+ 
+ 	if (Logs::DebugEnabled()) {
+ 		const auto openalLogPath = QDir::toNativeSeparators(
+@@ -460,13 +465,17 @@ bool Launcher::validateCustomWorkingDir() {
+ void Launcher::workingFolderReady() {
+ 	srand((unsigned int)time(nullptr));
+ 
+-	ComputeDebugMode();
++	if (Tele::kDiagnosticLogging) {
++		ComputeDebugMode();
++	}
+ 	ComputeExternalUpdater();
+ 	ComputeInstallBetaVersions();
+ }
+ 
+ void Launcher::writeDebugModeSetting() {
+-	WriteDebugModeSetting();
++	if (Tele::kDiagnosticLogging) {
++		WriteDebugModeSetting();
++	}
+ }
+ 
+ void Launcher::writeInstallBetaVersionsSetting() {
+diff --git a/Telegram/SourceFiles/logs.cpp b/Telegram/SourceFiles/logs.cpp
+index 148890d7b7a7f8d4902187701b5d83a2cd81aaa1..a7706e4597d8fb899539fe09e45ea0ea8cb67c06 100644
+--- a/Telegram/SourceFiles/logs.cpp
++++ b/Telegram/SourceFiles/logs.cpp
+@@ -13,6 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "core/version.h"
+ #include "mtproto/facade.h"
+ #include "platform/platform_specific.h"
++#include "tele/tele_diagnostics.h"
+ 
+ namespace {
+ 
+@@ -86,7 +87,9 @@ public:
+ 	}
+ 
+ 	bool openMain() {
+-		return reopen(LogDataMain, 0, u"start"_q);
++		return Tele::kDiagnosticLogging
++			? reopen(LogDataMain, 0, u"start"_q)
++			: Tele::CanWriteProfile(cWorkingDir());
+ 	}
+ 
+ 	void closeMain() {
+@@ -376,7 +379,7 @@ bool DebugModeEnabled = false;
+ } // namespace
+ 
+ void SetDebugEnabled(bool enabled) {
+-	DebugModeEnabled = enabled;
++	DebugModeEnabled = Tele::kDiagnosticLogging && enabled;
+ }
+ 
+ bool DebugEnabled() {
+@@ -484,6 +487,9 @@ bool started() {
+ 
+ bool instanceChecked() {
+ 	if (!LogsData) return false;
++	if (!Tele::kDiagnosticLogging) {
++		return true;
++	}
+ 
+ 	if (!LogsData->instanceChecked()) {
+ 		LogsBeforeSingleInstanceChecked = Logs::full();
+@@ -522,6 +528,9 @@ void closeMain() {
+ }
+ 
+ void writeMain(const QString &v) {
++	if (!Tele::kDiagnosticLogging) {
++		return;
++	}
+ 	time_t t = time(NULL);
+ 	struct tm tm;
+ 	mylocaltime(&tm, &t);
+@@ -540,6 +549,9 @@ void writeMain(const QString &v) {
+ }
+ 
+ void writeDebug(const QString &v) {
++	if (!Tele::kDiagnosticLogging) {
++		return;
++	}
+ 	const auto msg = QString("%1 %2\n").arg(_logsEntryStart(), v);
+ 	_logsWrite(LogDataDebug, msg);
+ 
+@@ -553,6 +565,9 @@ void writeDebug(const QString &v) {
+ }
+ 
+ void writeMtp(int32 dc, const QString &v) {
++	if (!Tele::kDiagnosticLogging) {
++		return;
++	}
+ 	const auto expanded = [&] {
+ 		const auto bare = MTP::isTemporaryDcId(dc)
+ 			? MTP::getRealIdFromTemporaryDcId(dc)
+diff --git a/Telegram/SourceFiles/main.cpp b/Telegram/SourceFiles/main.cpp
+index 0b0156c535505224e76e9a8474a8a4d5c6b887a7..63b5dac87f68e0e979283d58e62b19aa98dde1c8 100644
+--- a/Telegram/SourceFiles/main.cpp
++++ b/Telegram/SourceFiles/main.cpp
+@@ -6,12 +6,14 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "core/launcher.h"
++#include "tele/tele_diagnostics.h"
+ 
+ extern "C" {
+ #include <openssl/crypto.h>
+ } // extern "C"
+ 
+ int main(int argc, char *argv[]) {
++	Tele::SilenceDiagnostics();
+ 	// OpenSSL's own atexit handler runs OPENSSL_cleanup() on the main thread
+ 	// and frees the library globals while detached background tasks can still
+ 	// be inside OpenSSL, so an ordinary quit can fault on a worker thread.
+diff --git a/Telegram/SourceFiles/settings/sections/settings_premium.cpp b/Telegram/SourceFiles/settings/sections/settings_premium.cpp
+index 6a7f978ca52f9509084fc54aa7132be854398af8..f5f7313c03436f435eceff3867e63a390af15f9f 100644
+--- a/Telegram/SourceFiles/settings/sections/settings_premium.cpp
++++ b/Telegram/SourceFiles/settings/sections/settings_premium.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "settings/sections/settings_premium.h"
++#include "tele/tele_diagnostics.h"
+ 
+ #include "api/api_premium.h"
+ #include "apiwrap.h"
+@@ -498,6 +499,9 @@ void SendAppLog(
+ 		not_null<::Main::Session*> session,
+ 		const QString &type,
+ 		const MTPJSONValue &data) {
++	if (!Tele::kDiagnosticLogging) {
++		return;
++	}
+ 	const auto now = double(base::unixtime::now())
+ 		+ (QTime::currentTime().msec() / 1000.);
+ 	session->api().request(MTPhelp_SaveAppLog(
+diff --git a/Telegram/SourceFiles/settings/settings_codes.cpp b/Telegram/SourceFiles/settings/settings_codes.cpp
+index 18571fed34b24ada6d4000573217ebdc993ef3e4..94170753ac77fe49f852a71667ba17750da98841 100644
+--- a/Telegram/SourceFiles/settings/settings_codes.cpp
++++ b/Telegram/SourceFiles/settings/settings_codes.cpp
+@@ -6,6 +6,8 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "settings/settings_codes.h"
++#include "tele/tele_diagnostics.h"
++#include "tele/tele_lowercase.h"
+ 
+ #include "api/api_updates.h"
+ #include "base/custom_app_icon.h"
+@@ -135,8 +137,7 @@ auto GenerateCodes() {
+ 			if (!result.paths.isEmpty()) {
+ 				const auto loadFor = [&](not_null<Main::Account*> account) {
+ 					if (!account->mtp().dcOptions().loadFromFile(result.paths.front())) {
+-						Ui::show(Ui::MakeInformBox("Could not load endpoints"
+-							" :( Errors in 'log.txt'."));
++						Ui::show(Ui::MakeInformBox(Tele::Lower(u"Failed"_q)));
+ 					}
+ 				};
+ 				if (const auto strong = weak.get()) {
+@@ -206,8 +207,7 @@ auto GenerateCodes() {
+ 					auto track = Media::Audio::Current().createTrack();
+ 					track->fillFromFile(result.paths.front());
+ 					if (track->failed()) {
+-						Ui::show(Ui::MakeInformBox(
+-							"Could not audio :( Errors in 'log.txt'."));
++						Ui::show(Ui::MakeInformBox(Tele::Lower(u"Failed"_q)));
+ 					} else {
+ 						Core::App().settings().setSoundOverride(
+ 							key,
+@@ -284,9 +284,7 @@ auto GenerateCodes() {
+ 				? (path.isEmpty()
+ 					? "Icon cleared. Restarting the Dock."
+ 					: "Icon updated. Restarting the Dock.")
+-				: (path.isEmpty()
+-					? "Icon clear failed. See log.txt for details."
+-					: "Icon update failed. See log.txt for details."));
++				: Tele::Lower(u"Failed"_q));
+ 		};
+ 		FileDialog::GetOpenPath(Core::App().getFileDialogParent(), "Choose custom icon", iconFilters, [=](const FileDialog::OpenResult &result) {
+ 			change(result.paths.isEmpty() ? QString() : result.paths.front());
+@@ -296,6 +294,7 @@ auto GenerateCodes() {
+ 	});
+ #endif // Q_OS_MACOS
+ 
++	Tele::RemoveDiagnosticCodes(codes);
+ 	return codes;
+ }
+ 
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 564c549784d84aa95f2a9143817a845ca4c47fb0..cf2885ede6ff797e6fdb266667b00ba715e4662b 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -31,6 +31,7 @@
+ #include "tele/tele_changelog_history.h"
+ #include "tele/tele_chat_backgrounds.h"
+ #include "tele/tele_debug_logs.h"
++#include "tele/tele_diagnostics.h"
+ #include "tele/tele_drafts.h"
+ #include "tele/tele_drafts_box.h"
+ #include "tele/tele_ghost.h"
+@@ -4476,7 +4477,7 @@ void OpenFolder(
+ 		QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+ 	} else {
+ 		controller->showToast(::Tele::Lower(
+-			u"There are no debug logs yet, turn them on first."_q));
++			u"There are no debug logs to clear."_q));
+ 	}
+ }
+ 
+@@ -4537,7 +4538,7 @@ void AddDebugLogs(SectionBuilder &builder) {
+ 	});
+ }
+ 
+-void AddLogFolders(SectionBuilder &builder) {
++void AddLogFolder(SectionBuilder &builder) {
+ 	const auto controller = builder.controller();
+ 	const auto logs = AddButton(builder, {
+ 		.id = u"tele-open-logs"_q,
+@@ -4556,6 +4557,10 @@ void AddLogFolders(SectionBuilder &builder) {
+ 	if (logs) {
+ 		SetupLink(logs, u"tele-open-logs"_q);
+ 	}
++}
++
++void AddDataFolder(SectionBuilder &builder) {
++	const auto controller = builder.controller();
+ 	const auto folder = AddButton(builder, {
+ 		.id = u"tele-open-folder"_q,
+ 		.title = rpl::single(::Tele::Lower(u"Open the tele folder"_q)),
+@@ -4566,7 +4571,6 @@ void AddLogFolders(SectionBuilder &builder) {
+ 		.keywords = {
+ 			u"tdata"_q,
+ 			u"working"_q,
+-			u"log.txt"_q,
+ 			u"Open the tele folder"_q,
+ 		},
+ 	});
+@@ -4731,17 +4735,24 @@ void AddSealedAutomaticChats(SectionBuilder &builder) {
+ 
+ void FillDebug(SectionBuilder &builder) {
+ 	AddSkip(builder);
+-	AddGroupTitle(builder, u"Logs"_q);
+-	AddDebugLogs(builder);
+-	AddLogFolders(builder);
+-	AddClearLogs(builder);
+-	AddOptionToggle(
+-		builder,
+-		::Tele::kOptionScrollStats,
+-		{ u"fps"_q, u"frame rate"_q, u"smooth scroll"_q, u"wheel"_q });
++	AddGroupTitle(builder, u"Files"_q);
++	if (::Tele::kDiagnosticLogging) {
++		AddDebugLogs(builder);
++		AddOptionToggle(
++			builder,
++			::Tele::kOptionScrollStats,
++			{ u"fps"_q, u"frame rate"_q, u"smooth scroll"_q, u"wheel"_q });
++	}
++	if (::Tele::CountDebugLogs().files) {
++		AddLogFolder(builder);
++		AddClearLogs(builder);
++	}
++	AddDataFolder(builder);
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"MTProto"_q);
+-	AddMtpInspector(builder);
++	if (::Tele::kDiagnosticLogging) {
++		AddMtpInspector(builder);
++	}
+ 	AddMtpConsole(builder);
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Fonts"_q);
+diff --git a/Telegram/SourceFiles/tele/tele_diagnostics.cpp b/Telegram/SourceFiles/tele/tele_diagnostics.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..430a9efadffefa49399695c2c78efeb007f53070
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_diagnostics.cpp
+@@ -0,0 +1,32 @@
++#include "tele/tele_diagnostics.h"
++
++#include <QtCore/QDir>
++#include <QtCore/QTemporaryFile>
++
++#ifdef _DEBUG
++#include <rtc_base/logging.h>
++#endif
++
++extern "C" {
++#include <libavutil/log.h>
++}
++
++namespace Tele {
++
++void SilenceDiagnostics() {
++	qInstallMessageHandler([](QtMsgType, const QMessageLogContext &, const QString &) {});
++	av_log_set_level(AV_LOG_QUIET);
++	av_log_set_callback([](void*, int, const char*, va_list) {});
++	qputenv("ALSOFT_LOGLEVEL", "0");
++	qunsetenv("ALSOFT_LOGFILE");
++#ifdef _DEBUG
++	webrtc::LogMessage::LogToDebug(webrtc::LS_NONE);
++#endif
++}
++
++bool CanWriteProfile(const QString &directory) {
++	auto probe = QTemporaryFile(QDir(directory).filePath(u"qt-profile-XXXXXX"_q));
++	return probe.open();
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_diagnostics.h b/Telegram/SourceFiles/tele/tele_diagnostics.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..65770c59464a2e09c137cb3ce0c6fdb023b9c024
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_diagnostics.h
+@@ -0,0 +1,19 @@
++#pragma once
++
++#include <QtCore/QString>
++
++namespace Tele {
++
++inline constexpr auto kDiagnosticLogging = false;
++
++void SilenceDiagnostics();
++[[nodiscard]] bool CanWriteProfile(const QString &directory);
++
++inline void RemoveDiagnosticCodes(auto &codes) {
++	codes.erase(QStringLiteral("debugmode"));
++	codes.erase(QStringLiteral("viewlogs"));
++	codes.erase(QStringLiteral("crashplease"));
++	codes.erase(QStringLiteral("unpacklog"));
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_smooth_scroll.cpp b/Telegram/SourceFiles/tele/tele_smooth_scroll.cpp
+index 5b83f6197d3a4a137a68636201ee06ef87e106ea..d0b9d29bad949824ab7ee5e70d1fd6dcf5d2956b 100644
+--- a/Telegram/SourceFiles/tele/tele_smooth_scroll.cpp
++++ b/Telegram/SourceFiles/tele/tele_smooth_scroll.cpp
+@@ -1,4 +1,5 @@
+ #include "tele/tele_smooth_scroll.h"
++#include "tele/tele_diagnostics.h"
+ 
+ #include "tele/tele_options.h"
+ #include "tele/tele_scroll_layer.h"
+@@ -129,7 +130,7 @@ void StartSmoothScroll() {
+ 		.started = [](not_null<QWidget*> scroll) {
+ 			ForgetGlide(scroll);
+ 			Gliding().push_back(scroll.get());
+-			const auto measure = ScrollStats();
++			const auto measure = kDiagnosticLogging && ScrollStats();
+ 			ScrollLayerStarted(scroll, measure);
+ 			if (measure) {
+ 				ScrollStatsStarted(scroll);

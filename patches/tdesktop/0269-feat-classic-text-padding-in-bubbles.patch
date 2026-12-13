@@ -1,0 +1,181 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 7 Oct 2026 20:20:26 +0300
+Subject: [PATCH] feat: classic text padding in bubbles
+
+---
+ Telegram/CMakeLists.txt                       |  2 ++
+ Telegram/SourceFiles/core/application.cpp     |  2 ++
+ .../SourceFiles/settings/settings_tele.cpp    | 10 ++++++++-
+ .../SourceFiles/tele/tele_bubble_padding.cpp  | 21 +++++++++++++++++++
+ .../SourceFiles/tele/tele_bubble_padding.h    |  7 +++++++
+ Telegram/SourceFiles/tele/tele_options.cpp    | 12 +++++++++++
+ Telegram/SourceFiles/tele/tele_options.h      |  2 ++
+ .../SourceFiles/tele/tele_settings_io.cpp     |  1 +
+ 8 files changed, 56 insertions(+), 1 deletion(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_bubble_padding.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_bubble_padding.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 1a4efebcdd90937f8dfe408cfde8aaefdbf28237..9dec4288a5d274a73f52a28115bfacb28498419b 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -2996,6 +2996,8 @@ PRIVATE
+     tele/tele_build.h
+     tele/tele_bubble_badges.cpp
+     tele/tele_bubble_badges.h
++    tele/tele_bubble_padding.cpp
++    tele/tele_bubble_padding.h
+     tele/tele_button_payload.cpp
+     tele/tele_button_payload.h
+     tele/tele_calcmula.cpp
+diff --git a/Telegram/SourceFiles/core/application.cpp b/Telegram/SourceFiles/core/application.cpp
+index 7751e72b2916d38400f9ab12bca2b1bbb10f7d79..59ed13c3dc980598e10d104609593b3f7750c08f 100644
+--- a/Telegram/SourceFiles/core/application.cpp
++++ b/Telegram/SourceFiles/core/application.cpp
+@@ -116,6 +116,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_list_keys.h"
+ #include "tele/tele_mtp_console.h"
+ #include "tele/tele_counters.h"
++#include "tele/tele_bubble_padding.h"
+ #include "tele/tele_freeze_watchdog.h"
+ #include "tele/tele_start_menu.h"
+ 
+@@ -359,6 +360,7 @@ void Application::run() {
+ 	QCoreApplication::instance()->installTranslator(_translator.get());
+ 
+ 	style::StartManager(cScale());
++	Tele::ApplyBubblePadding();
+ 	Ui::Accessible::Init();
+ 	Ui::InitTextOptions();
+ 	Ui::StartCachedCorners();
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 9c60f7bd20e3ed32abde04cd4a654d3ed9f43203..b9ed36a6476200c5e64c2498b57ff573369da242 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3100,7 +3100,15 @@ void FillMessages(SectionBuilder &builder) {
+ 	AddOptionToggle(
+ 		builder,
+ 		::Tele::kOptionHideBubbleTails,
+-		{ u"tail"_q, u"corner"_q });
++		{ u"tail"_q, u"corner"_q },
++		{},
++		[&] {
++			AddOptionToggle(
++				builder,
++				::Tele::kOptionBubblePadding,
++				{ u"padding"_q, u"materialgram"_q, u"spacing"_q },
++				::Tele::kOptionHideBubbleTails);
++		});
+ 	AddOptionToggle(
+ 		builder,
+ 		::Tele::kOptionNoEmojiOutline,
+diff --git a/Telegram/SourceFiles/tele/tele_bubble_padding.cpp b/Telegram/SourceFiles/tele/tele_bubble_padding.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..749bcd76b0734e6a4efc0f5ff947f289dee1f5b5
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_bubble_padding.cpp
+@@ -0,0 +1,21 @@
++#include "tele/tele_bubble_padding.h"
++
++#include "tele/tele_options.h"
++#include "ui/style/style_core_scale.h"
++#include "styles/style_chat.h"
++
++namespace Tele {
++
++void ApplyBubblePadding() {
++	if (!BubblePadding()) {
++		return;
++	}
++	// the style object behind st::msgPadding is mutable, only the reference is const
++	const_cast<style::margins&>(st::msgPadding) = style::margins(
++		style::ConvertScale(13),
++		style::ConvertScale(7),
++		style::ConvertScale(13),
++		style::ConvertScale(8));
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_bubble_padding.h b/Telegram/SourceFiles/tele/tele_bubble_padding.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..76ed0735ba7df53bc5a387882735e6dc5e649f86
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_bubble_padding.h
+@@ -0,0 +1,7 @@
++#pragma once
++
++namespace Tele {
++
++void ApplyBubblePadding();
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 5805f0d32917f249173c442506bebeb0ba8fd251..e28d3f6dbd8172f42a804abf4f5726622f86d5c3 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -107,6 +107,7 @@ const char kOptionSavedHistoryPeriod[] = "tele-saved-history-period";
+ const char kOptionRevealSpoilers[] = "tele-reveal-spoilers";
+ const char kOptionCodeLineNumbers[] = "tele-code-line-numbers";
+ const char kOptionHideBubbleTails[] = "tele-hide-bubble-tails";
++const char kOptionBubblePadding[] = "tele-bubble-padding";
+ const char kOptionNoEmojiOutline[] = "tele-no-emoji-outline";
+ const char kOptionCopyProtected[] = "tele-copy-protected";
+ const char kOptionRichQuote[] = "tele-rich-quote";
+@@ -851,6 +852,13 @@ base::options::toggle HideBubbleTailsOption({
+ 	.name = "Hide bubble tails",
+ });
+ 
++base::options::toggle BubblePaddingOption({
++	.id = kOptionBubblePadding,
++	.name = "Classic text padding",
++	.description = "13 px on the sides and 7 on top, like older Telegram Desktop.",
++	.restartRequired = true,
++});
++
+ base::options::toggle NoEmojiOutlineOption({
+ 	.id = kOptionNoEmojiOutline,
+ 	.name = "No outline on large emoji",
+@@ -2472,6 +2480,10 @@ rpl::producer<> HideBubbleTailsChanges() {
+ 	return HideBubbleTailsOption.changes() | rpl::to_empty;
+ }
+ 
++bool BubblePadding() {
++	return HideBubbleTailsOption.value() && BubblePaddingOption.value();
++}
++
+ bool NoEmojiOutline() {
+ 	return NoEmojiOutlineOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 103c0bd730d8f214ab392b15b7047c026d199654..edd9c4e8e7589b1875987d47e4a8b02b9c2c9229 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -102,6 +102,7 @@ extern const char kOptionSavedHistoryPeriod[];
+ extern const char kOptionRevealSpoilers[];
+ extern const char kOptionCodeLineNumbers[];
+ extern const char kOptionHideBubbleTails[];
++extern const char kOptionBubblePadding[];
+ extern const char kOptionNoEmojiOutline[];
+ extern const char kOptionCopyProtected[];
+ extern const char kOptionRichQuote[];
+@@ -387,6 +388,7 @@ void SetSavedHistoryPeriod(const QString &value);
+ [[nodiscard]] bool CodeLineNumbers();
+ [[nodiscard]] bool HideBubbleTails();
+ [[nodiscard]] rpl::producer<> HideBubbleTailsChanges();
++[[nodiscard]] bool BubblePadding();
+ [[nodiscard]] bool NoEmojiOutline();
+ [[nodiscard]] rpl::producer<> NoEmojiOutlineChanges();
+ [[nodiscard]] rpl::producer<> CodeLineNumbersChanges();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 974120dbfba2a34710787d3b8548e5b1e6c68bff..21e8783381cca28575060e288b2c5c6de06b1ce7 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -190,6 +190,7 @@ struct Spec {
+ 		Toggle(kOptionRevealSpoilers),
+ 		Toggle(kOptionCodeLineNumbers),
+ 		Toggle(kOptionHideBubbleTails),
++		Toggle(kOptionBubblePadding),
+ 		Toggle(kOptionNoEmojiOutline),
+ 		Toggle(kOptionCopyProtected),
+ 		Toggle(kOptionRichQuote),

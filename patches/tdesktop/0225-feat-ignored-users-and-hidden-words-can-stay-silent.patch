@@ -1,0 +1,351 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 4 Oct 2026 12:29:29 +0300
+Subject: [PATCH] feat: ignored users and hidden words can stay silent
+
+---
+ .../SourceFiles/dialogs/ui/dialogs_layout.cpp | 12 ++-
+ .../view/history_view_corner_buttons.cpp      |  7 +-
+ .../SourceFiles/settings/settings_tele.cpp    |  4 +
+ Telegram/SourceFiles/tele/tele_ignored.cpp    | 90 +++++++++++++++----
+ Telegram/SourceFiles/tele/tele_ignored.h      | 17 ++++
+ Telegram/SourceFiles/tele/tele_options.cpp    | 10 +++
+ Telegram/SourceFiles/tele/tele_options.h      |  2 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |  1 +
+ .../window/notifications_manager.cpp          |  2 +
+ 9 files changed, 123 insertions(+), 22 deletions(-)
+
+diff --git a/Telegram/SourceFiles/dialogs/ui/dialogs_layout.cpp b/Telegram/SourceFiles/dialogs/ui/dialogs_layout.cpp
+index af4a7b594d00a2ebe24cbe24c08a163e7612872d..b9fbbf0c39ebceaf70ab4d84f73d205021ba0625 100644
+--- a/Telegram/SourceFiles/dialogs/ui/dialogs_layout.cpp
++++ b/Telegram/SourceFiles/dialogs/ui/dialogs_layout.cpp
+@@ -38,6 +38,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_docked_media.h"
+ #include "tele/tele_failed_sends.h"
+ #include "tele/tele_hidden_words.h"
++#include "tele/tele_ignored.h"
+ #include "tele/tele_list_previews.h"
+ #include "tele/tele_local_pins.h"
+ #include "ui/text/text_options.h"
+@@ -1311,7 +1312,10 @@ void RowPainter::Paint(
+ 			: thread
+ 			? &thread->lastItemDialogsView()
+ 			: nullptr;
+-		if (view && !Tele::HiddenByWords(item)) {
++		const auto shown = view
++			? Tele::ShownChatListMessage(entry, item)
++			: nullptr;
++		if (shown) {
+ 			const auto forum = (peer && context.st->topicsHeight)
+ 				? peer->forum()
+ 				: nullptr;
+@@ -1320,12 +1324,12 @@ void RowPainter::Paint(
+ 				: nullptr;
+ 			const auto plain = (forum || monoforum)
+ 				&& !PreviewInCanonicalTopic(
+-					item,
++					shown,
+ 					canonicalItem,
+ 					forum != nullptr);
+-			if (plain || !view->prepared(item, forum, monoforum)) {
++			if (plain || !view->prepared(shown, forum, monoforum)) {
+ 				view->prepare(
+-					item,
++					shown,
+ 					plain ? nullptr : forum,
+ 					plain ? nullptr : monoforum,
+ 					[=] { entry->updateChatListEntry(); },
+diff --git a/Telegram/SourceFiles/history/view/history_view_corner_buttons.cpp b/Telegram/SourceFiles/history/view/history_view_corner_buttons.cpp
+index 10fb7a7fb1bd87212ad2a2fa5f19fe79fb708e68..c901c039860e03e80756b74090c5d540e9a99954 100644
+--- a/Telegram/SourceFiles/history/view/history_view_corner_buttons.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_corner_buttons.cpp
+@@ -30,6 +30,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/widgets/shadow.h"
+ #include "tele/tele_bookmarks.h"
+ #include "tele/tele_corner_buttons.h"
++#include "tele/tele_ignored.h"
+ 
+ #include "styles/style_chat_helpers.h"
+ #include "styles/style_widgets.h"
+@@ -325,7 +326,9 @@ void CornerButtons::mentionsClick() {
+ 		return;
+ 	}
+ 	const auto thread = _delegate->cornerButtonsThread();
+-	const auto msgId = thread->unreadMentions().minLoaded();
++	const auto msgId = Tele::FirstShownUnread(
++		thread,
++		thread->unreadMentionsIds());
+ 	const auto already = (_delegate->cornerButtonsCurrentId().msg == msgId);
+ 
+ 	// Mark mention voice/video message as read.
+@@ -352,7 +355,7 @@ void CornerButtons::reactionsClick() {
+ 		return;
+ 	}
+ 	const auto thread = _delegate->cornerButtonsThread();
+-	showAt(thread->unreadReactions().minLoaded());
++	showAt(Tele::FirstShownUnread(thread, thread->unreadReactionsIds()));
+ }
+ 
+ void CornerButtons::pollVotesClick() {
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 2613203acc9758ef03719dc5387fd2addbd66398..a2ee5db11cace6e35eeae46940fcbe05de59ae55 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3355,6 +3355,10 @@ void FillPrivacy(SectionBuilder &builder) {
+ 	AddIgnoredUsers(builder);
+ 	AddHiddenWords(builder);
+ 	AddOptionToggle(builder, ::Tele::kOptionHideIgnored);
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionMuteIgnored,
++		{ u"notifications"_q, u"silent"_q, u"hidden words"_q });
+ 	AddOptionToggle(
+ 		builder,
+ 		::Tele::kOptionIgnoreInMenu,
+diff --git a/Telegram/SourceFiles/tele/tele_ignored.cpp b/Telegram/SourceFiles/tele/tele_ignored.cpp
+index eb273af01f17bb81773495dce8b8162f64945d53..198ac13071d4b25d7d0ecd05fd8c694423c7f8ae 100644
+--- a/Telegram/SourceFiles/tele/tele_ignored.cpp
++++ b/Telegram/SourceFiles/tele/tele_ignored.cpp
+@@ -1,7 +1,11 @@
+ #include "tele/tele_ignored.h"
+ 
++#include "apiwrap.h"
++#include "data/data_forum_topic.h"
+ #include "data/data_peer.h"
++#include "data/data_saved_sublist.h"
+ #include "data/data_session.h"
++#include "data/data_thread.h"
+ #include "data/data_user.h"
+ #include "history/history.h"
+ #include "history/history_item.h"
+@@ -20,6 +24,7 @@ namespace Tele {
+ namespace {
+ 
+ constexpr auto kFadeOpacity = 0.35;
++constexpr auto kMaxPreviewWalk = 512;
+ constexpr auto kTestBit = BareId(1) << 63;
+ 
+ using Key = BareId;
+@@ -155,22 +160,7 @@ State::State() {
+ }
+ 
+ [[nodiscard]] bool IgnoredView(not_null<const Element*> view) {
+-	const auto &state = Get();
+-	if (!Applies(view->context())) {
+-		return false;
+-	}
+-	const auto item = view->data();
+-	if (item->isService() || item->isSponsored()) {
+-		return false;
+-	} else if (HiddenByWords(item)) {
+-		return true;
+-	} else if (state.keys.empty()) {
+-		return false;
+-	}
+-	const auto from = item->from();
+-	return from->isUser()
+-		&& (item->history()->peer != from)
+-		&& state.keys.contains(PeerKey(from));
++	return Applies(view->context()) && IgnoredItem(view->data());
+ }
+ 
+ [[nodiscard]] UserData *Ignorable(not_null<PeerData*> peer) {
+@@ -263,6 +253,74 @@ bool IgnoredHidden(not_null<const HistoryView::Element*> view) {
+ 	return HideIgnored() && IgnoredView(view);
+ }
+ 
++bool IgnoredItem(const HistoryItem *item) {
++	if (!item || item->isService() || item->isSponsored()) {
++		return false;
++	} else if (HiddenByWords(item)) {
++		return true;
++	}
++	const auto &state = Get();
++	if (state.keys.empty()) {
++		return false;
++	}
++	const auto from = item->from();
++	return from->isUser()
++		&& (item->history()->peer != from)
++		&& state.keys.contains(PeerKey(from));
++}
++
++bool MutedIgnored(not_null<const HistoryItem*> item) {
++	return MuteIgnored() && IgnoredItem(item);
++}
++
++HistoryItem *ShownChatListMessage(
++		not_null<Dialogs::Entry*> entry,
++		HistoryItem *item) {
++	if (!IgnoredItem(item)) {
++		return item;
++	}
++	const auto topic = entry->asTopic();
++	const auto sublist = entry->asSublist();
++	auto view = item->mainView();
++	for (auto i = 0; view && i != kMaxPreviewWalk; ++i) {
++		view = view->previousInBlocks();
++		if (!view) {
++			break;
++		}
++		const auto candidate = view->data();
++		if ((!topic || candidate->topic() == topic)
++			&& (!sublist || candidate->savedSublist() == sublist)
++			&& !IgnoredItem(candidate)) {
++			return candidate;
++		}
++	}
++	return nullptr;
++}
++
++MsgId FirstShownUnread(
++		not_null<Data::Thread*> thread,
++		const base::flat_set<MsgId> &ids) {
++	if (ids.empty() || !HideIgnored()) {
++		return ids.empty() ? MsgId() : ids.front();
++	}
++	const auto peer = thread->owningHistory()->peer;
++	auto skipped = base::flat_set<not_null<HistoryItem*>>();
++	auto result = MsgId();
++	for (const auto id : ids) {
++		const auto item = thread->owner().message(peer, id);
++		if (!item || !IgnoredItem(item)) {
++			result = id;
++			break;
++		} else if (!item->isUnreadMedia()) {
++			skipped.emplace(item);
++		}
++	}
++	if (!skipped.empty()) {
++		thread->session().api().markContentsRead(skipped);
++	}
++	return result;
++}
++
+ IgnoredFade::IgnoredFade(
+ 		QPainter &p,
+ 		not_null<const HistoryView::Element*> view) {
+diff --git a/Telegram/SourceFiles/tele/tele_ignored.h b/Telegram/SourceFiles/tele/tele_ignored.h
+index e8052ed34d877e8a380f44a03cc88bd65c91f92b..0ba27ec963cb1fd33cf09caa5b9de273d272a223 100644
+--- a/Telegram/SourceFiles/tele/tele_ignored.h
++++ b/Telegram/SourceFiles/tele/tele_ignored.h
+@@ -2,8 +2,17 @@
+ 
+ #include "base/unique_qptr.h"
+ 
++class HistoryItem;
+ class PeerData;
+ 
++namespace Data {
++class Thread;
++} // namespace Data
++
++namespace Dialogs {
++class Entry;
++} // namespace Dialogs
++
+ namespace Main {
+ class Session;
+ } // namespace Main
+@@ -37,6 +46,14 @@ void RegisterView(not_null<HistoryView::Element*> view);
+ void UnregisterView(not_null<HistoryView::Element*> view);
+ void EnumerateViews(Fn<void(not_null<HistoryView::Element*>)> callback);
+ [[nodiscard]] bool IgnoredHidden(not_null<const HistoryView::Element*> view);
++[[nodiscard]] bool IgnoredItem(const HistoryItem *item);
++[[nodiscard]] bool MutedIgnored(not_null<const HistoryItem*> item);
++[[nodiscard]] HistoryItem *ShownChatListMessage(
++	not_null<Dialogs::Entry*> entry,
++	HistoryItem *item);
++[[nodiscard]] MsgId FirstShownUnread(
++	not_null<Data::Thread*> thread,
++	const base::flat_set<MsgId> &ids);
+ 
+ class IgnoredFade final {
+ public:
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index c387e0768d1391a91621dd27825b8eca4020a60d..02787072aad0a542ce54dfd98241c5ec57193e08 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -79,6 +79,7 @@ const char kOptionShowDc[] = "tele-show-dc";
+ const char kOptionMergeIdDc[] = "tele-merge-id-dc";
+ const char kOptionMessageIdMenu[] = "tele-message-id-menu";
+ const char kOptionHideIgnored[] = "tele-hide-ignored";
++const char kOptionMuteIgnored[] = "tele-mute-ignored";
+ const char kOptionIgnoreInMenu[] = "tele-ignore-in-menu";
+ const char kOptionIgnoredUsers[] = "tele-ignored-users";
+ const char kOptionHiddenWords[] = "tele-hidden-words";
+@@ -658,6 +659,11 @@ base::options::toggle HideIgnoredOption({
+ 	.description = "When off, they are shown faded.",
+ });
+ 
++base::options::toggle MuteIgnoredOption({
++	.id = kOptionMuteIgnored,
++	.name = "Mute ignored messages",
++});
++
+ base::options::toggle IgnoreInMenuOption({
+ 	.id = kOptionIgnoreInMenu,
+ 	.name = "Ignore from the userpic menu",
+@@ -1979,6 +1985,10 @@ rpl::producer<bool> HideIgnoredValue() {
+ 	});
+ }
+ 
++bool MuteIgnored() {
++	return MuteIgnoredOption.value();
++}
++
+ bool IgnoreInMenu() {
+ 	return IgnoreInMenuOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 75053c5ad5d7b0d7d476301680433ea76ca93267..e359b35c55406b293c8b3ee7a6051611d35861b4 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -74,6 +74,7 @@ extern const char kOptionShowDc[];
+ extern const char kOptionMergeIdDc[];
+ extern const char kOptionMessageIdMenu[];
+ extern const char kOptionHideIgnored[];
++extern const char kOptionMuteIgnored[];
+ extern const char kOptionIgnoreInMenu[];
+ extern const char kOptionIgnoredUsers[];
+ extern const char kOptionHiddenWords[];
+@@ -308,6 +309,7 @@ void SetReduceMotionSaved(const QString &value);
+ [[nodiscard]] bool MessageIdMenu();
+ [[nodiscard]] bool HideIgnored();
+ [[nodiscard]] rpl::producer<bool> HideIgnoredValue();
++[[nodiscard]] bool MuteIgnored();
+ [[nodiscard]] bool IgnoreInMenu();
+ void SetIgnoredList(const QString &value);
+ [[nodiscard]] rpl::producer<QString> IgnoredListValue();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index edaa1bad175b397ac315c51da45471a4e55cc6cd..1492f0518c4eda302c7acd1ab8755f9ec70a2707 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -164,6 +164,7 @@ struct Spec {
+ 		Toggle(kOptionMergeIdDc),
+ 		Toggle(kOptionMessageIdMenu),
+ 		Toggle(kOptionHideIgnored),
++		Toggle(kOptionMuteIgnored),
+ 		Toggle(kOptionIgnoreInMenu),
+ 		Toggle(kOptionMessageSeconds),
+ 		Toggle(kOptionEditHistory),
+diff --git a/Telegram/SourceFiles/window/notifications_manager.cpp b/Telegram/SourceFiles/window/notifications_manager.cpp
+index 5441ca1d768c0d061f43911de3a3cf4110795464..b5bac0b829e0c8e21c3fec3582e151a001b7a5db 100644
+--- a/Telegram/SourceFiles/window/notifications_manager.cpp
++++ b/Telegram/SourceFiles/window/notifications_manager.cpp
+@@ -41,6 +41,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "media/audio/media_audio_track.h"
+ #include "mtproto/mtproto_config.h"
+ #include "platform/platform_notifications_manager.h"
++#include "tele/tele_ignored.h"
+ #include "tele/tele_mute.h"
+ #include "tele/tele_options.h"
+ #include "window/notifications_manager_default.h"
+@@ -353,6 +354,7 @@ System::SkipState System::skipNotification(
+ 		|| !thread->currentNotification()
+ 		|| Tele::SilencedCompletely(thread)
+ 		|| (messageType && item->skipNotification())
++		|| (messageType && Tele::MutedIgnored(item))
+ 		|| (type == Data::ItemNotificationType::Reaction
+ 			&& skipSentNotification(item, _sentReactionNotifications))
+ 		|| (type == Data::ItemNotificationType::PollVote

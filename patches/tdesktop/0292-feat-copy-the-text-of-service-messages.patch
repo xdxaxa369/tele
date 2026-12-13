@@ -1,0 +1,201 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sat, 10 Oct 2026 14:55:27 +0300
+Subject: [PATCH] feat: copy the text of service messages
+
+---
+ .../history/history_inner_widget.cpp          |  6 +++++
+ .../view/history_view_context_menu.cpp        |  7 +++++-
+ .../SourceFiles/tele/tele_menu_registry.cpp   | 23 +++++++++++++------
+ .../SourceFiles/tele/tele_message_menu.cpp    | 22 ++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_message_menu.h |  4 ++++
+ 5 files changed, 54 insertions(+), 8 deletions(-)
+
+diff --git a/Telegram/SourceFiles/history/history_inner_widget.cpp b/Telegram/SourceFiles/history/history_inner_widget.cpp
+index dd2ce47ab4441903027de49273a1638e138019eb..1c804102667b0b41ab739116cd6ef5bad1ac4dd9 100644
+--- a/Telegram/SourceFiles/history/history_inner_widget.cpp
++++ b/Telegram/SourceFiles/history/history_inner_widget.cpp
+@@ -3835,6 +3835,12 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
+ 				if (view) {
+ 					Tgw::AddLogAction(_menu, view, controller->uiShow());
+ 				}
++				if (view && actionText.isEmpty() && !hasCopyRestriction(item)) {
++					Tele::AddCopyServiceTextAction(_menu.get(), view, [=] {
++						return showCopyRestriction(
++							session->data().message(itemId));
++					});
++				}
+ 			}
+ 		}
+ 		if (!actionText.isEmpty()) {
+diff --git a/Telegram/SourceFiles/history/view/history_view_context_menu.cpp b/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
+index ade68a33c129b044db19276cc63dbd18127ee16a..7a53cb2574938bd57077f621f890900e476b0d4b 100644
+--- a/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
+@@ -2023,8 +2023,13 @@ void FillContextMenuItems(
+ 		if (const auto document = media ? media->getDocument() : nullptr) {
+ 			AddDocumentActions(result, document, view->data(), list);
+ 		}
++		const auto serviceCopy = !link
++			&& !list->hasCopyRestriction(view->data())
++			&& Tele::AddCopyServiceTextAction(result, view, [=] {
++				return list->showCopyRestriction(owner->message(itemId));
++			});
+ 		if (!link && (view->hasVisibleText() || mediaHasTextForCopy)) {
+-			if (!list->hasCopyRestriction(view->data())) {
++			if (!serviceCopy && !list->hasCopyRestriction(view->data())) {
+ 				const auto asGroup = (request.pointState != PointState::GroupPart);
+ 				result->addAction(tr::lng_context_copy_text(tr::now), [=] {
+ 					if (const auto item = owner->message(itemId)) {
+diff --git a/Telegram/SourceFiles/tele/tele_menu_registry.cpp b/Telegram/SourceFiles/tele/tele_menu_registry.cpp
+index 4f3e60fc816265b96fbc3d05399e25cc24308327..6b82c260e4d8e3b5cdfec8cd5d8c602a33014c3d 100644
+--- a/Telegram/SourceFiles/tele/tele_menu_registry.cpp
++++ b/Telegram/SourceFiles/tele/tele_menu_registry.cpp
+@@ -7,6 +7,7 @@
+ #include "tele/tele_view_tl.h"
+ #include "styles/style_chat_helpers.h"
+ #include "styles/style_menu_icons.h"
++#include "styles/style_wallet.h"
+ 
+ namespace Tele {
+ namespace {
+@@ -548,10 +549,14 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 			P([](int) { return tr::lng_context_gift_send(tr::now); },
+ 				st::menuIconGiftPremium),
+ 		}, .contexts = kOwn | kService },
++		{ .key = u"send_money"_q, .phrases = {
++			P([](int) { return tr::lng_wallet_profile_send_money(tr::now); },
++				st::walletMenuIcon),
++		}, .contexts = kService },
+ 		{ .key = u"copy_text"_q, .phrases = {
+ 			P([](int) { return tr::lng_context_copy_text(tr::now); },
+ 				st::menuIconCopy),
+-		}, .contexts = kMessage },
++		}, .contexts = kMessage | kService },
+ 		{ .key = u"copy_markdown"_q, .phrases = {
+ 			P([](int) { return Lower(u"Copy as Markdown"_q); },
+ 				st::menuIconCopy),
+@@ -772,7 +777,7 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 		"attached_stickers,send_as_gif,open_gif,save_gif,save_sound,"
+ 		"cancel_download,edit_caption,cancel_upload,download_selected,"
+ 		"save_html,|,"
+-		"poll_results,poll_retract,poll_stop,add_tasks,send_gift,"
++		"poll_results,poll_retract,poll_stop,add_tasks,send_gift,send_money,"
+ 		"view_replies,factcheck,statistics,add_offer,|,"
+ 		"copy_selected,copy_text,[Copy#copy:copy_markdown,copy_html,"
+ 		"copy_link,alias_copy,copy_message_link,copy_id,copy_emoji_id,"
+@@ -795,7 +800,7 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 		"open_gif,save_gif,sticker_set,fave_sticker,show_in_folder,"
+ 		"save_sound,save_as,copy_image,copy_filename,copy_file_path,"
+ 		"attached_stickers,"
+-		"copy_phone,send_gift,copy_text,translate,copy_link,"
++		"copy_phone,send_gift,send_money,copy_text,translate,copy_link,"
+ 		"open_uncleaned,open_username,alias_copy,alias_open,alias_delete,"
+ 		"copy_button_data,copy_message_link,"
+ 		"forward,add_offer,send_now,ghost_cancel,edit_caption,cancel_upload,"
+@@ -822,7 +827,7 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 		"attached_stickers,send_as_gif,open_gif,save_gif,save_sound,"
+ 		"cancel_download,edit_caption,cancel_upload,download_selected,"
+ 		"save_html,|,"
+-		"poll_results,poll_retract,poll_stop,add_tasks,send_gift,"
++		"poll_results,poll_retract,poll_stop,add_tasks,send_gift,send_money,"
+ 		"view_replies,factcheck,statistics,add_offer,|,"
+ 		"copy_selected,copy_text,copy_markdown,copy_html,copy_link,"
+ 		"alias_copy,copy_message_link,copy_id,copy_emoji_id,"
+@@ -1218,6 +1223,10 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 			P([](int) { return tr::lng_profile_gift_premium(tr::now); },
+ 				st::menuIconGiftPremium),
+ 		}, .contexts = kPrivate | kChannel },
++		{ .key = u"send_money"_q, .phrases = {
++			P([](int) { return tr::lng_wallet_profile_send_money(tr::now); },
++				st::walletMenuIcon),
++		}, .contexts = kPrivate },
+ 		{ .key = u"statistics"_q, .phrases = {
+ 			P([](int) { return tr::lng_stats_title(tr::now); },
+ 				st::menuIconStats),
+@@ -1288,7 +1297,7 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 	result.defaults = u""
+ 		"ttl,|,"
+ 		"add_contact,share_contact,edit_contact,secret_start,send_gift,"
+-		"bot_to_group,add_members,|,"
++		"send_money,bot_to_group,add_members,|,"
+ 		"online_notify,peek_last_seen,pinned_bar,[For me#forme:alias,"
+ 		"local_name,"
+ 		"hidden_words,background,download_folder],|,"
+@@ -1303,7 +1312,7 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 		"alias,"
+ 		"local_name,hidden_words,background,download_folder,"
+ 		"online_notify,peek_last_seen,pinned_bar,bot_to_group,add_members,"
+-		"send_gift,"
++		"send_gift,send_money,"
+ 		"statistics,boosts,earn,story_archive,manage,personal_channel,"
+ 		"topic_link,manage_topic,close_topic,discussion,direct_messages,"
+ 		"export,no_forwards,add_to_folder,block,ban,report,leave,"
+@@ -1315,7 +1324,7 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 	result.power = u""
+ 		"ttl,|,"
+ 		"add_contact,share_contact,edit_contact,secret_start,send_gift,"
+-		"bot_to_group,add_members,|,"
++		"send_money,bot_to_group,add_members,|,"
+ 		"online_notify,peek_last_seen,pinned_bar,alias,local_name,"
+ 		"hidden_words,"
+ 		"background,download_folder,|,"
+diff --git a/Telegram/SourceFiles/tele/tele_message_menu.cpp b/Telegram/SourceFiles/tele/tele_message_menu.cpp
+index ae679259982c010d17618179aeacd2cb220797a8..8a492f630962f921030c4d4b9a9a407d9e72dfdf 100644
+--- a/Telegram/SourceFiles/tele/tele_message_menu.cpp
++++ b/Telegram/SourceFiles/tele/tele_message_menu.cpp
+@@ -8,6 +8,8 @@
+ #include "history/history_item.h"
+ #include "history/view/history_view_cursor_state.h"
+ #include "history/view/history_view_element.h"
++#include "lang/lang_keys.h"
++#include "layout/layout_selection.h"
+ #include "main/session/session_show.h"
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_menu_apply.h"
+@@ -15,6 +17,7 @@
+ #include "tele/tele_notices.h"
+ #include "tele/tele_options.h"
+ #include "tele/tele_view_tl.h"
++#include "ui/text/text_entity.h"
+ #include "ui/text/text_isolated_emoji.h"
+ #include "ui/toast/toast.h"
+ #include "ui/widgets/menu/menu_action.h"
+@@ -224,4 +227,23 @@ void AddCopyFilePathAction(
+ 	}, &st::menuIconCopy);
+ }
+ 
++bool AddCopyServiceTextAction(
++		not_null<Ui::PopupMenu*> menu,
++		not_null<const HistoryView::Element*> view,
++		Fn<bool()> showCopyRestriction) {
++	if (!view->data()->isService()) {
++		return false;
++	}
++	const auto text = view->selectedText(FullSelection);
++	if (text.empty()) {
++		return false;
++	}
++	menu->addAction(tr::lng_context_copy_text(tr::now), [=] {
++		if (!showCopyRestriction()) {
++			TextUtilities::SetClipboardText(text);
++		}
++	}, &st::menuIconCopy);
++	return true;
++}
++
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_message_menu.h b/Telegram/SourceFiles/tele/tele_message_menu.h
+index cdb419c338e5162893d7595ae1c00f5b0077bdad..4591815f9f8c5f296138a12d7f5214c24f0c3cca 100644
+--- a/Telegram/SourceFiles/tele/tele_message_menu.h
++++ b/Telegram/SourceFiles/tele/tele_message_menu.h
+@@ -32,5 +32,9 @@ void AddCopyFilePathAction(
+ 	not_null<Ui::PopupMenu*> menu,
+ 	not_null<DocumentData*> document,
+ 	Fn<bool()> showCopyRestriction);
++bool AddCopyServiceTextAction(
++	not_null<Ui::PopupMenu*> menu,
++	not_null<const HistoryView::Element*> view,
++	Fn<bool()> showCopyRestriction);
+ 
+ } // namespace Tele

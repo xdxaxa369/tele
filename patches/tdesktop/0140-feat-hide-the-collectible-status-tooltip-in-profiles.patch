@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 30 Sep 2026 04:02:48 +0300
+Subject: [PATCH] feat: hide the collectible status tooltip in profiles
+
+---
+ .../SourceFiles/info/profile/info_profile_top_bar.cpp  |  4 +++-
+ Telegram/SourceFiles/settings/settings_tele.cpp        |  4 ++++
+ Telegram/SourceFiles/tele/tele_options.cpp             | 10 ++++++++++
+ Telegram/SourceFiles/tele/tele_options.h               |  2 ++
+ Telegram/SourceFiles/tele/tele_settings_io.cpp         |  1 +
+ 5 files changed, 20 insertions(+), 1 deletion(-)
+
+diff --git a/Telegram/SourceFiles/info/profile/info_profile_top_bar.cpp b/Telegram/SourceFiles/info/profile/info_profile_top_bar.cpp
+index c188cf4e7e19b120b8b8f7daf473b5fa5f8c16cd..2bf6ef5d7cdd0a654bd6f834f8395d0dc0931621 100644
+--- a/Telegram/SourceFiles/info/profile/info_profile_top_bar.cpp
++++ b/Telegram/SourceFiles/info/profile/info_profile_top_bar.cpp
+@@ -1938,7 +1938,9 @@ void TopBar::startUploadOverlay() {
+ }
+ 
+ void TopBar::setupUniqueBadgeTooltip() {
+-	if (!_badge || _source == Source::Preview) {
++	if (!_badge
++		|| _source == Source::Preview
++		|| Tele::NoCollectibleTooltip()) {
+ 		return;
+ 	}
+ 	base::timer_once(kWaitBeforeGiftBadge) | rpl::then(
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index ea527d1c02e968305340eff848d055485fd868c9..f966b645ac9a09add8071aff324b0fd6083df95f 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -2212,6 +2212,10 @@ void FillProfiles(SectionBuilder &builder) {
+ 	AddOptionToggle(builder, ::Tele::kOptionShowGiftIds);
+ 	AddOptionToggle(builder, ::Tele::kOptionShowRegularGiftIds);
+ 	AddOptionToggle(builder, ::Tele::kOptionSeeTgButton);
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionNoCollectibleTooltip,
++		{ u"gift"_q, u"emoji status"_q });
+ 	AddSkip(builder);
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 4d782c2768cfaf84514c84251075082ff00f9267..e52b3ec4518a888bead22ae8da4c323e721a9664 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -54,6 +54,7 @@ const char kOptionPinSets[] = "tele-pin-sets";
+ const char kOptionShowGiftIds[] = "tele-show-gift-ids";
+ const char kOptionShowRegularGiftIds[] = "tele-show-regular-gift-ids";
+ const char kOptionSeeTgButton[] = "tele-seetg-button";
++const char kOptionNoCollectibleTooltip[] = "tele-no-collectible-tooltip";
+ const char kOptionPeerIdsWithoutSpaces[] = "tele-peer-ids-without-spaces";
+ const char kOptionBotApiPeerIds[] = "tele-bot-api-peer-ids";
+ const char kOptionShowDc[] = "tele-show-dc";
+@@ -431,6 +432,11 @@ base::options::toggle SeeTgButtonOption({
+ 	.description = "Opens the gift in the see.tg mini app.",
+ });
+ 
++base::options::toggle NoCollectibleTooltipOption({
++	.id = kOptionNoCollectibleTooltip,
++	.name = "No tooltip for collectible statuses",
++});
++
+ base::options::toggle PeerIdsWithoutSpacesOption({
+ 	.id = kOptionPeerIdsWithoutSpaces,
+ 	.name = "IDs without spaces",
+@@ -1209,6 +1215,10 @@ bool SeeTgButton() {
+ 	return SeeTgButtonOption.value();
+ }
+ 
++bool NoCollectibleTooltip() {
++	return NoCollectibleTooltipOption.value();
++}
++
+ bool PeerIdsWithoutSpaces() {
+ 	return PeerIdsWithoutSpacesOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 8cc90d310a8dfdb5238da81fb02982596ea4e2e0..6f96117b15c9922f3b0071ebcf32ff7353f17668 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -50,6 +50,7 @@ extern const char kOptionPinSets[];
+ extern const char kOptionShowGiftIds[];
+ extern const char kOptionShowRegularGiftIds[];
+ extern const char kOptionSeeTgButton[];
++extern const char kOptionNoCollectibleTooltip[];
+ extern const char kOptionPeerIdsWithoutSpaces[];
+ extern const char kOptionBotApiPeerIds[];
+ extern const char kOptionShowDc[];
+@@ -194,6 +195,7 @@ void SetLinkPreviews(const QString &value);
+ [[nodiscard]] bool ShowGiftIds();
+ [[nodiscard]] bool ShowRegularGiftIds();
+ [[nodiscard]] bool SeeTgButton();
++[[nodiscard]] bool NoCollectibleTooltip();
+ [[nodiscard]] bool PeerIdsWithoutSpaces();
+ [[nodiscard]] bool BotApiPeerIds();
+ [[nodiscard]] rpl::producer<> PeerIdFormatChanges();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index cedc551f72a2de890188335b1dfe66c9a46c839e..9e06e370c295c4dac4d7b244f1f9f1f03e11f152 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -131,6 +131,7 @@ struct Spec {
+ 		Toggle(kOptionShowGiftIds),
+ 		Toggle(kOptionShowRegularGiftIds),
+ 		Toggle(kOptionSeeTgButton),
++		Toggle(kOptionNoCollectibleTooltip),
+ 		Toggle(Info::Profile::kOptionShowPeerIdBelowAbout),
+ 		Toggle(kOptionPeerIdsWithoutSpaces),
+ 		Toggle(kOptionBotApiPeerIds),

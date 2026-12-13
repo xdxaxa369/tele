@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Mon, 7 Dec 2026 17:25:54 +0300
+Subject: [PATCH] feat: what's new shows each setting as an inline button
+
+---
+ Telegram/SourceFiles/tele/tele_changelog.cpp | 45 +++++++++++++++++---
+ 1 file changed, 38 insertions(+), 7 deletions(-)
+
+diff --git a/Telegram/SourceFiles/tele/tele_changelog.cpp b/Telegram/SourceFiles/tele/tele_changelog.cpp
+index 6537fef87b24f75b5d7ad3fb7b4b4b380af54284..ae00a002a8a2dbfc762950a794b4116af21fba43 100644
+--- a/Telegram/SourceFiles/tele/tele_changelog.cpp
++++ b/Telegram/SourceFiles/tele/tele_changelog.cpp
+@@ -5,6 +5,7 @@
+ #include "core/version.h"
+ #include "data/data_session.h"
+ #include "iv/iv_rich_page.h"
++#include "iv/markdown/iv_markdown_prepare_serialize.h"
+ #include "lang/lang_keys.h"
+ #include "main/main_account.h"
+ #include "main/main_domain.h"
+@@ -285,16 +286,44 @@ void AddButtons(ChangelogMessage &message, const Notes &notes) {
+ 	}
+ }
+ 
++void AppendUrlButton(
++		TextWithEntities &text,
++		const QString &label,
++		const QString &url) {
++	const auto data = Iv::Markdown::SerializeInlineTextObjectEntity({
++		.kind = Iv::Markdown::InlineTextObjectKind::Button,
++		.data = Iv::Markdown::InlineTextObjectButtonData{
++			.label = { label },
++			.data = url.toUtf8(),
++			.type = HistoryMessageMarkupButton::Type::Url,
++		},
++	});
++	if (data.isEmpty()) {
++		text.append(Ui::Text::Link(label, url));
++		return;
++	}
++	const auto from = int(text.text.size());
++	text.append(QChar::ObjectReplacementCharacter);
++	text.entities.push_back(
++		EntityInText(EntityType::CustomEmoji, from, 1, data));
++}
++
+ [[nodiscard]] TextWithEntities EntryText(
+ 		const Entry &entry,
+-		const ::Settings::TeleWhereLink &whereLink) {
++		const ::Settings::TeleWhereLink &whereLink,
++		bool buttons) {
+ 	auto result = TextWithEntities{ Lower(entry.text) };
+ 	if (!entry.where.isEmpty()) {
+-		auto where = Ui::Text::Italic(Lower(entry.where));
++		const auto where = Lower(entry.where);
+ 		const auto link = whereLink(entry.options, entry.where);
+-		result.append('\n').append(link.isEmpty()
+-			? std::move(where)
+-			: Ui::Text::Link(std::move(where), link));
++		result.append('\n');
++		if (link.isEmpty()) {
++			result.append(Ui::Text::Italic(where));
++		} else if (buttons) {
++			AppendUrlButton(result, where, link);
++		} else {
++			result.append(Ui::Text::Link(Ui::Text::Italic(where), link));
++		}
+ 	}
+ 	return result;
+ }
+@@ -331,7 +360,7 @@ void AddButtons(ChangelogMessage &message, const Notes &notes) {
+ 		list.listItems.reserve(group.entries.size());
+ 		for (const auto &entry : group.entries) {
+ 			auto item = Iv::RichPage::ListItem();
+-			item.text.text = EntryText(entry, whereLink);
++			item.text.text = EntryText(entry, whereLink, true);
+ 			list.listItems.push_back(std::move(item));
+ 		}
+ 		blocks.push_back(std::move(list));
+@@ -351,7 +380,8 @@ void AddButtons(ChangelogMessage &message, const Notes &notes) {
+ 		result.append(Ui::Text::Bold(Lower(group.name))).append('\n');
+ 	}
+ 	for (const auto &entry : group.entries) {
+-		result.append(Ui::kQBullet + ' ').append(EntryText(entry, whereLink));
++		result.append(Ui::kQBullet + ' ').append(
++			EntryText(entry, whereLink, false));
+ 		result.append('\n');
+ 	}
+ 	return result;
+@@ -452,6 +482,7 @@ void Store(Key key) {
+ 	SetChangelogAccounts(SerializeAccounts(accounts));
+ }
+ 
++
+ Changelog::Changelog()
+ : QObject(QCoreApplication::instance()) {
+ 	const auto domain = &Core::App().domain();

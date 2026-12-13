@@ -1,0 +1,317 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 30 Sep 2026 03:33:46 +0300
+Subject: [PATCH] fix: count typed emoji in recent emoji
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ Telegram/SourceFiles/api/api_bot.cpp          |   2 +
+ Telegram/SourceFiles/api/api_sending.cpp      |   3 +
+ Telegram/SourceFiles/apiwrap.cpp              |   3 +
+ Telegram/SourceFiles/core/core_settings.cpp   |   2 +
+ .../SourceFiles/tele/tele_recent_emoji.cpp    | 149 ++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_recent_emoji.h |  30 ++++
+ 7 files changed, 191 insertions(+)
+ create mode 100644 Telegram/SourceFiles/tele/tele_recent_emoji.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_recent_emoji.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 6833cce047f84223ff0b48869b73201c4206f995..e51dcc2b03d5278cf6b894d18a8cf79bdd6d85d1 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3120,6 +3120,8 @@ PRIVATE
+     tele/tele_protected.h
+     tele/tele_punctual_scheduled.cpp
+     tele/tele_punctual_scheduled.h
++    tele/tele_recent_emoji.cpp
++    tele/tele_recent_emoji.h
+     tele/tele_rich_timestamps.cpp
+     tele/tele_rich_timestamps.h
+     tele/tele_screen_capture.cpp
+diff --git a/Telegram/SourceFiles/api/api_bot.cpp b/Telegram/SourceFiles/api/api_bot.cpp
+index 56c0c6600f0b9cc009bea490d89f617bf53849a8..673ccaed759913da3c73f12b2d38c737ffc50d37 100644
+--- a/Telegram/SourceFiles/api/api_bot.cpp
++++ b/Telegram/SourceFiles/api/api_bot.cpp
+@@ -44,6 +44,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ 
+ #include "styles/style_chat.h"
+ #include "styles/style_chat_helpers.h"
++#include "tele/tele_recent_emoji.h"
+ 
+ #include <QtCore/QDataStream>
+ #include <QtGui/QGuiApplication>
+@@ -334,6 +335,7 @@ void ActivateBotButton(ClickHandlerContext context, BotButtonLookup lookup) {
+ 		const auto replyTo = item->isRegular()
+ 			? item->fullId()
+ 			: FullMsgId();
++		const auto skipEmoji = Tele::SentEmojiSkip();
+ 		controller->content()->sendBotCommand({
+ 			.peer = item->history()->peer,
+ 			.command = QString(button->text),
+diff --git a/Telegram/SourceFiles/api/api_sending.cpp b/Telegram/SourceFiles/api/api_sending.cpp
+index 22697e0b9450654c2c7e8cf00c4e497815bc0a39..f5723909c1d5eef1cb89483ab056298a9f845465 100644
+--- a/Telegram/SourceFiles/api/api_sending.cpp
++++ b/Telegram/SourceFiles/api/api_sending.cpp
+@@ -42,6 +42,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_links.h"
+ #include "tele/tele_deleted_reply.h"
+ #include "tele/tele_username_aliases.h"
++#include "tele/tele_recent_emoji.h"
+ 
+ namespace Api {
+ namespace {
+@@ -215,6 +216,7 @@ void SendExistingMedia(
+ 	})) {
+ 		return;
+ 	}
++	Tele::CountSentEmoji(message.action.history, message.textWithTags);
+ 	Tele::QuoteDeletedCaption(message, media);
+ 	const auto history = message.action.history;
+ 	const auto peer = history->peer;
+@@ -745,6 +747,7 @@ void SendMusicSelection(
+ 	if (items.empty()) {
+ 		return;
+ 	}
++	Tele::CountSentEmoji(message.action.history, message.textWithTags);
+ 	Tele::QuoteDeletedCaption(message);
+ 
+ 	auto caption = TextWithEntities{
+diff --git a/Telegram/SourceFiles/apiwrap.cpp b/Telegram/SourceFiles/apiwrap.cpp
+index 1638ab864d624fd85c7529f3cf99f5ba34355412..9d8d3fc2ed0dce823d2052dea01db268453eb6c4 100644
+--- a/Telegram/SourceFiles/apiwrap.cpp
++++ b/Telegram/SourceFiles/apiwrap.cpp
+@@ -131,6 +131,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_protected.h"
+ #include "tele/tele_docked_media.h"
+ #include "tele/tele_bookmarks.h"
++#include "tele/tele_recent_emoji.h"
+ 
+ namespace {
+ 
+@@ -4617,6 +4618,7 @@ void ApiWrap::sendFiles(
+ 	if (Tele::CalcmulaFiles(list, type, album, action)) {
+ 		return;
+ 	}
++	Tele::CountSentEmoji(action.history, list);
+ 	Tele::QuoteDeletedFiles(list, action);
+ 	const auto &ephemeral = _session->ephemeralMessages();
+ 	if (album && !ephemeral.isEphemeralBotReply(action.replyTo.messageId)) {
+@@ -5043,6 +5045,7 @@ void ApiWrap::sendMessage(
+ 		}
+ 		return;
+ 	}
++	Tele::CountSentEmoji(message.action.history, message.textWithTags);
+ 	Tele::QuoteDeletedReply(message);
+ 	const auto history = message.action.history;
+ 	const auto peer = history->peer;
+diff --git a/Telegram/SourceFiles/core/core_settings.cpp b/Telegram/SourceFiles/core/core_settings.cpp
+index c37be1a851f5280b1ee25b83009618b5b945d1a4..8259ba656ed4ff9d1af061eb2bd8d6e5cf1f181b 100644
+--- a/Telegram/SourceFiles/core/core_settings.cpp
++++ b/Telegram/SourceFiles/core/core_settings.cpp
+@@ -20,6 +20,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/widgets/fields/input_field.h"
+ #include "webrtc/webrtc_device_common.h"
+ #include "window/section_widget.h"
++#include "tele/tele_recent_emoji.h"
+ 
+ namespace Core {
+ namespace {
+@@ -1706,6 +1707,7 @@ void Settings::resolveRecentEmoji() const {
+ }
+ 
+ void Settings::incrementRecentEmoji(RecentEmojiId id) {
++	Tele::RememberRecentEmoji(id);
+ 	resolveRecentEmoji();
+ 
+ 	if (const auto emoji = std::get_if<EmojiPtr>(&id.data)) {
+diff --git a/Telegram/SourceFiles/tele/tele_recent_emoji.cpp b/Telegram/SourceFiles/tele/tele_recent_emoji.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..4bfa1a7eb55909962a75bb643b8a282510b1a7ef
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_recent_emoji.cpp
+@@ -0,0 +1,149 @@
++#include "tele/tele_recent_emoji.h"
++
++#include "core/application.h"
++#include "core/core_settings.h"
++#include "data/data_document.h"
++#include "data/data_session.h"
++#include "data/stickers/data_custom_emoji.h"
++#include "history/history.h"
++#include "main/main_session.h"
++#include "ui/chat/attach/attach_prepare.h"
++#include "ui/emoji_config.h"
++#include "ui/text/text_entity.h"
++
++namespace Tele {
++namespace {
++
++using EmojiKey = std::variant<EmojiPtr, Core::RecentEmojiDocument>;
++
++struct CustomRange {
++	int from = 0;
++	int till = 0;
++	DocumentId id = 0;
++};
++
++base::flat_map<EmojiKey, int> Remembered;
++std::vector<Core::RecentEmojiId> LastCounted;
++bool LastCountedFresh = false;
++bool Counting = false;
++int Skipping = 0;
++
++[[nodiscard]] std::vector<CustomRange> CustomRanges(
++		const TextWithTags &text) {
++	auto result = std::vector<CustomRange>();
++	const auto entities = TextUtilities::ConvertTextTagsToEntities(
++		text.tags);
++	for (const auto &entity : entities) {
++		if (entity.type() != EntityType::CustomEmoji) {
++			continue;
++		}
++		result.push_back({
++			.from = entity.offset(),
++			.till = entity.offset() + entity.length(),
++			.id = Data::ParseCustomEmojiData(entity.data()),
++		});
++	}
++	ranges::sort(result, ranges::less(), &CustomRange::from);
++	return result;
++}
++
++[[nodiscard]] std::vector<Core::RecentEmojiId> Collect(
++		not_null<History*> history,
++		const TextWithTags &text) {
++	const auto session = &history->session();
++	const auto test = session->isTestMode();
++	const auto custom = CustomRanges(text);
++	auto result = std::vector<Core::RecentEmojiId>();
++	auto next = custom.begin();
++	auto position = 0;
++	auto length = 0;
++	const auto size = int(text.text.size());
++	while (position < size) {
++		while (next != custom.end() && next->till <= position) {
++			++next;
++		}
++		if (next != custom.end() && next->from <= position) {
++			const auto document = next->id
++				? session->data().document(next->id).get()
++				: nullptr;
++			if (document
++				&& (!document->isPremiumEmoji() || session->premium())) {
++				result.push_back({ Core::RecentEmojiDocument{
++					.id = next->id,
++					.test = test,
++				} });
++			}
++			position = next->till;
++			continue;
++		}
++		const auto view = QStringView(text.text).mid(position);
++		if (const auto emoji = Ui::Emoji::Find(view, &length)) {
++			result.push_back({ emoji });
++			position += length;
++		} else {
++			++position;
++		}
++	}
++	return result;
++}
++
++void Count(std::vector<Core::RecentEmojiId> &&ids) {
++	if (Skipping || ids.empty()) {
++		return;
++	} else if (LastCountedFresh && ids == LastCounted) {
++		return;
++	} else if (!LastCountedFresh) {
++		LastCountedFresh = true;
++		crl::on_main([] {
++			LastCountedFresh = false;
++			LastCounted.clear();
++		});
++	}
++	auto &settings = Core::App().settings();
++	Counting = true;
++	for (const auto &id : ids) {
++		const auto i = Remembered.find(id.data);
++		if (i != end(Remembered)) {
++			if (!--i->second) {
++				Remembered.erase(i);
++			}
++			continue;
++		}
++		settings.incrementRecentEmoji(id);
++	}
++	Counting = false;
++	LastCounted = std::move(ids);
++}
++
++} // namespace
++
++SentEmojiSkip::SentEmojiSkip() {
++	++Skipping;
++}
++
++SentEmojiSkip::~SentEmojiSkip() {
++	--Skipping;
++}
++
++void RememberRecentEmoji(const Core::RecentEmojiId &id) {
++	if (!Counting) {
++		++Remembered[id.data];
++	}
++}
++
++void CountSentEmoji(not_null<History*> history, const TextWithTags &text) {
++	Count(Collect(history, text));
++}
++
++void CountSentEmoji(
++		not_null<History*> history,
++		const Ui::PreparedList &list) {
++	auto ids = std::vector<Core::RecentEmojiId>();
++	for (const auto &file : list.files) {
++		auto caption = Collect(history, file.caption);
++		ids.insert(end(ids), begin(caption), end(caption));
++	}
++	Count(std::move(ids));
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_recent_emoji.h b/Telegram/SourceFiles/tele/tele_recent_emoji.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..7f19e01f82b44730211e0e5282ba5e581f38bc4c
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_recent_emoji.h
+@@ -0,0 +1,30 @@
++#pragma once
++
++class History;
++struct TextWithTags;
++
++namespace Core {
++struct RecentEmojiId;
++} // namespace Core
++
++namespace Ui {
++struct PreparedList;
++} // namespace Ui
++
++namespace Tele {
++
++class SentEmojiSkip final {
++public:
++	SentEmojiSkip();
++	SentEmojiSkip(const SentEmojiSkip &) = delete;
++	SentEmojiSkip &operator=(const SentEmojiSkip &) = delete;
++	~SentEmojiSkip();
++};
++
++void RememberRecentEmoji(const Core::RecentEmojiId &id);
++void CountSentEmoji(not_null<History*> history, const TextWithTags &text);
++void CountSentEmoji(
++	not_null<History*> history,
++	const Ui::PreparedList &list);
++
++} // namespace Tele

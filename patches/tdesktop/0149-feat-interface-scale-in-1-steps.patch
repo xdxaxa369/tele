@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 30 Sep 2026 05:43:13 +0300
+Subject: [PATCH] feat: interface scale in 1% steps
+
+---
+ .../SourceFiles/settings/sections/settings_main.cpp    |  3 ++-
+ Telegram/SourceFiles/settings/settings_tele.cpp        |  6 ++++++
+ Telegram/SourceFiles/tele/tele_options.cpp             | 10 ++++++++++
+ Telegram/SourceFiles/tele/tele_options.h               |  2 ++
+ Telegram/SourceFiles/tele/tele_settings_io.cpp         |  1 +
+ 5 files changed, 21 insertions(+), 1 deletion(-)
+
+diff --git a/Telegram/SourceFiles/settings/sections/settings_main.cpp b/Telegram/SourceFiles/settings/sections/settings_main.cpp
+index 9e3efd41d118702a5bd91d53fc373510e8987b2a..e2a7a6916b0f5641a67e9bbf22ef8c2d585ca746 100644
+--- a/Telegram/SourceFiles/settings/sections/settings_main.cpp
++++ b/Telegram/SourceFiles/settings/sections/settings_main.cpp
+@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "settings/sections/settings_main.h"
+ 
+ #include "tele/tele_account_badges.h"
++#include "tele/tele_options.h"
+ #include "api/api_cloud_password.h"
+ #include "api/api_credits.h"
+ #include "api/api_global_privacy.h"
+@@ -1090,7 +1091,7 @@ void SetupInterfaceScale(
+ 	const auto scaleMin = style::kScaleMin;
+ 	const auto scaleMax = style::MaxScaleForRatio(ratio);
+ 	const auto scaleConfig = cConfigScale();
+-	const auto step = 5;
++	const auto step = Tele::ScaleOnePercent() ? 1 : 5;
+ 	Assert(!((scaleMax - scaleMin) % step));
+ 	auto values = std::vector<int>();
+ 	for (auto i = scaleMin; i != scaleMax; i += step) {
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index c144864d9f21e56afb75a06d110d978c889e8d77..54149ecbb6904a5b8f9bf0ac1ae0f9534b2579e8 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -1959,6 +1959,12 @@ void FillInterface(SectionBuilder &builder) {
+ 		{},
+ 		::Tele::kOptionHideSimilar);
+ 	AddGroupDivider(builder);
++	AddGroupTitle(builder, u"Scale"_q);
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionScaleOnePercent,
++		{ u"zoom"_q, u"size"_q, u"interface"_q });
++	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Text"_q);
+ 	AddOptionToggle(builder, ::Tele::kOptionLowercase);
+ 	AddSkip(builder);
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index f84397062df97b94fbcd9119f51eb1a47d87242c..6af641cedba5da6a814cdb4e3b1059a557e02363 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -28,6 +28,7 @@ const char kOptionHideCalls[] = "tele-hide-calls";
+ const char kOptionCallButton[] = "tele-call-button";
+ const char kOptionGroupCallButton[] = "tele-group-call-button";
+ const char kOptionLowercase[] = "tele-lowercase";
++const char kOptionScaleOnePercent[] = "tele-scale-1";
+ const char kOptionHideSponsored[] = "tele-hide-sponsored";
+ const char kOptionHideProxySponsor[] = "tele-hide-proxy-sponsor";
+ const char kOptionNoLinkWarning[] = "tele-no-link-warning";
+@@ -259,6 +260,11 @@ base::options::toggle LowercaseOption({
+ 	.restartRequired = true,
+ });
+ 
++base::options::toggle ScaleOnePercentOption({
++	.id = kOptionScaleOnePercent,
++	.name = "Interface scale in 1% steps",
++});
++
+ base::options::toggle HideCallsOption({
+ 	.id = kOptionHideCalls,
+ });
+@@ -1044,6 +1050,10 @@ bool LowercaseStrings() {
+ 	return LowercaseOption.value();
+ }
+ 
++bool ScaleOnePercent() {
++	return ScaleOnePercentOption.value();
++}
++
+ QString CallButton() {
+ 	MigrateHideCalls();
+ 	return CallButtonOption.value();
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index dfec0714263d12714650d9285308f43cfba98081..9a3925fcb8539776cfd0b5b836f0ef8868d393fe 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -23,6 +23,7 @@ extern const char kOptionBubbleBadges[];
+ extern const char kOptionCallButton[];
+ extern const char kOptionGroupCallButton[];
+ extern const char kOptionLowercase[];
++extern const char kOptionScaleOnePercent[];
+ extern const char kOptionHideSponsored[];
+ extern const char kOptionHideProxySponsor[];
+ extern const char kOptionNoLinkWarning[];
+@@ -153,6 +154,7 @@ void SetKnownSettings(const QString &value);
+ [[nodiscard]] bool GroupQuickReplies();
+ [[nodiscard]] bool BubbleBadges();
+ [[nodiscard]] bool LowercaseStrings();
++[[nodiscard]] bool ScaleOnePercent();
+ [[nodiscard]] QString CallButton();
+ void SetCallButton(const QString &value);
+ [[nodiscard]] rpl::producer<QString> CallButtonValue();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index abbfc14b6db331a8b555a27cecb7f0b13942bca0..0134f7b598d10a058b3ddbe80fcaa51f5fad4e4c 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -106,6 +106,7 @@ struct Spec {
+ 		Toggle(kOptionGroupQuickReplies),
+ 		Toggle(kOptionBubbleBadges),
+ 		Toggle(kOptionLowercase),
++		Toggle(kOptionScaleOnePercent),
+ 		Toggle(kOptionHideSponsored),
+ 		Toggle(kOptionHideProxySponsor),
+ 		Toggle(kOptionNoLinkWarning),

@@ -1,0 +1,166 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Fri, 11 Dec 2026 14:41:54 +0300
+Subject: [PATCH] feat: show the edit time on edited messages
+
+---
+ Telegram/Resources/tele/translations/ru.json  |  1 +
+ Telegram/Resources/tele/translations/uk.json  |  1 +
+ .../history/view/history_view_bottom_info.cpp |  3 +++
+ .../history/view/history_view_element.cpp     |  4 +++-
+ .../SourceFiles/settings/settings_tele.cpp    |  1 +
+ Telegram/SourceFiles/tele/tele_options.cpp    | 20 +++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_options.h      |  3 +++
+ .../SourceFiles/tele/tele_settings_io.cpp     |  1 +
+ 8 files changed, 33 insertions(+), 1 deletion(-)
+
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index 3d4f061c1254ba8092be3f5c149e797ab2844927..bed53acf2c174d7015e9710a654b234555e0e591 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -2088,6 +2088,7 @@
+ 		"Show seconds in message times": "Показывать секунды во времени сообщений",
+ 		"Show sticker captions": "Показывать подписи стикеров",
+ 		"Show tele": "Показать tele",
++		"Show the edit time on edited messages": "Показывать время правки у изменённых сообщений",
+ 		"Show the price": "Показывать цену",
+ 		"Show the start parameter": "Показывать параметр запуска",
+ 		"Show these days": "Показать эти дни",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index 913888f80298acc871b0416b41450b646ccb8148..ace66ef257ed3ae3b998f28e79170848e4bf6b1d 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -2088,6 +2088,7 @@
+ 		"Show seconds in message times": "Показувати секунди в часі повідомлень",
+ 		"Show sticker captions": "Показувати підписи стікерів",
+ 		"Show tele": "Показати tele",
++		"Show the edit time on edited messages": "Показувати час редагування в змінених повідомленнях",
+ 		"Show the price": "Показувати ціну",
+ 		"Show the start parameter": "Показувати параметр запуску",
+ 		"Show these days": "Показати ці дні",
+diff --git a/Telegram/SourceFiles/history/view/history_view_bottom_info.cpp b/Telegram/SourceFiles/history/view/history_view_bottom_info.cpp
+index 36cfd16b38c010c7ed4b35a460c9b16a4d252685..165ea5a03090db2baf38dba182207308f5d34f91 100644
+--- a/Telegram/SourceFiles/history/view/history_view_bottom_info.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_bottom_info.cpp
+@@ -36,6 +36,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_bookmarks.h"
+ #include "tele/tele_deleted.h"
+ #include "tele/tele_failed_sends.h"
++#include "tele/tele_options.h"
+ #include "tele/tele_time.h"
+ 
+ #include "styles/style_chat.h"
+@@ -780,6 +781,8 @@ BottomInfo::Data BottomInfoDataFromMessage(not_null<Message*> message) {
+ 		if (item->history()->session().messagePrimaryEditedDate()) {
+ 			result.flags |= Flag::EditedPrimary;
+ 			result.editedDate = base::unixtime::parse(editedDate);
++		} else if (Tele::EditTime()) {
++			result.date = base::unixtime::parse(editedDate);
+ 		}
+ 	}
+ 	if (IsAnchoredEphemeral(item)) {
+diff --git a/Telegram/SourceFiles/history/view/history_view_element.cpp b/Telegram/SourceFiles/history/view/history_view_element.cpp
+index e3441ef63bf1961f9bcbed20a4f7684756a0399a..1df14d378dadefa72bddad2f597dcecdf871e951 100644
+--- a/Telegram/SourceFiles/history/view/history_view_element.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_element.cpp
+@@ -750,7 +750,9 @@ QString DateTooltipText(not_null<Element*> view) {
+ 	if (item->awaitingVideoProcessing()) {
+ 		dateText += '\n' + tr::lng_approximate_about(tr::now);
+ 	}
+-	if (const auto editedDate = view->displayedEditDate()) {
++	if (const auto editedDate = Tele::EditTime()
++		? TimeId(0)
++		: view->displayedEditDate()) {
+ 		dateText += '\n' + tr::lng_edited_date(
+ 			tr::now,
+ 			lt_date,
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index e145c176bab72614f02c819d9b1f7e7efb0e21b2..db9c0567df30c0c16e5f1d021535b76ed9ced8a6 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3419,6 +3419,7 @@ void FillMessages(SectionBuilder &builder) {
+ 	AddSkip(builder);
+ 	AddGroupTitle(builder, u"Messages"_q);
+ 	AddOptionToggle(builder, ::Tele::kOptionMessageSeconds);
++	AddOptionToggle(builder, ::Tele::kOptionEditTime, { u"edited"_q });
+ 	AddOptionToggle(builder, ::Tele::kOptionEditHistory);
+ 	AddOptionToggle(
+ 		builder,
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index da5d6eab7af24e7c1c746c6b65109c4513e93713..09c8ec7cd376c11efde94ad4d6f70c09b84eefc4 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -125,6 +125,7 @@ const char kOptionMergeIdDc[] = "tele-merge-id-dc";
+ const char kOptionMediaUploadDate[] = "tele-media-upload-date";
+ const char kOptionMessageIdMenu[] = "tele-message-id-menu";
+ const char kOptionShortMediaPosition[] = "tele-short-media-position";
++const char kOptionEditTime[] = "tele-edit-time";
+ const char kOptionHideIgnored[] = "tele-hide-ignored";
+ const char kOptionMuteIgnored[] = "tele-mute-ignored";
+ const char kOptionIgnoreInMenu[] = "tele-ignore-in-menu";
+@@ -1069,6 +1070,11 @@ base::options::toggle ShortMediaPositionOption({
+ 	.description = "Videos, music and voice messages over 10 seconds resume where you left off.",
+ });
+ 
++base::options::toggle EditTimeOption({
++	.id = kOptionEditTime,
++	.name = "Show the edit time on edited messages",
++});
++
+ });
+ 
+ base::options::toggle MessageSecondsOption({
+@@ -3130,6 +3136,20 @@ bool ShortMediaPosition() {
+ 	return ShortMediaPositionOption.value();
+ }
+ 
++bool EditTime() {
++	return EditTimeOption.value();
++}
++
++rpl::producer<bool> EditTimeValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(
++		EditTimeOption.changes()
++	) | rpl::map([] {
++		return EditTimeOption.value();
++	});
++}
++
+ 	});
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index d6263b6e90df6038de4dde36bbd60ea0e0f415cf..fd5b1001aea9cef1b00775f18102679848effd90 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -126,6 +126,7 @@ extern const char kOptionIgnoredUsers[];
+ extern const char kOptionHiddenWords[];
+ extern const char kOptionMessageSeconds[];
+ extern const char kOptionShortMediaPosition[];
++extern const char kOptionEditTime[];
+ extern const char kOptionEditHistory[];
+ extern const char kOptionEditHistoryPersist[];
+ extern const char kOptionReadLog[];
+@@ -488,6 +489,8 @@ void SetIgnoredList(const QString &value);
+ void SetHiddenWords(const QString &value);
+ [[nodiscard]] rpl::producer<QString> HiddenWordsValue();
+ [[nodiscard]] bool ShortMediaPosition();
++[[nodiscard]] bool EditTime();
++[[nodiscard]] rpl::producer<bool> EditTimeValue();
+ [[nodiscard]] bool MessageSeconds();
+ [[nodiscard]] rpl::producer<bool> MessageSecondsValue();
+ [[nodiscard]] bool EditHistory();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 66ceae7d1a8b1f3c40bcf2c7b4e044a0385eb46d..9066cc4886cfe021a399852207bf293919fbb4d8 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -243,6 +243,7 @@ struct Spec {
+ 		Toggle(kOptionIgnoreInMenu),
+ 		Toggle(kOptionMessageSeconds),
+ 		Toggle(kOptionShortMediaPosition),
++		Toggle(kOptionEditTime),
+ 		Toggle(kOptionEditHistory),
+ 		Toggle(kOptionEditHistoryPersist),
+ 		Toggle(kOptionReadLog),

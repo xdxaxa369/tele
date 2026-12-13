@@ -1,0 +1,1461 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 25 Nov 2026 07:43:42 +0300
+Subject: [PATCH] feat: merge consecutive messages
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ Telegram/Resources/tele/translations/ru.json  |  15 +
+ Telegram/Resources/tele/translations/uk.json  |  15 +
+ Telegram/SourceFiles/api/api_common.h         |   2 +
+ Telegram/SourceFiles/apiwrap.cpp              |   8 +
+ .../SourceFiles/history/history_widget.cpp    |   7 +-
+ .../history_view_compose_controls.cpp         |   5 +
+ .../view/history_view_chat_section.cpp        |   7 +-
+ Telegram/SourceFiles/menu/menu_send.cpp       |   4 +
+ Telegram/SourceFiles/menu/menu_send_details.h |   1 +
+ .../SourceFiles/settings/settings_tele.cpp    |  56 ++
+ .../SourceFiles/tele/tele_menu_registry.cpp   |   4 +
+ .../SourceFiles/tele/tele_merge_messages.cpp  | 707 ++++++++++++++++++
+ .../SourceFiles/tele/tele_merge_messages.h    |  44 ++
+ Telegram/SourceFiles/tele/tele_options.cpp    | 108 +++
+ Telegram/SourceFiles/tele/tele_options.h      |  14 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |  13 +
+ 17 files changed, 1010 insertions(+), 2 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_merge_messages.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_merge_messages.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index f6c1f08c9b0e8b4c1a91aa7d43661e0e3e566f26..a85b5b0f6788d2dab86974d90247bb49bc77f137 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3314,6 +3314,8 @@ PRIVATE
+     tele/tele_menu_layout.h
+     tele/tele_menu_registry.cpp
+     tele/tele_menu_registry.h
++    tele/tele_merge_messages.cpp
++    tele/tele_merge_messages.h
+     tele/tele_message_menu.cpp
+     tele/tele_message_menu.h
+     tele/tele_mtp_console.cpp
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index fd4cec9f42b6743908c26d9afca37b01a8c7c2b8..90e960f043bb6c10e93d8c72351a2c3d9e97ab2a 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -442,13 +442,18 @@
+ 		"1 GIF": "1 GIF",
+ 		"1 day": "1 день",
+ 		"1 in %1": "1 из %1",
++		"1 minute": "1 минута",
++		"10 minutes": "10 минут",
+ 		"10000 messages per HTML file instead of 1000, files downloaded in 1 MB parts.": "10000 сообщений в HTML-файле вместо 1000, файлы скачиваются частями по 1 МБ.",
+ 		"128 kbps instead of 32, so voice messages are 4 times bigger.": "128 кбит/с вместо 32, поэтому голосовые сообщения весят в 4 раза больше.",
+ 		"13 px on the sides and 7 on top, like older Telegram Desktop.": "13 px по бокам и 7 сверху, как в старом Telegram Desktop.",
++		"2 minutes": "2 минуты",
+ 		"2 spaces": "2 пробела",
+ 		"256x256 px instead of 380x480.": "256x256 px вместо 380x480.",
+ 		"30 days": "30 дней",
++		"30 seconds": "30 секунд",
+ 		"4 spaces": "4 пробела",
++		"5 minutes": "5 минут",
+ 		"7 days": "7 дней",
+ 		": %1x%2 is over 100 megapixels": ": %1x%2 больше 100 мегапикселей",
+ 		": a path is a string": ": путь должен быть строкой",
+@@ -492,6 +497,7 @@
+ 		"A list of tele toasts, rate limits and server notices, opened from the main menu.": "Список всплывающих уведомлений tele, лимитов запросов и уведомлений сервера, открывается из главного меню.",
+ 		"A live template, empty hides the label.": "Шаблон обновляется на лету, пустой скрывает надпись.",
+ 		"A message that is exactly /name sends that quick reply.": "Если сообщение — ровно /name, отправится этот быстрый ответ.",
++		"A new message is added to your last one by editing it, so it doesn't notify.": "Новое сообщение дописывается в ваше последнее через редактирование, поэтому уведомления не будет.",
+ 		"A program missing on this computer won't open anything.": "Программа, которой нет на этом компьютере, ничего не откроет.",
+ 		"A regular gift: backdrops and symbols come from %1. ": "Обычный подарок: фоны и узоры берутся из %1. ",
+ 		"A regular gift: backdrops and symbols come from every collection. ": "Обычный подарок: фоны и узоры берутся из всех коллекций. ",
+@@ -601,6 +607,7 @@
+ 		"Bigger video messages while playing": "Крупные видеосообщения при воспроизведении",
+ 		"Bigger, faster chat export": "Быстрый экспорт чатов большими файлами",
+ 		"Binary": "Binary",
++		"Blank line": "Пустая строка",
+ 		"Blank name, has a username": "Пустое имя, есть имя пользователя",
+ 		"Blank name, no username": "Пустое имя, без имени пользователя",
+ 		"Bluesky": "Bluesky",
+@@ -865,6 +872,7 @@
+ 		"Couldn't upload %1: %2": "Не удалось загрузить %1: %2",
+ 		"Couldn't upload the file: %1": "Не удалось загрузить файл: %1",
+ 		"Couldn't write the file.": "Не удалось записать файл.",
++		"Counted from the last added part.": "Отсчитывается от последней добавленной части.",
+ 		"Counts down Telegram's waits when you send, react, join, search or pay too fast, with a bar above the chat list from a minute.": "Показывает обратный отсчёт ограничений Telegram, когда вы слишком часто отправляете, реагируете, вступаете, ищете или платите. Если ждать минуту и дольше, над списком чатов появляется полоса.",
+ 		"Cover": "Обложка",
+ 		"Covers collectible gifts only.": "Только для коллекционных подарков.",
+@@ -884,6 +892,7 @@
+ 		"Custom app": "Своё приложение",
+ 		"Custom icons and programs picked to open links.": "Свои значки и программы, выбранные для открытия ссылок.",
+ 		"Custom names": "Свои имена",
++		"Custom separator": "Свой разделитель",
+ 		"Custom subtitle": "Свой подзаголовок",
+ 		"Custom text": "Свой текст",
+ 		"Cut": "Вырезать",
+@@ -1359,6 +1368,8 @@
+ 		"Mentions of it open this profile, only you see it.": "Упоминания этого псевдонима открывают профиль; виден он только вам.",
+ 		"Menu items": "Пункты меню",
+ 		"Menus": "Меню",
++		"Merge consecutive messages": "Объединять сообщения подряд",
++		"Merge within": "Объединять в течение",
+ 		"Message": "Сообщение",
+ 		"Message ID": "ID сообщения",
+ 		"Message ID copied to clipboard.": "ID сообщения скопирован в буфер обмена.",
+@@ -1422,6 +1433,7 @@
+ 		"Never open web apps in fullscreen": "Не открывать мини-приложения на весь экран",
+ 		"New grants:": "Новые разрешения:",
+ 		"New in %1": "Новое в %1",
++		"New line": "Новая строка",
+ 		"New pages": "Новые страницы",
+ 		"New password": "Новый пароль",
+ 		"New rule": "Новое правило",
+@@ -1918,6 +1930,7 @@
+ 		"Send any request as you, except dangerous ones.": "Отправлять любые запросы от вашего имени, кроме опасных.",
+ 		"Send as GIF": "Отправить как GIF",
+ 		"Send as GIF or video": "Отправить как GIF или видео",
++		"Send as new message": "Отправить новым сообщением",
+ 		"Send as text": "Отправить как текст",
+ 		"Send as video": "Отправить как видео",
+ 		"Send as voice message": "Отправить как голосовое сообщение",
+@@ -2033,6 +2046,7 @@
+ 		"Some of them need a restart.": "Некоторые из них требуют перезапуска.",
+ 		"Sort: %1": "Сортировка: %1",
+ 		"Source of checkmarks and custom verification, empty turns it off.": "Сервер галочек и особых значков верификации; оставьте пустым, чтобы отключить.",
++		"Space": "Пробел",
+ 		"Space or Enter opens it again. Nothing is bought: rarity decides the result.": "Пробел или Enter — открыть ещё раз. Ничего не покупается: результат зависит от редкости.",
+ 		"Speed": "Скорость",
+ 		"Spoilers": "Спойлеры",
+@@ -2694,6 +2708,7 @@
+ 		"multiple accounts": "несколько аккаунтов",
+ 		"mute,silent,online_notify,peek_last_seen,ghost,|,info,secret_start,create_topic,view_as_topics,jump_first,bookmarks,deleted,pinned_bar,discussion,direct_messages,translate,|,[For me#forme:alias,local_name,hidden_words,background,download_folder],|,manage,manage_topic,boost,story_archive,create_poll,create_todo,theme,export,no_forwards,support_info,close_topic,|,report,remove_mine,clear_history,delete_chat,leave,kept_delete_chat,delete_topic,kept_delete_topic,|,[Tools#tools:view_as_tl,mtp_inspector]": "mute,silent,online_notify,peek_last_seen,ghost,|,info,secret_start,create_topic,view_as_topics,jump_first,bookmarks,deleted,pinned_bar,discussion,direct_messages,translate,|,[For me#forme:alias,local_name,hidden_words,background,download_folder],|,manage,manage_topic,boost,story_archive,create_poll,create_todo,theme,export,no_forwards,support_info,close_topic,|,report,remove_mine,clear_history,delete_chat,leave,kept_delete_chat,delete_topic,kept_delete_topic,|,[Tools#tools:view_as_tl,mtp_inspector]",
+ 		"network error: %1": "ошибка сети: %1",
++		"new line": "новая строка",
+ 		"next() was called after the request was answered": "next() вызван после ответа на запрос",
+ 		"no \"tgs\": 1 key": "нет ключа \"tgs\": 1",
+ 		"no %1 encoder": "no %1 encoder",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index d41202922e508189b21d901045831e897002d409..b7cb70b4f98adb20d54ee86a0d9c8506c230737b 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -442,13 +442,18 @@
+ 		"1 GIF": "1 GIF",
+ 		"1 day": "1 день",
+ 		"1 in %1": "1 з %1",
++		"1 minute": "1 хвилина",
++		"10 minutes": "10 хвилин",
+ 		"10000 messages per HTML file instead of 1000, files downloaded in 1 MB parts.": "10000 повідомлень у HTML-файлі замість 1000, файли завантажуються частинами по 1 МБ.",
+ 		"128 kbps instead of 32, so voice messages are 4 times bigger.": "128 кбіт/с замість 32, тому голосові повідомлення вчетверо більші.",
+ 		"13 px on the sides and 7 on top, like older Telegram Desktop.": "13 px з боків і 7 зверху, як у старих версіях Telegram Desktop.",
++		"2 minutes": "2 хвилини",
+ 		"2 spaces": "2 пробіли",
+ 		"256x256 px instead of 380x480.": "256x256 px замість 380x480.",
+ 		"30 days": "30 днів",
++		"30 seconds": "30 секунд",
+ 		"4 spaces": "4 пробіли",
++		"5 minutes": "5 хвилин",
+ 		"7 days": "7 днів",
+ 		": %1x%2 is over 100 megapixels": ": %1x%2 — понад 100 мегапікселів",
+ 		": a path is a string": ": шлях має бути рядком",
+@@ -492,6 +497,7 @@
+ 		"A list of tele toasts, rate limits and server notices, opened from the main menu.": "Список спливних повідомлень tele, лімітів запитів і повідомлень сервера, відкривається з головного меню.",
+ 		"A live template, empty hides the label.": "Живий шаблон; якщо він порожній, напис приховано.",
+ 		"A message that is exactly /name sends that quick reply.": "Повідомлення, що складається лише з /name, надсилає цю швидку відповідь.",
++		"A new message is added to your last one by editing it, so it doesn't notify.": "Нове повідомлення дописується до вашого останнього через редагування, тож сповіщення не буде.",
+ 		"A program missing on this computer won't open anything.": "Програма, якої немає на цьому комп'ютері, нічого не відкриє.",
+ 		"A regular gift: backdrops and symbols come from %1. ": "Звичайний подарунок: фони та візерунки беруться з %1. ",
+ 		"A regular gift: backdrops and symbols come from every collection. ": "Звичайний подарунок: фони та візерунки беруться з усіх колекцій. ",
+@@ -601,6 +607,7 @@
+ 		"Bigger video messages while playing": "Більші відеоповідомлення під час відтворення",
+ 		"Bigger, faster chat export": "Більший і швидший експорт чатів",
+ 		"Binary": "Binary",
++		"Blank line": "Порожній рядок",
+ 		"Blank name, has a username": "Порожнє ім'я, є ім'я користувача",
+ 		"Blank name, no username": "Порожнє ім'я, без імені користувача",
+ 		"Bluesky": "Bluesky",
+@@ -865,6 +872,7 @@
+ 		"Couldn't upload %1: %2": "Не вдалося завантажити %1: %2",
+ 		"Couldn't upload the file: %1": "Не вдалося завантажити файл: %1",
+ 		"Couldn't write the file.": "Не вдалося записати файл.",
++		"Counted from the last added part.": "Відлічується від останньої доданої частини.",
+ 		"Counts down Telegram's waits when you send, react, join, search or pay too fast, with a bar above the chat list from a minute.": "Відлічує очікування Telegram, коли ви надто швидко надсилаєте, реагуєте, вступаєте, шукаєте або платите; від хвилини — смугою над списком чатів.",
+ 		"Cover": "Обкладинка",
+ 		"Covers collectible gifts only.": "Лише для колекційних подарунків.",
+@@ -884,6 +892,7 @@
+ 		"Custom app": "Власний застосунок",
+ 		"Custom icons and programs picked to open links.": "Власні значки та програми, вибрані для відкриття посилань.",
+ 		"Custom names": "Імена для мене",
++		"Custom separator": "Власний роздільник",
+ 		"Custom subtitle": "Власний підзаголовок",
+ 		"Custom text": "Власний текст",
+ 		"Cut": "Вирізати",
+@@ -1359,6 +1368,8 @@
+ 		"Mentions of it open this profile, only you see it.": "Згадки з ним відкривають цей профіль; бачите його лише ви.",
+ 		"Menu items": "Пункти меню",
+ 		"Menus": "Меню",
++		"Merge consecutive messages": "Об'єднувати повідомлення поспіль",
++		"Merge within": "Об'єднувати протягом",
+ 		"Message": "Повідомлення",
+ 		"Message ID": "ID повідомлення",
+ 		"Message ID copied to clipboard.": "ID повідомлення скопійовано в буфер обміну.",
+@@ -1422,6 +1433,7 @@
+ 		"Never open web apps in fullscreen": "Не відкривати міні-застосунки на весь екран",
+ 		"New grants:": "Нові дозволи:",
+ 		"New in %1": "Нове в %1",
++		"New line": "Новий рядок",
+ 		"New pages": "Нові сторінки",
+ 		"New password": "Новий пароль",
+ 		"New rule": "Нове правило",
+@@ -1918,6 +1930,7 @@
+ 		"Send any request as you, except dangerous ones.": "Надсилати будь-які запити від вашого імені, крім небезпечних.",
+ 		"Send as GIF": "Надіслати як GIF",
+ 		"Send as GIF or video": "Надіслати як GIF або відео",
++		"Send as new message": "Надіслати новим повідомленням",
+ 		"Send as text": "Надіслати як текст",
+ 		"Send as video": "Надіслати як відео",
+ 		"Send as voice message": "Надіслати як голосове повідомлення",
+@@ -2033,6 +2046,7 @@
+ 		"Some of them need a restart.": "Деякі з них потребують перезапуску.",
+ 		"Sort: %1": "Сортування: %1",
+ 		"Source of checkmarks and custom verification, empty turns it off.": "Джерело галочок і власної верифікації; порожнє поле вимикає їх.",
++		"Space": "Пробіл",
+ 		"Space or Enter opens it again. Nothing is bought: rarity decides the result.": "Space або Enter — відкрити знову. Нічого не купується: результат вирішує рідкість.",
+ 		"Speed": "Швидкість",
+ 		"Spoilers": "Спойлери",
+@@ -2694,6 +2708,7 @@
+ 		"multiple accounts": "кілька акаунтів",
+ 		"mute,silent,online_notify,peek_last_seen,ghost,|,info,secret_start,create_topic,view_as_topics,jump_first,bookmarks,deleted,pinned_bar,discussion,direct_messages,translate,|,[For me#forme:alias,local_name,hidden_words,background,download_folder],|,manage,manage_topic,boost,story_archive,create_poll,create_todo,theme,export,no_forwards,support_info,close_topic,|,report,remove_mine,clear_history,delete_chat,leave,kept_delete_chat,delete_topic,kept_delete_topic,|,[Tools#tools:view_as_tl,mtp_inspector]": "mute,silent,online_notify,peek_last_seen,ghost,|,info,secret_start,create_topic,view_as_topics,jump_first,bookmarks,deleted,pinned_bar,discussion,direct_messages,translate,|,[For me#forme:alias,local_name,hidden_words,background,download_folder],|,manage,manage_topic,boost,story_archive,create_poll,create_todo,theme,export,no_forwards,support_info,close_topic,|,report,remove_mine,clear_history,delete_chat,leave,kept_delete_chat,delete_topic,kept_delete_topic,|,[Tools#tools:view_as_tl,mtp_inspector]",
+ 		"network error: %1": "помилка мережі: %1",
++		"new line": "новий рядок",
+ 		"next() was called after the request was answered": "next() викликано після відповіді на запит",
+ 		"no \"tgs\": 1 key": "немає ключа \"tgs\": 1",
+ 		"no %1 encoder": "no %1 encoder",
+diff --git a/Telegram/SourceFiles/api/api_common.h b/Telegram/SourceFiles/api/api_common.h
+index 80eac7abbe74f478ea6ec1075f38ed91c221f050..0ac83f9df057cf93c628b4669131bc93659c9ad7 100644
+--- a/Telegram/SourceFiles/api/api_common.h
++++ b/Telegram/SourceFiles/api/api_common.h
+@@ -40,6 +40,8 @@ struct SendOptions {
+ 	bool welcomeTemplate = false;
+ 	bool fromStickerSet = false;
+ 	bool teleWithSound = false;
++	bool teleMerge = false;
++	bool teleNoMerge = false;
+ 	crl::time ttlSeconds = 0;
+ 	SuggestOptions suggest;
+ 
+diff --git a/Telegram/SourceFiles/apiwrap.cpp b/Telegram/SourceFiles/apiwrap.cpp
+index 179ba966c69389f0529c9300db5ad56a30617312..0891e356de40574178239098d550715a3c4538b3 100644
+--- a/Telegram/SourceFiles/apiwrap.cpp
++++ b/Telegram/SourceFiles/apiwrap.cpp
+@@ -125,6 +125,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_ghost.h"
+ #include "tele/tele_inline_via.h"
+ #include "tele/tele_calcmula.h"
++#include "tele/tele_merge_messages.h"
+ #include "tele/tele_changelog_chat.h"
+ #include "tele/tele_links.h"
+ #include "tele/tele_local_drafts.h"
+@@ -5071,6 +5072,8 @@ void ApiWrap::sendMessage(
+ 			finished(true);
+ 		}
+ 		return;
++	} else if (Tele::MergeResending()) {
++		// The text already went through the hooks below.
+ 	} else if (Tele::Scripting::InterceptSendMessage(
+ 			_session,
+ 			message,
+@@ -5084,6 +5087,11 @@ void ApiWrap::sendMessage(
+ 			finished(true);
+ 		}
+ 		return;
++	} else if (Tele::MergeIntoLastMessage(message)) {
++		if (finished) {
++			finished(true);
++		}
++		return;
+ 	}
+ 	Tele::CountSentEmoji(message.action.history, message.textWithTags);
+ 	Tele::QuoteDeletedReply(message);
+diff --git a/Telegram/SourceFiles/history/history_widget.cpp b/Telegram/SourceFiles/history/history_widget.cpp
+index 3c670f0c191a72659411a9fd16f2745ef4b76db7..3e50cd50a6dd715f6cf597c552503d76143e7eab 100644
+--- a/Telegram/SourceFiles/history/history_widget.cpp
++++ b/Telegram/SourceFiles/history/history_widget.cpp
+@@ -186,6 +186,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_link_previews.h"
+ #include "tele/tele_live_markdown.h"
+ #include "tele/tele_translate_out.h"
++#include "tele/tele_merge_messages.h"
+ #include "tele/tele_calls.h"
+ #include "tele/tele_start_param.h"
+ #include "tele/tele_confirm_send.h"
+@@ -6491,6 +6492,7 @@ void HistoryWidget::sendTextWithTags(
+ 	}
+ 
+ 	auto message = Api::MessageToSend(prepareSendAction(options));
++	message.action.options.teleMerge = true;
+ 	message.textWithTags = textWithTags;
+ 	if (useWebPageDraft && _preview) {
+ 		message.webPage = _preview->draft();
+@@ -6520,7 +6522,9 @@ void HistoryWidget::sendTextWithTags(
+ 	const auto hasText = !message.textWithTags.text.trimmed().isEmpty();
+ 
+ 	auto wasScrollBottom = std::optional<int>();
+-	if (hasText && message.webPage.url.isEmpty()) {
++	if (hasText
++		&& message.webPage.url.isEmpty()
++		&& !Tele::WouldMerge(message)) {
+ 		auto from = Ui::PrepareTextSending(
+ 			_field,
+ 			textWithTags,
+@@ -6698,6 +6702,7 @@ SendMenu::Details HistoryWidget::sendButtonMenuDetails() const {
+ 	Tele::ComposeDockedMenu(_teleDocked.get(), result);
+ 	Tele::CalcmulaMenu(_field.data(), result);
+ 	Tele::TranslateOutMenu(_field.data(), result);
++	Tele::MergeMenu(_history, MsgId(), result);
+ 	return result;
+ }
+ 
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
+index 1b8b1dbddae5513b3f7957b18838c28277ea57fd..30a997d513382e879cbcaec22c163c76749a7eb7 100644
+--- a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
++++ b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
+@@ -122,6 +122,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_link_previews.h"
+ #include "tele/tele_live_markdown.h"
+ #include "tele/tele_translate_out.h"
++#include "tele/tele_merge_messages.h"
+ #include "tele/tele_deleted_reply.h"
+ #include "tele/tele_rich_quote.h"
+ #include "tele/tele_confirm_send.h"
+@@ -5504,6 +5505,10 @@ SendMenu::Details ComposeControls::sendButtonMenuDetails() const {
+ 	Tele::ComposeDockedMenu(_teleDocked.get(), result);
+ 	Tele::CalcmulaMenu(_field, result);
+ 	Tele::TranslateOutMenu(_field, result);
++	Tele::MergeMenu(
++		(_mode == Mode::Normal) ? _history : nullptr,
++		_topicRootId,
++		result);
+ 	return result;
+ }
+ 
+diff --git a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp b/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
+index 67f5d7dfb149ab1b75704c2aeb1231275e3bfa4c..af1574c868e48e0b70bd1cb4bd8fcd0885b6da66 100644
+--- a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
+@@ -136,6 +136,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_rich_quote.h"
+ #include "tele/tele_field_resize.h"
+ #include "tele/tele_kept_chats.h"
++#include "tele/tele_merge_messages.h"
+ #include "tele/tele_silent.h"
+ #include "tele/tele_sticker_captions.h"
+ #include "tele/tele_options.h"
+@@ -2821,6 +2822,7 @@ void ChatWidget::sendTextWithTags(
+ 	}
+ 
+ 	auto message = Api::MessageToSend(prepareSendAction(options));
++	message.action.options.teleMerge = true;
+ 	message.textWithTags = textWithTags;
+ 	if (useCurrentWebPageDraft) {
+ 		message.webPage = _composeControls->webPageDraft();
+@@ -2871,7 +2873,10 @@ void ChatWidget::sendTextWithTags(
+ 
+ 	const auto field = _composeControls->fieldForMention();
+ 	auto wasScrollBottom = std::optional<int>();
+-	if (field && hasText && message.webPage.url.isEmpty()) {
++	if (field
++		&& hasText
++		&& message.webPage.url.isEmpty()
++		&& !Tele::WouldMerge(message)) {
+ 		auto from = Ui::PrepareTextSending(
+ 			field,
+ 			textWithTags,
+diff --git a/Telegram/SourceFiles/menu/menu_send.cpp b/Telegram/SourceFiles/menu/menu_send.cpp
+index 7cac5e260aa6785f88b543710e9d04fa8df46eaa..88ccd84b903551d5450741a213588dabff6ed245 100644
+--- a/Telegram/SourceFiles/menu/menu_send.cpp
++++ b/Telegram/SourceFiles/menu/menu_send.cpp
+@@ -52,6 +52,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/ui_utility.h"
+ #include "tele/tele_ghost.h"
+ #include "tele/tele_menu_apply.h"
++#include "tele/tele_merge_messages.h"
+ #include "tele/tele_silent.h"
+ #include "window/themes/window_theme.h"
+ #include "window/section_widget.h"
+@@ -847,6 +848,9 @@ FillMenuResult FillSendMenu(
+ 			[=] { action({ .type = ActionType::ReplyToForward }, details); },
+ 			&icons.menuReply);
+ 	}
++	Tele::AddSendAsNewMessage(menu, details, [=](Api::SendOptions options) {
++		action({ options }, details);
++	});
+ 
+ 	if ((type != Type::Disabled)
+ 		&& ((details.spoiler != SpoilerState::None)
+diff --git a/Telegram/SourceFiles/menu/menu_send_details.h b/Telegram/SourceFiles/menu/menu_send_details.h
+index 26f1a8b0fc5f98cc92324c80dbfc5fc3e0f3bb10..7786d389616aeec1e46a80639ad46f36da24d1bf 100644
+--- a/Telegram/SourceFiles/menu/menu_send_details.h
++++ b/Telegram/SourceFiles/menu/menu_send_details.h
+@@ -77,6 +77,7 @@ struct Details {
+ 	std::optional<bool> silentByDefault;
+ 	Fn<void(not_null<Ui::PopupMenu*>)> teleMenu;
+ 	bool teleSilent = false;
++	bool teleNoMerge = false;
+ };
+ 
+ } // namespace SendMenu
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 43de50ba75fb48b486f6067ddfcdd213a979e51f..12e0ee5228be2324583cb13e8b8ab8a1bc69c540 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -50,6 +50,7 @@
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_menu_editor.h"
+ #include "tele/tele_menu_registry.h"
++#include "tele/tele_merge_messages.h"
+ #include "tele/tele_mtp_console.h"
+ #include "tele/tele_mtp_inspector.h"
+ #include "tele/tele_mtp_log.h"
+@@ -3253,6 +3254,38 @@ void AddSavedHistory(SectionBuilder &builder) {
+ 	});
+ }
+ 
++void AddMergeSeparator(SectionBuilder &builder) {
++	const auto &option = base::options::lookup<QString>(
++		::Tele::kOptionMergeSeparator);
++	const auto controller = builder.controller();
++	const auto name = ::Tele::Lower(option.name());
++	WithParent(builder, option.id(), name, ::Tele::kOptionMergeMessages, [&] {
++		const auto button = AddButton(builder, {
++			.id = option.id(),
++			.title = rpl::single(name),
++			.st = &st::settingsButtonNoIcon,
++			.label = rpl::combine(
++				::Tele::MergeSeparatorValue(),
++				::Tele::MergeCustomSeparatorValue()
++			) | rpl::map([](const QString &separator, const QString &custom) {
++				return ::Tele::MergeSeparatorLabel(separator, custom);
++			}),
++			.onClick = [=] {
++				controller->show(Box(::Tele::MergeSeparatorBox));
++			},
++			.keywords = {
++				u"delimiter"_q,
++				u"new line"_q,
++				u"space"_q,
++				option.name(),
++			},
++		});
++		if (button) {
++			SetupLink(button, option.id());
++		}
++	});
++}
++
+ void FillMessages(SectionBuilder &builder) {
+ 	AddSkip(builder);
+ 	AddGroupTitle(builder, u"Messages"_q);
+@@ -3435,6 +3468,29 @@ void FillMessages(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionCycleCodeFormatting,
+ 		{ u"monospace"_q, u"pre"_q, u"ctrl+shift+m"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionMergeMessages,
++		{ u"edit"_q, u"combine"_q, u"join"_q, u"append"_q },
++		{},
++		[&] {
++			AddButtonChoice(
++				builder,
++				::Tele::kOptionMergeWindow,
++				::Tele::MergeWindow,
++				::Tele::SetMergeWindow,
++				::Tele::MergeWindowValue,
++				{
++					{ u"30"_q, u"30 seconds"_q },
++					{ u"60"_q, u"1 minute"_q },
++					{ u"120"_q, u"2 minutes"_q },
++					{ u"300"_q, u"5 minutes"_q },
++					{ u"600"_q, u"10 minutes"_q },
++				},
++				{ u"time"_q, u"minutes"_q },
++				::Tele::kOptionMergeMessages);
++			AddMergeSeparator(builder);
++		});
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Spoilers"_q);
+ 	AddOptionToggle(builder, ::Tele::kOptionRevealSpoilers);
+diff --git a/Telegram/SourceFiles/tele/tele_menu_registry.cpp b/Telegram/SourceFiles/tele/tele_menu_registry.cpp
+index 0508fba2f2ebb16160bb5932e765c25669473d44..74e6136d9872e0f2cae78ab21c4bfe6681092448 100644
+--- a/Telegram/SourceFiles/tele/tele_menu_registry.cpp
++++ b/Telegram/SourceFiles/tele/tele_menu_registry.cpp
+@@ -1401,6 +1401,10 @@ constexpr auto kFieldText = uint32(1 << 0);
+ 			P([](int) { return Lower(u"Send without calculating"_q); },
+ 				st::menuIconSend),
+ 		}, .contexts = kSendText, .gate = kOptionCalcmula },
++		{ .key = u"no_merge"_q, .phrases = {
++			P([](int) { return Lower(u"Send as new message"_q); },
++				st::menuIconAsMessages),
++		}, .contexts = kSendText, .gate = kOptionMergeMessages },
+ 		{ .key = u"attach"_q, .phrases = {
+ 			P([](int) { return Lower(u"Attach"_q); }, st::menuIconAdd),
+ 		}, .contexts = kSendText, .gate = kOptionDockedAttachments },
+diff --git a/Telegram/SourceFiles/tele/tele_merge_messages.cpp b/Telegram/SourceFiles/tele/tele_merge_messages.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..3e6bebe27c407f9a35b2cef226ff86650aa5d2a0
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_merge_messages.cpp
+@@ -0,0 +1,707 @@
++#include "tele/tele_merge_messages.h"
++
++#include "api/api_common.h"
++#include "api/api_editing.h"
++#include "apiwrap.h"
++#include "base/unixtime.h"
++#include "boxes/abstract_box.h"
++#include "data/components/ephemeral_messages.h"
++#include "data/data_channel.h"
++#include "data/data_chat_participant_status.h"
++#include "data/data_drafts.h"
++#include "data/data_forum_topic.h"
++#include "data/data_media_types.h"
++#include "data/data_peer.h"
++#include "data/data_premium_limits.h"
++#include "data/data_session.h"
++#include "data/data_user.h"
++#include "history/history.h"
++#include "history/history_item.h"
++#include "history/history_item_components.h"
++#include "lang/lang_keys.h"
++#include "main/main_session.h"
++#include "main/session/send_as_peers.h"
++#include "menu/menu_send_details.h"
++#include "storage/storage_account.h"
++#include "tele/secret/secret_chats.h"
++#include "tele/tele_changelog_chat.h"
++#include "tele/tele_ghost.h"
++#include "tele/tele_links.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_options.h"
++#include "tele/tele_recent_emoji.h"
++#include "tele/tele_username_aliases.h"
++#include "ui/boxes/single_choice_box.h"
++#include "ui/item_text_options.h"
++#include "ui/layers/generic_box.h"
++#include "ui/layers/show.h"
++#include "ui/text/text_entity.h"
++#include "ui/text/text_utilities.h"
++#include "ui/widgets/fields/input_field.h"
++#include "ui/widgets/popup_menu.h"
++#include "styles/style_layers.h"
++#include "styles/style_menu_icons.h"
++#include "styles/style_widgets.h"
++
++namespace Tele {
++namespace {
++
++constexpr auto kMaxSeparator = 64;
++
++struct Part {
++	Api::MessageToSend message;
++	TextWithEntities text;
++	QString separator;
++};
++
++// A chat, or a topic / thread inside it.
++using ThreadKey = std::pair<not_null<History*>, MsgId>;
++
++// Sends in a thread while an edit of its last message is in flight.
++struct Chain {
++	FullMsgId itemId;
++	std::vector<Part> sending; // Merged by the edit in flight.
++	std::vector<Part> queued; // To merge once it's done.
++	std::vector<Part> after; // To send as usual once it's settled.
++	int length = 0;
++};
++
++int Resending = 0;
++
++class State final {
++public:
++	explicit State(not_null<Main::Session*> session);
++	~State();
++
++	[[nodiscard]] static not_null<State*> For(
++		not_null<Main::Session*> session);
++
++	base::flat_map<FullMsgId, TimeId> lastPart;
++	base::flat_map<ThreadKey, Chain> chains;
++
++private:
++	[[nodiscard]] static base::flat_map<
++		not_null<Main::Session*>,
++		not_null<State*>> &Registry();
++
++	const not_null<Main::Session*> _session;
++
++};
++
++State::State(not_null<Main::Session*> session)
++: _session(session) {
++	Registry().emplace(session, this);
++}
++
++State::~State() {
++	Registry().remove(_session);
++}
++
++base::flat_map<
++		not_null<Main::Session*>,
++		not_null<State*>> &State::Registry() {
++	static auto result = base::flat_map<
++		not_null<Main::Session*>,
++		not_null<State*>>();
++	return result;
++}
++
++not_null<State*> State::For(not_null<Main::Session*> session) {
++	const auto &registry = Registry();
++	const auto i = registry.find(session);
++	if (i != end(registry)) {
++		return i->second;
++	}
++	return session->lifetime().make_state<State>(session);
++}
++
++[[nodiscard]] QString CurrentSeparator() {
++	const auto separator = MergeSeparator();
++	if (separator == u"newline"_q) {
++		return u"\n"_q;
++	} else if (separator == u"space"_q) {
++		return u" "_q;
++	} else if (separator == u"custom"_q) {
++		return NormalizeMergeSeparator(MergeCustomSeparator());
++	}
++	return u"\n\n"_q;
++}
++
++[[nodiscard]] TimeId WindowSeconds() {
++	return TimeId(MergeWindow().toInt());
++}
++
++[[nodiscard]] bool Ghosted(not_null<PeerData*> peer) {
++	switch (ChatGhostOverride(peer)) {
++	case GhostOverride::Always: return true;
++	case GhostOverride::Never: return false;
++	case GhostOverride::Default: break;
++	}
++	return Ghost();
++}
++
++[[nodiscard]] bool PeerAllowed(not_null<PeerData*> peer) {
++	if (Secret::IsSecretPeer(peer)
++		|| IsChangelogPeer(peer)
++		|| peer->isMonoforum()
++		|| peer->isServiceUser()
++		|| peer->isRepliesChat()
++		|| peer->isVerifyCodes()
++		|| peer->starsPerMessageChecked()
++		|| (GhostSchedule() && !peer->isSelf() && Ghosted(peer))) {
++		return false;
++	} else if (const auto user = peer->asUser()) {
++		return !user->isBot();
++	} else if (peer->isChat()) {
++		return true;
++	} else if (const auto channel = peer->asChannel()) {
++		return channel->isMegagroup();
++	}
++	return false;
++}
++
++// Your sent text message that can still take more text.
++[[nodiscard]] bool ItemAllowed(not_null<HistoryItem*> item) {
++	const auto media = item->media();
++	return item->out()
++		&& item->isRegular()
++		&& !item->isSending()
++		&& !item->hasFailed()
++		&& !item->isService()
++		&& !item->isScheduled()
++		&& item->allowsEdit(base::unixtime::now())
++		&& (!media || media->webpage())
++		&& !item->richPage()
++		&& !item->Has<HistoryMessageForwarded>()
++		&& !item->Has<HistoryMessageVia>()
++		&& !item->inlineReplyMarkup()
++		&& !item->originalText().text.isEmpty()
++		&& (item->computeSuggestionActions() == SuggestionActions::None);
++}
++
++[[nodiscard]] Data::ForumTopic *ResolveTopic(
++		not_null<History*> history,
++		MsgId topicRootId) {
++	return history->peer->forumTopicFor(topicRootId
++		? topicRootId
++		: Data::ForumTopic::kGeneralId);
++}
++
++// The last message of the chat or topic, if you can still add to it.
++[[nodiscard]] HistoryItem *FindLast(
++		not_null<History*> history,
++		MsgId topicRootId) {
++	const auto peer = history->peer;
++	if (!PeerAllowed(peer)) {
++		return nullptr;
++	}
++	auto last = (HistoryItem*)nullptr;
++	if (peer->isForum()) {
++		const auto topic = ResolveTopic(history, topicRootId);
++		if (!topic
++			|| !topic->lastMessageKnown()
++			|| !Data::CanSendTexts(topic)) {
++			return nullptr;
++		}
++		last = topic->lastMessage();
++	} else {
++		if (topicRootId
++			|| !history->lastMessageKnown()
++			|| !Data::CanSendTexts(peer)) {
++			return nullptr;
++		}
++		last = history->lastMessage();
++	}
++	return (last && last->history() == history && ItemAllowed(last))
++		? last
++		: nullptr;
++}
++
++[[nodiscard]] bool WithinWindow(
++		not_null<State*> state,
++		not_null<HistoryItem*> item) {
++	const auto i = state->lastPart.find(item->fullId());
++	const auto from = (i != end(state->lastPart))
++		? std::max(i->second, item->date())
++		: item->date();
++	return (base::unixtime::now() - from) <= WindowSeconds();
++}
++
++[[nodiscard]] bool MessageAllowed(const Api::MessageToSend &message) {
++	const auto &action = message.action;
++	const auto &options = action.options;
++	const auto &replyTo = action.replyTo;
++	const auto history = action.history;
++	const auto peer = history->peer;
++	if (!options.teleMerge
++		|| options.teleNoMerge
++		|| options.scheduled
++		|| options.scheduleRepeatPeriod
++		|| options.shortcutId
++		|| options.effectId
++		|| options.silent
++		|| options.price
++		|| options.starsApproved
++		|| options.ttlSeconds
++		|| options.welcomeTemplate
++		|| options.invertCaption
++		|| options.hideViaBot
++		|| options.mediaSpoiler
++		|| options.handleSupportSwitch
++		|| options.stakeNanoTon
++		|| !options.stakeSeedHash.isEmpty()
++		|| options.suggest
++		|| action.replaceMediaOf) {
++		return false;
++	}
++	if (replyTo.topicRootId && !peer->isForum()) {
++		return false;
++	}
++	const auto topicRoot = replyTo.topicRootId
++		&& (replyTo.messageId == FullMsgId(peer->id, replyTo.topicRootId))
++		&& !(replyTo.storyId && replyTo.storyId.peer);
++	if ((replyTo.replying() && !topicRoot)
++		|| replyTo.monoforumPeerId
++		|| !replyTo.quote.empty()
++		|| replyTo.todoItemId
++		|| !replyTo.pollOption.isEmpty()
++		|| replyTo.richQuote) {
++		return false;
++	}
++	if (!message.webPage.url.isEmpty() && !message.webPage.removed) {
++		return false;
++	}
++	const auto &text = message.textWithTags.text;
++	if (text.trimmed().isEmpty() || text.trimmed().startsWith('/')) {
++		return false;
++	}
++	const auto forward = history->resolveForwardDraft(
++		history->forwardDraft(replyTo.topicRootId, replyTo.monoforumPeerId));
++	if (!forward.items.empty()) {
++		return false;
++	}
++	return !history->session().ephemeralMessages().wouldSend(message);
++}
++
++[[nodiscard]] TextWithEntities PrepareText(
++		not_null<History*> history,
++		const TextWithTags &textWithTags) {
++	auto result = TextWithEntities{
++		textWithTags.text,
++		TextUtilities::ConvertTextTagsToEntities(textWithTags.tags),
++	};
++	const auto flags = Ui::ItemTextOptions(
++		history,
++		history->session().user()).flags;
++	TextUtilities::PrepareForSending(result, flags);
++	PrepareSentLinks(result);
++	ReplaceUsernameAliases(history, result);
++	TextUtilities::Trim(result);
++	return result;
++}
++
++[[nodiscard]] int MessageLengthLimit(not_null<Main::Session*> session) {
++	return Data::PremiumLimits(session).messageLengthCurrent();
++}
++
++[[nodiscard]] ThreadKey KeyFor(const Api::MessageToSend &message) {
++	const auto history = message.action.history;
++	const auto root = message.action.replyTo.topicRootId;
++	return {
++		history,
++		(history->peer->isForum()
++			? (root ? root : MsgId(Data::ForumTopic::kGeneralId))
++			: root),
++	};
++}
++
++[[nodiscard]] not_null<PeerData*> Author(const Api::MessageToSend &message) {
++	const auto peer = message.action.history->peer;
++	if (const auto sendAs = message.action.options.sendAs) {
++		return not_null<PeerData*>(sendAs);
++	}
++	return peer->amAnonymous()
++		? peer
++		: not_null<PeerData*>(peer->session().user());
++}
++
++// Text that goes into the chat now, so it has to wait behind an edit.
++[[nodiscard]] bool Defers(const Api::MessageToSend &message) {
++	const auto &action = message.action;
++	return !message.textWithTags.text.trimmed().isEmpty()
++		&& !action.options.scheduled
++		&& !action.options.shortcutId
++		&& !action.options.welcomeTemplate
++		&& !action.replaceMediaOf
++		&& !action.history->session().ephemeralMessages().wouldSend(message);
++}
++
++// The message to add this one to, with everything checked but the length.
++[[nodiscard]] HistoryItem *Target(
++		not_null<State*> state,
++		const Api::MessageToSend &message,
++		const ThreadKey &key) {
++	if (!MessageAllowed(message)) {
++		return nullptr;
++	}
++	const auto item = FindLast(key.first, key.second);
++	return (item
++		&& (item->from() == Author(message))
++		&& WithinWindow(state, item))
++		? item
++		: nullptr;
++}
++
++void SendNormally(std::vector<Part> parts) {
++	++Resending;
++	for (auto &part : parts) {
++		auto message = std::move(part.message);
++		message.action.options.teleNoMerge = true;
++		message.action.clearDraft = false;
++		message.action.history->session().api().sendMessage(
++			std::move(message));
++	}
++	--Resending;
++}
++
++void StartEdit(
++	not_null<Main::Session*> session,
++	const ThreadKey &key,
++	const TextWithEntities &text);
++
++void EditDone(not_null<Main::Session*> session, const ThreadKey &key) {
++	const auto state = State::For(session);
++	const auto i = state->chains.find(key);
++	if (i == end(state->chains)) {
++		return;
++	}
++	auto &chain = i->second;
++	for (const auto &part : base::take(chain.sending)) {
++		const auto history = part.message.action.history;
++		CountSentEmoji(history, part.message.textWithTags);
++		session->local().saveRecentSentHashtags(
++			part.message.textWithTags.text);
++	}
++	const auto item = chain.queued.empty()
++		? nullptr
++		: session->data().message(chain.itemId);
++	if (item && (FindLast(key.first, key.second) == item)) {
++		auto text = item->originalText();
++		for (const auto &part : chain.queued) {
++			text.append(part.separator);
++			text.append(part.text);
++		}
++		if (text.text.size() <= MessageLengthLimit(session)) {
++			chain.sending = base::take(chain.queued);
++			chain.length = int(text.text.size());
++			StartEdit(session, key, text);
++			return;
++		}
++	}
++	auto parts = base::take(chain.queued);
++	for (auto &part : base::take(chain.after)) {
++		parts.push_back(std::move(part));
++	}
++	state->chains.erase(i);
++	SendNormally(std::move(parts));
++}
++
++void EditFailed(not_null<Main::Session*> session, const ThreadKey &key) {
++	const auto state = State::For(session);
++	const auto i = state->chains.find(key);
++	if (i == end(state->chains)) {
++		return;
++	}
++	auto &chain = i->second;
++	auto parts = base::take(chain.sending);
++	for (auto &part : base::take(chain.queued)) {
++		parts.push_back(std::move(part));
++	}
++	for (auto &part : base::take(chain.after)) {
++		parts.push_back(std::move(part));
++	}
++	state->chains.erase(i);
++	SendNormally(std::move(parts));
++}
++
++void StartEdit(
++		not_null<Main::Session*> session,
++		const ThreadKey &key,
++		const TextWithEntities &text) {
++	const auto state = State::For(session);
++	const auto i = state->chains.find(key);
++	const auto item = (i != end(state->chains))
++		? session->data().message(i->second.itemId)
++		: nullptr;
++	if (!item) {
++		EditFailed(session, key);
++		return;
++	}
++	const auto media = item->media();
++	const auto webpage = (!media || !media->webpage())
++		? Data::WebPageDraft{ .removed = true }
++		: Data::WebPageDraft::FromItem(item);
++	auto options = Api::SendOptions();
++	options.invertCaption = item->invertMedia();
++	const auto weak = base::make_weak(session);
++	Api::EditTextMessage(
++		item,
++		text,
++		webpage,
++		options,
++		[=](mtpRequestId) {
++			if (const auto strong = weak.get()) {
++				EditDone(strong, key);
++			}
++		},
++		[=](const QString &, mtpRequestId) {
++			if (const auto strong = weak.get()) {
++				EditFailed(strong, key);
++			}
++		},
++		false);
++}
++
++void ClearDraft(const Api::MessageToSend &message) {
++	const auto &action = message.action;
++	if (action.clearDraft) {
++		action.history->clearCloudDraft(
++			action.replyTo.topicRootId,
++			action.replyTo.monoforumPeerId);
++	}
++}
++
++void AfterMerge(const Api::MessageToSend &message) {
++	ClearDraft(message);
++	message.action.history->session().api().sendAction(message.action);
++}
++
++void CustomSeparatorBox(not_null<Ui::GenericBox*> box) {
++	box->setTitle(rpl::single(Lower(u"Custom separator"_q)));
++	const auto field = box->addRow(object_ptr<Ui::InputField>(
++		box,
++		st::defaultInputField,
++		Ui::InputField::Mode::MultiLine,
++		rpl::single(Lower(u"Separator"_q)),
++		MergeCustomSeparator()));
++	field->setMaxLength(kMaxSeparator);
++	const auto save = [=] {
++		SetMergeCustomSeparator(
++			NormalizeMergeSeparator(field->getLastText()));
++		SetMergeSeparator(u"custom"_q);
++		box->closeBox();
++	};
++	field->submits(
++	) | rpl::on_next([=](Qt::KeyboardModifiers) {
++		save();
++	}, field->lifetime());
++	box->setFocusCallback([=] {
++		field->setFocusFast();
++		field->selectAll();
++	});
++	box->addButton(tr::lng_settings_save(), save);
++	box->addButton(tr::lng_cancel(), [=] {
++		box->closeBox();
++	});
++}
++
++} // namespace
++
++bool MergeResending() {
++	return (Resending > 0);
++}
++
++bool WouldMerge(const Api::MessageToSend &message) {
++	if (!MergeMessages()) {
++		return false;
++	}
++	const auto history = message.action.history;
++	const auto state = State::For(&history->session());
++	const auto key = KeyFor(message);
++	if (state->chains.contains(key)) {
++		return Defers(message);
++	}
++	const auto item = Target(state, message, key);
++	if (!item) {
++		return false;
++	}
++	const auto text = PrepareText(history, message.textWithTags);
++	const auto length = item->originalText().text.size()
++		+ CurrentSeparator().size()
++		+ text.text.size();
++	return !text.text.isEmpty()
++		&& (length <= MessageLengthLimit(&history->session()));
++}
++
++bool MergeIntoLastMessage(const Api::MessageToSend &message) {
++	if (!MergeMessages()) {
++		return false;
++	}
++	const auto history = message.action.history;
++	const auto session = &history->session();
++	const auto state = State::For(session);
++	const auto key = KeyFor(message);
++	const auto limit = MessageLengthLimit(session);
++	const auto separator = CurrentSeparator();
++	const auto i = state->chains.find(key);
++	if (i != end(state->chains)) {
++		// An edit in this thread is in flight: everything waits behind it.
++		if (!Defers(message)) {
++			return false;
++		}
++		auto &chain = i->second;
++		const auto item = chain.after.empty()
++			? Target(state, message, key)
++			: nullptr;
++		auto text = item
++			? PrepareText(history, message.textWithTags)
++			: TextWithEntities();
++		const auto length = chain.length
++			+ int(separator.size())
++			+ int(text.text.size());
++		if (item
++			&& (item->fullId() == chain.itemId)
++			&& !text.text.isEmpty()
++			&& (length <= limit)) {
++			chain.length = length;
++			chain.queued.push_back(Part{
++				.message = message,
++				.text = std::move(text),
++				.separator = separator,
++			});
++			state->lastPart[chain.itemId] = base::unixtime::now();
++			AfterMerge(message);
++		} else {
++			chain.after.push_back(Part{ .message = message });
++			ClearDraft(message);
++		}
++		return true;
++	}
++	const auto item = Target(state, message, key);
++	if (!item) {
++		return false;
++	}
++	auto text = PrepareText(history, message.textWithTags);
++	auto combined = item->originalText();
++	combined.append(separator);
++	combined.append(text);
++	if (text.text.isEmpty() || combined.text.size() > limit) {
++		return false;
++	}
++	const auto itemId = item->fullId();
++	auto chain = Chain{
++		.itemId = itemId,
++		.length = int(combined.text.size()),
++	};
++	chain.sending.push_back(Part{
++		.message = message,
++		.text = std::move(text),
++		.separator = separator,
++	});
++	state->chains.emplace(key, std::move(chain));
++	state->lastPart[itemId] = base::unixtime::now();
++	AfterMerge(message);
++	StartEdit(session, key, combined);
++	return true;
++}
++
++void MergeMenu(
++		History *history,
++		MsgId topicRootId,
++		SendMenu::Details &details) {
++	using Type = SendMenu::Type;
++	if (!history
++		|| !MergeMessages()
++		|| ((details.type != Type::Scheduled)
++			&& (details.type != Type::ScheduledToUser)
++			&& (details.type != Type::Reminder))) {
++		return;
++	}
++	const auto peer = history->peer;
++	const auto root = peer->isForum()
++		? (topicRootId ? topicRootId : MsgId(Data::ForumTopic::kGeneralId))
++		: topicRootId;
++	const auto item = FindLast(history, root);
++	const auto author = history->session().sendAsPeers().resolveChosen(peer);
++	details.teleNoMerge = item
++		&& (item->from() == author)
++		&& WithinWindow(State::For(&history->session()), item);
++}
++
++void AddSendAsNewMessage(
++		not_null<Ui::PopupMenu*> menu,
++		const SendMenu::Details &details,
++		Fn<void(Api::SendOptions)> send) {
++	if (!details.teleNoMerge || !MergeMessages()) {
++		return;
++	}
++	menu->addAction(Lower(u"Send as new message"_q), [=] {
++		auto options = Api::SendOptions();
++		options.teleNoMerge = true;
++		send(options);
++	}, &st::menuIconAsMessages);
++}
++
++QString NormalizeMergeSeparator(const QString &value) {
++	return value.left(kMaxSeparator);
++}
++
++QString MergeSeparatorLabel(const QString &separator, const QString &custom) {
++	if (separator == u"newline"_q) {
++		return Lower(u"New line"_q);
++	} else if (separator == u"space"_q) {
++		return Lower(u"Space"_q);
++	} else if (separator == u"custom"_q) {
++		auto shown = NormalizeMergeSeparator(custom);
++		shown.replace('\n', ' ');
++		return shown.trimmed().isEmpty()
++			? Lower(u"Custom"_q)
++			: (QChar(0x201C) + shown + QChar(0x201D));
++	}
++	return Lower(u"Blank line"_q);
++}
++
++void MergeSeparatorBox(not_null<Ui::GenericBox*> box) {
++	static const auto values = std::vector<QString>{
++		u"blank"_q,
++		u"newline"_q,
++		u"space"_q,
++		u"custom"_q,
++	};
++	const auto options = std::vector<QString>{
++		Lower(u"Blank line"_q),
++		Lower(u"New line"_q),
++		Lower(u"Space"_q),
++		Lower(u"Custom"_q),
++	};
++	const auto current = ranges::find(values, MergeSeparator());
++	const auto show = box->uiShow();
++	const auto custom = [=] {
++		crl::on_main([=] {
++			show->showBox(Box(CustomSeparatorBox));
++		});
++	};
++	SingleChoiceBox(box, {
++		.title = rpl::single(Lower(u"Separator"_q)),
++		.options = options,
++		.initialSelection = (current != end(values))
++			? int(current - begin(values))
++			: 0,
++		.callback = [=](int index) {
++			if (values[index] == u"custom"_q) {
++				custom();
++			} else {
++				SetMergeSeparator(values[index]);
++			}
++		},
++	});
++	if (MergeSeparator() == u"custom"_q) {
++		// Choosing the selected radio again does nothing.
++		box->addLeftButton(rpl::single(Lower(u"Change"_q)), [=] {
++			custom();
++			box->closeBox();
++		});
++	}
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_merge_messages.h b/Telegram/SourceFiles/tele/tele_merge_messages.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..2a63d649090fed8bc199491e62d449a7fe5d0c50
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_merge_messages.h
+@@ -0,0 +1,44 @@
++#pragma once
++
++class History;
++
++namespace Api {
++struct MessageToSend;
++struct SendOptions;
++} // namespace Api
++
++namespace SendMenu {
++struct Details;
++} // namespace SendMenu
++
++namespace Ui {
++class GenericBox;
++class PopupMenu;
++} // namespace Ui
++
++namespace Tele {
++
++// Edits your last message instead of sending a new one, if it can.
++// While such an edit is in flight, other texts in that chat wait behind it.
++[[nodiscard]] bool MergeIntoLastMessage(const Api::MessageToSend &message);
++// The same check without side effects, before sending.
++[[nodiscard]] bool WouldMerge(const Api::MessageToSend &message);
++// A fallback send of text that already went through the send hooks.
++[[nodiscard]] bool MergeResending();
++
++void MergeMenu(
++	History *history,
++	MsgId topicRootId,
++	SendMenu::Details &details);
++void AddSendAsNewMessage(
++	not_null<Ui::PopupMenu*> menu,
++	const SendMenu::Details &details,
++	Fn<void(Api::SendOptions)> send);
++
++[[nodiscard]] QString NormalizeMergeSeparator(const QString &value);
++[[nodiscard]] QString MergeSeparatorLabel(
++	const QString &separator,
++	const QString &custom);
++void MergeSeparatorBox(not_null<Ui::GenericBox*> box);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 238d3e524fee0b43c5d95c16dbc5c37b8d7411f4..474ea2f8c6e26f1d365edc87f57c0415d277dbef 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -185,6 +185,10 @@ const char kOptionKeepIndentation[] = "tele-keep-indentation";
+ const char kOptionIndentSelectedLines[] = "tele-indent-selected-lines";
+ const char kOptionComposerIndentation[] = "tele-composer-indentation";
+ const char kOptionCycleCodeFormatting[] = "tele-cycle-code-formatting";
++const char kOptionMergeMessages[] = "tele-merge-messages";
++const char kOptionMergeWindow[] = "tele-merge-window";
++const char kOptionMergeSeparator[] = "tele-merge-separator";
++const char kOptionMergeCustomSeparator[] = "tele-merge-custom-separator";
+ const char kOptionHideGiftButton[] = "tele-hide-gift-button";
+ const char kOptionHideBirthdays[] = "tele-hide-birthdays";
+ const char kOptionSilentByDefault[] = "tele-silent-by-default";
+@@ -1382,6 +1386,31 @@ base::options::toggle CycleCodeFormattingOption({
+ 		"block, then back to plain text.",
+ });
+ 
++base::options::toggle MergeMessagesOption({
++	.id = kOptionMergeMessages,
++	.name = "Merge consecutive messages",
++	.description = "A new message is added to your last one by editing it, "
++		"so it doesn't notify.",
++});
++
++base::options::option<QString> MergeWindowOption({
++	.id = kOptionMergeWindow,
++	.name = "Merge within",
++	.description = "Counted from the last added part.",
++	.defaultValue = u"120"_q,
++});
++
++base::options::option<QString> MergeSeparatorOption({
++	.id = kOptionMergeSeparator,
++	.name = "Separator",
++	.defaultValue = u"blank"_q,
++});
++
++base::options::option<QString> MergeCustomSeparatorOption({
++	.id = kOptionMergeCustomSeparator,
++	.name = "Custom separator",
++});
++
+ base::options::toggle HideGiftButtonOption({
+ 	.id = kOptionHideGiftButton,
+ 	.name = "Hide the gift button in the message field",
+@@ -3380,6 +3409,85 @@ rpl::producer<QString> ComposerIndentationValue() {
+ 	});
+ }
+ 
++bool MergeMessages() {
++	return MergeMessagesOption.value();
++}
++
++namespace {
++
++[[nodiscard]] QString NormalizedMergeWindow(const QString &value) {
++	return (value == u"30"_q
++		|| value == u"60"_q
++		|| value == u"300"_q
++		|| value == u"600"_q)
++		? value
++		: u"120"_q;
++}
++
++[[nodiscard]] QString NormalizedMergeSeparator(const QString &value) {
++	return (value == u"newline"_q
++		|| value == u"space"_q
++		|| value == u"custom"_q)
++		? value
++		: u"blank"_q;
++}
++
++} // namespace
++
++QString MergeWindow() {
++	return NormalizedMergeWindow(MergeWindowOption.value());
++}
++
++void SetMergeWindow(const QString &value) {
++	MergeWindowOption.set(NormalizedMergeWindow(value));
++}
++
++rpl::producer<QString> MergeWindowValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(
++		MergeWindowOption.changes()
++	) | rpl::map([] {
++		return MergeWindow();
++	});
++}
++
++QString MergeSeparator() {
++	return NormalizedMergeSeparator(MergeSeparatorOption.value());
++}
++
++void SetMergeSeparator(const QString &value) {
++	MergeSeparatorOption.set(NormalizedMergeSeparator(value));
++}
++
++rpl::producer<QString> MergeSeparatorValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(
++		MergeSeparatorOption.changes()
++	) | rpl::map([] {
++		return MergeSeparator();
++	});
++}
++
++QString MergeCustomSeparator() {
++	return MergeCustomSeparatorOption.value();
++}
++
++void SetMergeCustomSeparator(const QString &value) {
++	MergeCustomSeparatorOption.set(value);
++}
++
++rpl::producer<QString> MergeCustomSeparatorValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(
++		MergeCustomSeparatorOption.changes()
++	) | rpl::map([] {
++		return MergeCustomSeparator();
++	});
++}
++
+ bool HideGiftButton() {
+ 	return HideGiftButtonOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 5b7c3d2819b1ff7404af6ec2deee8f0fa1ecf8f0..96ca28224e1c3408c82170fdb6dcaf325e9e87b8 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -180,6 +180,10 @@ extern const char kOptionKeepIndentation[];
+ extern const char kOptionIndentSelectedLines[];
+ extern const char kOptionComposerIndentation[];
+ extern const char kOptionCycleCodeFormatting[];
++extern const char kOptionMergeMessages[];
++extern const char kOptionMergeWindow[];
++extern const char kOptionMergeSeparator[];
++extern const char kOptionMergeCustomSeparator[];
+ extern const char kOptionHideGiftButton[];
+ extern const char kOptionHideBirthdays[];
+ extern const char kOptionSilentByDefault[];
+@@ -551,6 +555,16 @@ void ClearMessageMenuLegacy();
+ [[nodiscard]] QString ComposerIndentation();
+ void SetComposerIndentation(const QString &value);
+ [[nodiscard]] rpl::producer<QString> ComposerIndentationValue();
++[[nodiscard]] bool MergeMessages();
++[[nodiscard]] QString MergeWindow();
++void SetMergeWindow(const QString &value);
++[[nodiscard]] rpl::producer<QString> MergeWindowValue();
++[[nodiscard]] QString MergeSeparator();
++void SetMergeSeparator(const QString &value);
++[[nodiscard]] rpl::producer<QString> MergeSeparatorValue();
++[[nodiscard]] QString MergeCustomSeparator();
++void SetMergeCustomSeparator(const QString &value);
++[[nodiscard]] rpl::producer<QString> MergeCustomSeparatorValue();
+ [[nodiscard]] bool HideGiftButton();
+ [[nodiscard]] rpl::producer<> HideGiftButtonChanges();
+ [[nodiscard]] bool HideBirthdays();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 57b0a8dc6468e7aa6577083e30d746dbb79acbf8..de23d72a5538fecf64bdae0f2249503361dad5ae 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -17,6 +17,7 @@
+ #include "tele/tele_local_names.h"
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_menu_layout.h"
++#include "tele/tele_merge_messages.h"
+ #include "tele/tele_options.h"
+ #include "tele/tele_reaction_order.h"
+ #include "tele/tele_title_template.h"
+@@ -277,6 +278,18 @@ struct Spec {
+ 		Toggle(kOptionIndentSelectedLines),
+ 		Choice(kOptionComposerIndentation, { u"2"_q, u"4"_q, u"tab"_q }),
+ 		Toggle(kOptionCycleCodeFormatting),
++		Toggle(kOptionMergeMessages),
++		Choice(
++			kOptionMergeWindow,
++			{ u"30"_q, u"60"_q, u"120"_q, u"300"_q, u"600"_q }),
++		Choice(
++			kOptionMergeSeparator,
++			{ u"blank"_q, u"newline"_q, u"space"_q, u"custom"_q }),
++		Spec{
++			.id = kOptionMergeCustomSeparator,
++			.kind = Kind::Plain,
++			.normalize = NormalizeMergeSeparator,
++		},
+ 		Toggle(kOptionHideGiftButton),
+ 		Toggle(kOptionHideBirthdays),
+ 		Toggle(kOptionSilentByDefault),

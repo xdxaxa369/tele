@@ -1,0 +1,386 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 30 Sep 2026 07:37:24 +0300
+Subject: [PATCH] feat: translate your message before sending
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ .../SourceFiles/history/history_widget.cpp    |   3 +
+ .../history_view_compose_controls.cpp         |   3 +
+ Telegram/SourceFiles/tele/tele_options.cpp    |  14 ++
+ Telegram/SourceFiles/tele/tele_options.h      |   3 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |   1 +
+ .../SourceFiles/tele/tele_translate_out.cpp   | 194 ++++++++++++++++++
+ .../SourceFiles/tele/tele_translate_out.h     |  24 +++
+ 8 files changed, 244 insertions(+)
+ create mode 100644 Telegram/SourceFiles/tele/tele_translate_out.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_translate_out.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index a578f7b790326c4344872c0b37d4469d4f346fb2..34987e49a6c80064f8cb81151b0872c76d8658ed 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3178,6 +3178,8 @@ PRIVATE
+     tele/tele_title_box.h
+     tele/tele_title_template.cpp
+     tele/tele_title_template.h
++    tele/tele_translate_out.cpp
++    tele/tele_translate_out.h
+     tele/tele_updater.cpp
+     tele/tele_updater.h
+     tele/tele_uploads.h
+diff --git a/Telegram/SourceFiles/history/history_widget.cpp b/Telegram/SourceFiles/history/history_widget.cpp
+index 48c0f401b8dd933341346c2244170c0057cb3824..faa73fda088cd1486e94bb517669f0e972afb8f6 100644
+--- a/Telegram/SourceFiles/history/history_widget.cpp
++++ b/Telegram/SourceFiles/history/history_widget.cpp
+@@ -178,6 +178,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/boxes/confirm_box.h"
+ #include "tele/tele_calcmula_preview.h"
+ #include "tele/tele_link_previews.h"
++#include "tele/tele_translate_out.h"
+ #include "tele/tele_calls.h"
+ #include "tele/tele_confirm_send.h"
+ #include "tele/tele_drafts_compose.h"
+@@ -599,6 +600,7 @@ HistoryWidget::HistoryWidget(
+ 				: FullMsgId();
+ 		},
+ 	});
++	Tele::SetupTranslateOut(_field.data(), controller->uiShow());
+ 	_teleDrafts = std::make_unique<Tele::ComposeDrafts>(
+ 		Tele::ComposeDraftsDescriptor{
+ 			.parent = this,
+@@ -6588,6 +6590,7 @@ SendMenu::Details HistoryWidget::sendButtonMenuDetails() const {
+ 	Tele::ComposeDraftsMenu(_teleDrafts.get(), result);
+ 	Tele::ComposeDockedMenu(_teleDocked.get(), result);
+ 	Tele::CalcmulaMenu(_field.data(), result);
++	Tele::TranslateOutMenu(_field.data(), result);
+ 	return result;
+ }
+ 
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
+index e16f308ae388563fe42d4cfee87faa28f0f05b83..5acb814eb6ed4ccc660986a9b67db5e280298e36 100644
+--- a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
++++ b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
+@@ -113,6 +113,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "support/support_common.h"
+ #include "tele/tele_calcmula_preview.h"
+ #include "tele/tele_link_previews.h"
++#include "tele/tele_translate_out.h"
+ #include "tele/tele_deleted_reply.h"
+ #include "tele/tele_confirm_send.h"
+ #include "tele/tele_drafts_compose.h"
+@@ -3571,6 +3572,7 @@ void ComposeControls::initField() {
+ 		.processor = [=] { return _preview.get(); },
+ 		.editing = [=] { return _header->editMsgId(); },
+ 	});
++	Tele::SetupTranslateOut(_field, _show);
+ 	Data::AmPremiumValue(&session()) | rpl::on_next([=] {
+ 		checkCharsLimitation();
+ 		updateAiButtonVisibility();
+@@ -5412,6 +5414,7 @@ SendMenu::Details ComposeControls::sendButtonMenuDetails() const {
+ 	Tele::ComposeDraftsMenu(_teleDrafts.get(), result);
+ 	Tele::ComposeDockedMenu(_teleDocked.get(), result);
+ 	Tele::CalcmulaMenu(_field, result);
++	Tele::TranslateOutMenu(_field, result);
+ 	return result;
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 29ba3f7c0e2b102f283e20bc6bc58e24082672f3..72f345f16d539e8685afb08c522a65abd58bf06f 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -141,6 +141,7 @@ const char kOptionHideAppCounter[] = "tele-hide-app-counter";
+ const char kOptionCounterSkipArchive[] = "tele-counter-skip-archive";
+ const char kOptionUncountedAccounts[] = "tele-uncounted-accounts";
+ const char kOptionViewerLoop[] = "tele-viewer-loop";
++const char kOptionTranslateOutTo[] = "tele-translate-out-to";
+ 
+ namespace {
+ 
+@@ -955,6 +956,11 @@ base::options::toggle ViewerLoopOption({
+ 	.name = "Loop videos",
+ });
+ 
++base::options::option<QString> TranslateOutToOption({
++	.id = kOptionTranslateOutTo,
++	.name = "Translate your message to",
++});
++
+ void MigrateHideCalls() {
+ 	if (!HideCallsOption.value()) {
+ 		return;
+@@ -2052,4 +2058,12 @@ rpl::producer<bool> ViewerLoopValue() {
+ 	});
+ }
+ 
++QString TranslateOutTo() {
++	return TranslateOutToOption.value();
++}
++
++void SetTranslateOutTo(const QString &value) {
++	TranslateOutToOption.set(value);
++}
++
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 998a786ff8037e36ed95340fa7f120592e6dc47d..08f20044cef8b1a8ec44eb66fd5b16d72f6de1bb 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -136,6 +136,7 @@ extern const char kOptionHideAppCounter[];
+ extern const char kOptionCounterSkipArchive[];
+ extern const char kOptionUncountedAccounts[];
+ extern const char kOptionViewerLoop[];
++extern const char kOptionTranslateOutTo[];
+ 
+ [[nodiscard]] bool HideStories();
+ [[nodiscard]] bool InvisibleStories();
+@@ -350,5 +351,7 @@ void SetUncountedAccounts(const QString &value);
+ [[nodiscard]] bool ViewerLoop();
+ void SetViewerLoop(bool enabled);
+ [[nodiscard]] rpl::producer<bool> ViewerLoopValue();
++[[nodiscard]] QString TranslateOutTo();
++void SetTranslateOutTo(const QString &value);
+ 
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 2ec702cc5d07fd6c58bd0ff0e5103fce698416fd..323493ec5725f082370f8d9fe3264d647bc17de1 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -237,6 +237,7 @@ struct Spec {
+ 		Internal(kOptionViewerLoop),
+ 		Internal(kOptionTitleBuildHash),
+ 		Internal(kOptionReduceMotionSaved),
++		Internal(kOptionTranslateOutTo),
+ 	};
+ 	return result;
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_translate_out.cpp b/Telegram/SourceFiles/tele/tele_translate_out.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..371c09fad85e4be9309c572bd68bb1357b3768f8
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_translate_out.cpp
+@@ -0,0 +1,194 @@
++#include "tele/tele_translate_out.h"
++
++#include "api/api_text_entities.h"
++#include "chat_helpers/compose/compose_show.h"
++#include "lang/lang_keys.h"
++#include "main/main_session.h"
++#include "menu/menu_send_details.h"
++#include "mtproto/mtproto_response.h"
++#include "mtproto/sender.h"
++#include "spellcheck/spellcheck_types.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_options.h"
++#include "ui/boxes/choose_language_box.h"
++#include "ui/layers/generic_box.h"
++#include "ui/text/text_entity.h"
++#include "ui/widgets/fields/input_field.h"
++#include "ui/widgets/popup_menu.h"
++#include "styles/style_menu_icons.h"
++
++#include <QtWidgets/QMenu>
++
++namespace Tele {
++namespace {
++
++class Translator final : public QObject {
++public:
++	Translator(
++		not_null<Ui::InputField*> field,
++		std::shared_ptr<ChatHelpers::Show> show);
++
++	[[nodiscard]] bool available() const;
++	void choose();
++
++private:
++	void translate(LanguageId to);
++	void apply(const QString &original, TextWithEntities result);
++	void fail(const QString &original);
++
++	const not_null<Ui::InputField*> _field;
++	const std::shared_ptr<ChatHelpers::Show> _show;
++	MTP::Sender _api;
++	mtpRequestId _requestId = 0;
++
++};
++
++Translator::Translator(
++	not_null<Ui::InputField*> field,
++	std::shared_ptr<ChatHelpers::Show> show)
++: QObject(field)
++, _field(field)
++, _show(std::move(show))
++, _api(&_show->session().mtp()) {
++}
++
++bool Translator::available() const {
++	return !_field->getLastText().trimmed().isEmpty();
++}
++
++void Translator::choose() {
++	const auto saved = LanguageId::FromName(TranslateOutTo());
++	auto selected = std::vector<LanguageId>();
++	if (saved) {
++		selected.push_back(saved);
++	}
++	const auto weak = QPointer<Translator>(this);
++	_show->showBox(Box(
++		Ui::ChooseLanguageBox,
++		tr::lng_translate_menu_to() | rpl::map(Lower),
++		[=](std::vector<LanguageId> ids) {
++			if (ids.empty()) {
++				return;
++			}
++			SetTranslateOutTo(ids.front().name());
++			if (weak) {
++				weak->translate(ids.front());
++			}
++		},
++		std::move(selected),
++		false,
++		nullptr));
++}
++
++void Translator::translate(LanguageId to) {
++	using Flag = MTPmessages_TranslateText::Flag;
++	if (!available()) {
++		return;
++	}
++	const auto original = _field->getLastText();
++	const auto text = _field->getTextWithAppliedMarkdown();
++	const auto session = &_show->session();
++	_api.request(base::take(_requestId)).cancel();
++	_requestId = _api.request(MTPmessages_TranslateText(
++		MTP_flags(Flag::f_text),
++		MTP_inputPeerEmpty(),
++		MTPVector<MTPint>(),
++		MTP_vector<MTPTextWithEntities>(1, MTP_textWithEntities(
++			MTP_string(text.text),
++			Api::EntitiesToMTP(
++				session,
++				TextUtilities::ConvertTextTagsToEntities(text.tags),
++				Api::ConvertOption::SkipLocal))),
++		MTP_string(to.twoLetterCode()),
++		MTPstring()
++	)).done([=](const MTPmessages_TranslatedText &result) {
++		_requestId = 0;
++		const auto &list = result.data().vresult().v;
++		if (list.isEmpty()) {
++			fail(original);
++			return;
++		}
++		apply(original, Api::ParseTextWithEntities(session, list.front()));
++	}).fail([=](const MTP::Error &error) {
++		_requestId = 0;
++		if (!MTP::IgnoreError(error)) {
++			fail(original);
++		}
++	}).send();
++}
++
++void Translator::apply(const QString &original, TextWithEntities result) {
++	if (_field->getLastText() != original) {
++		return;
++	} else if (result.text.trimmed().isEmpty()) {
++		fail(original);
++		return;
++	}
++	_field->setTextWithTags({
++		result.text,
++		TextUtilities::ConvertEntitiesToTextTags(result.entities),
++	}, Ui::InputField::HistoryAction::NewEntry);
++	_field->setCursorPosition(_field->getLastText().size());
++	_field->setFocus();
++}
++
++void Translator::fail(const QString &original) {
++	if (_field->getLastText() == original) {
++		_show->showToast(Lower(tr::lng_translate_box_error(tr::now)));
++	}
++}
++
++[[nodiscard]] Translator *FindTranslator(not_null<Ui::InputField*> field) {
++	for (const auto child : field->children()) {
++		if (const auto translator = dynamic_cast<Translator*>(child)) {
++			return translator;
++		}
++	}
++	return nullptr;
++}
++
++[[nodiscard]] QString MenuText() {
++	return Lower(u"Translate\u2026"_q);
++}
++
++} // namespace
++
++void SetupTranslateOut(
++		not_null<Ui::InputField*> field,
++		std::shared_ptr<ChatHelpers::Show> show) {
++	const auto translator = new Translator(field, std::move(show));
++	field->addContextMenuHook([=](Ui::InputField::ContextMenuRequest request) {
++		if (!translator->available()) {
++			return;
++		}
++		request.menu->addSeparator();
++		const auto action = request.menu->addAction(MenuText());
++		QObject::connect(action, &QAction::triggered, translator, [=] {
++			translator->choose();
++		});
++	});
++}
++
++void TranslateOutMenu(
++		not_null<Ui::InputField*> field,
++		SendMenu::Details &details) {
++	const auto translator = FindTranslator(field);
++	if (!translator || !translator->available()) {
++		return;
++	}
++	const auto weak = QPointer<Translator>(translator);
++	const auto previous = details.teleMenu;
++	details.teleMenu = [=](not_null<Ui::PopupMenu*> menu) {
++		if (previous) {
++			previous(menu);
++		}
++		if (weak) {
++			menu->addAction(
++				MenuText(),
++				crl::guard(weak.data(), [=] { weak->choose(); }),
++				&st::menuIconTranslate);
++		}
++	};
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_translate_out.h b/Telegram/SourceFiles/tele/tele_translate_out.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..2aee1e0d48372f289b83babaab4befacb06dc266
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_translate_out.h
+@@ -0,0 +1,24 @@
++#pragma once
++
++namespace ChatHelpers {
++class Show;
++} // namespace ChatHelpers
++
++namespace Ui {
++class InputField;
++} // namespace Ui
++
++namespace SendMenu {
++struct Details;
++} // namespace SendMenu
++
++namespace Tele {
++
++void SetupTranslateOut(
++	not_null<Ui::InputField*> field,
++	std::shared_ptr<ChatHelpers::Show> show);
++void TranslateOutMenu(
++	not_null<Ui::InputField*> field,
++	SendMenu::Details &details);
++
++} // namespace Tele

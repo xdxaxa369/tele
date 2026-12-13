@@ -104,7 +104,7 @@ def category(where, wheres, seen=()):
         return category(wheres[number], wheres, (*seen, number)) if number in wheres and number not in seen else 'other'
     if where.startswith('always on'):
         return 'everywhere'
-    place = re.match(r'tele → ([^,→]+)', where)
+    place = re.match(r'(?:tele|qt) → ([^,→]+)', where)
     name = place.group(1).strip() if place else ''
     return name if name in CATEGORIES else 'other'
 

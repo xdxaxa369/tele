@@ -1,0 +1,987 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Fri, 11 Dec 2026 10:27:30 +0300
+Subject: [PATCH] feat: choose how much of a rich message shows before show
+ more
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ Telegram/Resources/tele/translations/ru.json  |  14 +
+ Telegram/Resources/tele/translations/uk.json  |  14 +
+ .../history/view/history_view_element.cpp     |   4 +-
+ .../history/view/history_view_message.cpp     |  14 +-
+ .../history/view/history_view_message.h       |   2 +
+ .../history/view/history_view_view_button.cpp |  31 +-
+ .../history/view/history_view_view_button.h   |   5 +-
+ .../SourceFiles/settings/settings_tele.cpp    |  41 +++
+ Telegram/SourceFiles/tele/tele_options.cpp    |  70 ++++
+ Telegram/SourceFiles/tele/tele_options.h      |  10 +
+ .../SourceFiles/tele/tele_rich_length.cpp     | 326 ++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_rich_length.h  |  48 +++
+ .../SourceFiles/tele/tele_settings_io.cpp     |   6 +
+ 14 files changed, 572 insertions(+), 15 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_rich_length.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_rich_length.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 2189317a538eaec00531bcda07610af9155b5a46..86669afa1d113cffddc049e4d3d9f9a7c8c55a25 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3448,6 +3448,8 @@ PRIVATE
+     tele/tele_repo.h
+     tele/tele_restrict.cpp
+     tele/tele_restrict.h
++    tele/tele_rich_length.cpp
++    tele/tele_rich_length.h
+     tele/tele_rich_quote.cpp
+     tele/tele_rich_quote.h
+     tele/tele_rich_timestamps.cpp
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index a0d419fcada039a15dcba262978052ba0c4610dd..1b50383893bd0618716453117d3db8f3c84d281f 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -62,6 +62,11 @@
+ 			"many": "%1 слоёв с автоориентацией"
+ 		},
+ 		"%1 beta": "%1 beta",
++		"%1 blocks": {
++			"one": "%1 блок",
++			"few": "%1 блока",
++			"many": "%1 блоков"
++		},
+ 		"%1 can spend Stars or give away gifts.": "%1 может тратить звёзды или дарить подарки.",
+ 		"%1 can take over the account, intercepting it needs the grant 'unsafe.disableApiFiltering'": "%1 даёт полный контроль над аккаунтом, чтобы его перехватывать, нужно разрешение 'unsafe.disableApiFiltering'",
+ 		"%1 can't be undone.": "%1 нельзя отменить.",
+@@ -632,6 +637,7 @@
+ 		"Blank line": "Пустая строка",
+ 		"Blank name, has a username": "Пустое имя, есть имя пользователя",
+ 		"Blank name, no username": "Пустое имя, без имени пользователя",
++		"Blocks": "Блоков",
+ 		"Bluesky": "Bluesky",
+ 		"Blurred photo as profile background": "Размытое фото как фон профиля",
+ 		"Bold": "Жирный",
+@@ -1253,8 +1259,10 @@
+ 		"Importing gifts": "Импорт подарков",
+ 		"In %1": "Входящие %1",
+ 		"In Saved Messages": "В Избранном",
++		"In a window": "В окне",
+ 		"In bot chats": "В чатах с ботами",
+ 		"In profiles": "В профилях",
++		"In the chat": "В чате",
+ 		"In the media viewer, when it differs from the message date.": "В просмотре медиа, если дата загрузки отличается от даты сообщения.",
+ 		"In your sets and the panel's search.": "В ваших наборах и в поиске на панели.",
+ 		"Include row in export": "Включить ряд в экспорт",
+@@ -1504,6 +1512,7 @@
+ 		"No gifts to import.": "Нет подарков для импорта.",
+ 		"No known menus.": "Нет распознанных меню.",
+ 		"No label": "Без надписи",
++		"No limit": "Без ограничений",
+ 		"No logs": "Нет журналов",
+ 		"No longer asks for:": "Больше не запрашивает:",
+ 		"No match, the link stays as it is.": "Совпадений нет, ссылка остаётся как есть.",
+@@ -1836,6 +1845,8 @@
+ 		"Ribbon text": "Текст ленты",
+ 		"Ribbon text…": "Текст ленты…",
+ 		"Rich message": "Расширенное сообщение",
++		"Rich message length": "Длина расширенных сообщений",
++		"Rich messages": "Расширенные сообщения",
+ 		"Right arrow or Tab inserts the result.": "Стрелка вправо или Tab вставляет результат.",
+ 		"Right-click a bot button in a message.": "Нажмите правой кнопкой на кнопку бота в сообщении.",
+ 		"Right-click a custom emoji in a message to copy its ID.": "Нажмите правой кнопкой на пользовательский эмодзи в сообщении, чтобы скопировать его ID.",
+@@ -2067,6 +2078,7 @@
+ 		"Show matching blockquotes as reply quotes": "Показывать совпадающие цитаты в заголовке ответа",
+ 		"Show message ID in the message menu": "Показывать ID в меню сообщения",
+ 		"Show more": "Показать больше",
++		"Show more opens": "«Показать больше» открывает",
+ 		"Show notifications.": "Показывать уведомления.",
+ 		"Show online members in big groups": "Показывать участников в сети в больших группах",
+ 		"Show or hide pinned messages": "Показать или скрыть закреплённые сообщения",
+@@ -2742,6 +2754,7 @@
+ 		"inputPeerChat(chat_id:%1)": "inputPeerChat(chat_id:%1)",
+ 		"inputPeerUser(user_id:%1, access_hash:%2)": "inputPeerUser(user_id:%1, access_hash:%2)",
+ 		"inputUser(user_id:%1, access_hash:%2)": "inputUser(user_id:%1, access_hash:%2)",
++		"instant view": "мгновенный просмотр",
+ 		"interceptRpc %1": "interceptRpc %1",
+ 		"interceptUpdate: can't read updates: ": "interceptUpdate: не удалось прочитать обновления: ",
+ 		"interval min %1 / avg %2 / max %3 ms": "interval min %1 / avg %2 / max %3 ms",
+@@ -2897,6 +2910,7 @@
+ 		"settings page": "страница настроек",
+ 		"shared media": "общие медиа",
+ 		"shortcut ": "сочетание клавиш ",
++		"show more": "показать больше",
+ 		"show typing": "показывать, что вы печатаете",
+ 		"side button": "боковая кнопка",
+ 		"silent sending is a setting of channels you post in": "отправка без звука — это настройка каналов, в которых вы публикуете",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index eeb5fe213143d44a4161df1a73dcd5cb7ce6898c..8588cfa759b718e54d6de6b3a96c77799741a10c 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -62,6 +62,11 @@
+ 			"many": "%1 шарів з автоорієнтацією"
+ 		},
+ 		"%1 beta": "%1 beta",
++		"%1 blocks": {
++			"one": "%1 блок",
++			"few": "%1 блоки",
++			"many": "%1 блоків"
++		},
+ 		"%1 can spend Stars or give away gifts.": "%1 може витрачати зірки або дарувати подарунки.",
+ 		"%1 can take over the account, intercepting it needs the grant 'unsafe.disableApiFiltering'": "%1 може дати повний контроль над акаунтом, для його перехоплення потрібен дозвіл 'unsafe.disableApiFiltering'",
+ 		"%1 can't be undone.": "%1 не можна скасувати.",
+@@ -632,6 +637,7 @@
+ 		"Blank line": "Порожній рядок",
+ 		"Blank name, has a username": "Порожнє ім'я, є ім'я користувача",
+ 		"Blank name, no username": "Порожнє ім'я, без імені користувача",
++		"Blocks": "Блоків",
+ 		"Bluesky": "Bluesky",
+ 		"Blurred photo as profile background": "Розмите фото як фон профілю",
+ 		"Bold": "Жирний",
+@@ -1253,8 +1259,10 @@
+ 		"Importing gifts": "Імпорт подарунків",
+ 		"In %1": "Вхідні %1",
+ 		"In Saved Messages": "У Збереженому",
++		"In a window": "У вікні",
+ 		"In bot chats": "У чатах із ботами",
+ 		"In profiles": "У профілях",
++		"In the chat": "У чаті",
+ 		"In the media viewer, when it differs from the message date.": "У перегляді медіа, якщо відрізняється від дати повідомлення.",
+ 		"In your sets and the panel's search.": "У ваших наборах і в пошуку на панелі.",
+ 		"Include row in export": "Додати ряд до експорту",
+@@ -1504,6 +1512,7 @@
+ 		"No gifts to import.": "Немає подарунків для імпорту.",
+ 		"No known menus.": "Немає відомих меню.",
+ 		"No label": "Без підпису",
++		"No limit": "Без обмежень",
+ 		"No logs": "Немає журналів",
+ 		"No longer asks for:": "Більше не просить:",
+ 		"No match, the link stays as it is.": "Збігів немає, посилання лишається як є.",
+@@ -1836,6 +1845,8 @@
+ 		"Ribbon text": "Текст стрічки",
+ 		"Ribbon text…": "Текст стрічки…",
+ 		"Rich message": "Розширене повідомлення",
++		"Rich message length": "Довжина розширених повідомлень",
++		"Rich messages": "Розширені повідомлення",
+ 		"Right arrow or Tab inserts the result.": "Стрілка вправо або Tab вставляє результат.",
+ 		"Right-click a bot button in a message.": "Натисніть правою кнопкою миші на кнопці бота в повідомленні.",
+ 		"Right-click a custom emoji in a message to copy its ID.": "Натисніть правою кнопкою на власний емодзі в повідомленні, щоб скопіювати його ID.",
+@@ -2067,6 +2078,7 @@
+ 		"Show matching blockquotes as reply quotes": "Показувати однакові цитати в заголовку відповіді",
+ 		"Show message ID in the message menu": "Показувати ID у меню повідомлення",
+ 		"Show more": "Показати більше",
++		"Show more opens": "«Показати більше» відкриває",
+ 		"Show notifications.": "Показувати сповіщення.",
+ 		"Show online members in big groups": "Показувати учасників у мережі у великих групах",
+ 		"Show or hide pinned messages": "Показати або приховати закріплені",
+@@ -2742,6 +2754,7 @@
+ 		"inputPeerChat(chat_id:%1)": "inputPeerChat(chat_id:%1)",
+ 		"inputPeerUser(user_id:%1, access_hash:%2)": "inputPeerUser(user_id:%1, access_hash:%2)",
+ 		"inputUser(user_id:%1, access_hash:%2)": "inputUser(user_id:%1, access_hash:%2)",
++		"instant view": "миттєвий перегляд",
+ 		"interceptRpc %1": "interceptRpc %1",
+ 		"interceptUpdate: can't read updates: ": "interceptUpdate: не вдалося прочитати оновлення: ",
+ 		"interval min %1 / avg %2 / max %3 ms": "interval min %1 / avg %2 / max %3 ms",
+@@ -2897,6 +2910,7 @@
+ 		"settings page": "сторінка налаштувань",
+ 		"shared media": "спільні медіа",
+ 		"shortcut ": "сполучення клавіш ",
++		"show more": "показати більше",
+ 		"show typing": "показувати, що ви друкуєте",
+ 		"side button": "бічна кнопка",
+ 		"silent sending is a setting of channels you post in": "надсилання без звуку — це налаштування каналів, у яких ви публікуєте",
+diff --git a/Telegram/SourceFiles/history/view/history_view_element.cpp b/Telegram/SourceFiles/history/view/history_view_element.cpp
+index 78c74f7e7ea78528773b52ea19012804e9bc669e..daabc04cba8eae9d3b668ed430fbd1be72650093 100644
+--- a/Telegram/SourceFiles/history/view/history_view_element.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_element.cpp
+@@ -83,6 +83,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_invisible.h"
+ #include "tele/tele_options.h"
+ #include "tele/tele_recover_forwarded.h"
++#include "tele/tele_rich_length.h"
+ #include "tele/tele_send_order.h"
+ #include "tele/tele_shot.h"
+ #include "tele/tele_shot_sharp.h"
+@@ -2241,6 +2242,7 @@ void Element::validateText() {
+ 			auto &blocks = prepared.content.blocks.blocks;
+ 			blocks.erase(blocks.begin());
+ 		}
++		Tele::CutRichBlocks(this, runtime, prepared.content.blocks.blocks);
+ 		ClickHandler::clearActive(this);
+ 		runtime->article.setContent(std::move(prepared.content));
+ 		Tele::TrackRichCodeLines(this);
+@@ -2370,7 +2372,7 @@ void Element::validateText() {
+ 	}
+ 	ensureRichPage((_flags & Flag::ServiceMessage)
+ 		? nullptr
+-		: _textItem->translatedRichPage());
++		: Tele::RichPageToShow(_textItem, _textItem->translatedRichPage()));
+ }
+ 
+ void Element::setTextWithLinks(
+diff --git a/Telegram/SourceFiles/history/view/history_view_message.cpp b/Telegram/SourceFiles/history/view/history_view_message.cpp
+index d952c1c71d2237be41b4fcabd10c6fa1c298ca26..9e0e47dacef9a58811c7d4805c7856ded3459459 100644
+--- a/Telegram/SourceFiles/history/view/history_view_message.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_message.cpp
+@@ -76,6 +76,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_options.h"
+ #include "tele/tele_protected.h"
+ #include "tele/tele_recover_forwarded.h"
++#include "tele/tele_rich_length.h"
+ #include "tele/tele_shot.h"
+ #include "tele/tele_shot_sharp.h"
+ 
+@@ -3419,6 +3420,7 @@ void Message::paintRichText(
+ 		not_null<HistoryMessageRichPage*> rich,
+ 		QRect rect,
+ 		const PaintContext &context) const {
++	Tele::LoadFullRichPage(this, rich);
+ 	const auto stm = context.messageStyle();
+ 	const auto paletteVersion = context.st->paletteVersion();
+ 	if (rich->paletteVersion != paletteVersion) {
+@@ -5982,12 +5984,18 @@ void Message::updateViewButtonExistence() {
+ 			colorIndex(),
+ 			[=] { repaint(); });
+ 	};
+-	if (const auto richPage = item->richPage(); richPage && richPage->part) {
++	if (const auto button = Tele::RichViewButton(item, richpage())
++		; button != Tele::RichButton::None) {
+ 		const auto itemId = item->fullId();
+-		if (_viewButton && _viewButton->matches(itemId)) {
++		const auto less = (button == Tele::RichButton::Less);
++		if (_viewButton && _viewButton->matches(itemId, less)) {
+ 			return;
+ 		}
+-		_viewButton = make(itemId);
++		_viewButton = std::make_unique<ViewButton>(
++			itemId,
++			colorIndex(),
++			[=] { repaint(); },
++			less);
+ 		return;
+ 	}
+ 	const auto media = item->media();
+diff --git a/Telegram/SourceFiles/history/view/history_view_message.h b/Telegram/SourceFiles/history/view/history_view_message.h
+index 967964a0b747c135c905b6b2117da49de9638f0c..e5898794ee48a6a7bdde3cbcf6f272287b4f1139 100644
+--- a/Telegram/SourceFiles/history/view/history_view_message.h
++++ b/Telegram/SourceFiles/history/view/history_view_message.h
+@@ -112,6 +112,8 @@ struct HistoryMessageRichPage
+ 	mutable uint16 demandedTextWidth = 0;
+ 	bool hasUnsupportedBlocks = false;
+ 	bool skipLeadingQuote = false;
++	bool teleCut = false;
++	bool teleNeedsFull = false;
+ 	mutable ClickHandlerPtr handler;
+ 	mutable std::optional<Iv::Markdown::MarkdownArticleHorizontalScrollHit> handlerHorizontalScrollHit;
+ 	mutable QPoint handlerHorizontalScrollPoint;
+diff --git a/Telegram/SourceFiles/history/view/history_view_view_button.cpp b/Telegram/SourceFiles/history/view/history_view_view_button.cpp
+index a38653f3dabff48e5a1d52e1423cccf20fa6784b..7c3af644eea9c825268d822a95c34f3521de0d0f 100644
+--- a/Telegram/SourceFiles/history/view/history_view_view_button.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_view_button.cpp
+@@ -20,6 +20,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/effects/ripple_animation.h"
+ #include "ui/painter.h"
+ #include "window/window_session_controller.h"
++#include "tele/tele_rich_length.h"
+ #include "tele/tele_shot_sharp.h"
+ 
+ #include "styles/style_chat.h"
+@@ -76,13 +77,17 @@ namespace {
+ 			: nullptr;
+ 		if (!controller || !item) {
+ 			return;
++		} else if (Tele::HandleRichShowMore(not_null{ item })) {
++			return;
+ 		}
+ 		Core::App().iv().showRichMessage(controller, not_null{ item });
+ 	});
+ }
+ 
+-[[nodiscard]] QString MakeRichMessageButtonText() {
+-	return tr::lng_view_button_full_article(tr::now);
++[[nodiscard]] QString MakeRichMessageButtonText(bool less) {
++	return less
++		? tr::lng_channels_your_less(tr::now)
++		: tr::lng_view_button_full_article(tr::now);
+ }
+ 
+ } // namespace
+@@ -95,7 +100,8 @@ struct ViewButton::Inner {
+ 	Inner(
+ 		FullMsgId itemId,
+ 		uint8 colorIndex,
+-		Fn<void()> updateCallback);
++		Fn<void()> updateCallback,
++		bool less);
+ 
+ 	void createRipple(int height);
+ 	void toggleRipple(bool pressed, int height);
+@@ -110,6 +116,7 @@ struct ViewButton::Inner {
+ 	uint32 colorIndex : 6 = 0;
+ 	uint32 aboveInfo : 1 = 0;
+ 	uint32 externalLink : 1 = 0;
++	bool less = false;
+ 	QPoint lastPoint;
+ 	std::unique_ptr<Ui::RippleAnimation> ripple;
+ 	Ui::Text::String text;
+@@ -136,7 +143,8 @@ ViewButton::Inner::Inner(
+ ViewButton::Inner::Inner(
+ 	FullMsgId itemId,
+ 	uint8 colorIndex,
+-	Fn<void()> updateCallback)
++	Fn<void()> updateCallback,
++	bool less)
+ : kind(Kind::RichMessage)
+ , margins(st::historyViewButtonMargins)
+ , link(MakeRichMessageButtonClickHandler(itemId))
+@@ -144,7 +152,8 @@ ViewButton::Inner::Inner(
+ , itemId(itemId)
+ , colorIndex(colorIndex)
+ , aboveInfo(1)
+-, text(st::historyViewButtonTextStyle, MakeRichMessageButtonText()) {
++, less(less)
++, text(st::historyViewButtonTextStyle, MakeRichMessageButtonText(less)) {
+ }
+ 
+ void ViewButton::Inner::createRipple(int height) {
+@@ -183,11 +192,13 @@ ViewButton::ViewButton(
+ ViewButton::ViewButton(
+ 		FullMsgId itemId,
+ 		uint8 colorIndex,
+-		Fn<void()> updateCallback)
++		Fn<void()> updateCallback,
++		bool less)
+ : _inner(std::make_unique<Inner>(
+ 	itemId,
+ 	colorIndex,
+-	std::move(updateCallback))) {
++	std::move(updateCallback),
++	less)) {
+ }
+ 
+ ViewButton::~ViewButton() {
+@@ -197,8 +208,10 @@ bool ViewButton::matches(not_null<Data::Media*> media) const {
+ 	return (_inner->kind == Kind::Giveaway) && (_inner->media == media);
+ }
+ 
+-bool ViewButton::matches(FullMsgId itemId) const {
+-	return (_inner->kind == Kind::RichMessage) && (_inner->itemId == itemId);
++bool ViewButton::matches(FullMsgId itemId, bool less) const {
++	return (_inner->kind == Kind::RichMessage)
++		&& (_inner->itemId == itemId)
++		&& (_inner->less == less);
+ }
+ 
+ void ViewButton::resized() const {
+diff --git a/Telegram/SourceFiles/history/view/history_view_view_button.h b/Telegram/SourceFiles/history/view/history_view_view_button.h
+index 1a6671b6dfcbbe5f0817063c0f528bd8da2e8b02..8112164a8db83f3d31dee57e91b8c5c82d3c2290 100644
+--- a/Telegram/SourceFiles/history/view/history_view_view_button.h
++++ b/Telegram/SourceFiles/history/view/history_view_view_button.h
+@@ -36,14 +36,15 @@ public:
+ 	ViewButton(
+ 		FullMsgId itemId,
+ 		uint8 colorIndex,
+-		Fn<void()> updateCallback);
++		Fn<void()> updateCallback,
++		bool less = false);
+ 	~ViewButton();
+ 
+ 	[[nodiscard]] static bool MediaHasViewButton(
+ 		not_null<Data::Media*> media);
+ 
+ 	[[nodiscard]] bool matches(not_null<Data::Media*> media) const;
+-	[[nodiscard]] bool matches(FullMsgId itemId) const;
++	[[nodiscard]] bool matches(FullMsgId itemId, bool less = false) const;
+ 	[[nodiscard]] int height() const;
+ 	[[nodiscard]] bool belowMessageInfo() const;
+ 
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index a2430e779f82a5a4e134553b15df1dd2f0480b8d..018065df4068f6c43b9d873bcb338bb4907aee98 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -59,6 +59,7 @@
+ #include "tele/tele_options.h"
+ #include "tele/tele_profile_preview.h"
+ #include "tele/tele_reaction_editor.h"
++#include "tele/tele_rich_length.h"
+ #include "tele/tele_server_notices.h"
+ #include "tele/tele_settings_io_box.h"
+ #include "tele/tele_title_box.h"
+@@ -3384,6 +3385,32 @@ void AddMergeSeparator(SectionBuilder &builder) {
+ 	});
+ }
+ 
++void AddRichMessageLength(SectionBuilder &builder) {
++	const auto &option = base::options::lookup<QString>(
++		::Tele::kOptionRichMessageLength);
++	const auto controller = builder.controller();
++	const auto button = AddButton(builder, {
++		.id = option.id(),
++		.title = rpl::single(::Tele::Lower(option.name())),
++		.st = &st::settingsButtonNoIcon,
++		.label = ::Tele::RichMessageLengthValue(
++		) | rpl::map(::Tele::RichMessageLengthLabel),
++		.onClick = [=] {
++			controller->show(Box(::Tele::RichMessageLengthBox));
++		},
++		.keywords = {
++			option.name(),
++			u"show more"_q,
++			u"blocks"_q,
++			u"long"_q,
++			u"article"_q,
++		},
++	});
++	if (button) {
++		SetupLink(button, option.id());
++	}
++}
++
+ void FillMessages(SectionBuilder &builder) {
+ 	AddSkip(builder);
+ 	AddGroupTitle(builder, u"Messages"_q);
+@@ -3523,6 +3550,20 @@ void FillMessages(SectionBuilder &builder) {
+ 		::Tele::kOptionReturnPoint,
+ 		{ u"jump"_q, u"scroll"_q });
+ 	AddGroupDivider(builder);
++	AddGroupTitle(builder, u"Rich messages"_q);
++	AddRichMessageLength(builder);
++	AddButtonChoice(
++		builder,
++		::Tele::kOptionRichShowMore,
++		::Tele::RichShowMore,
++		::Tele::SetRichShowMore,
++		::Tele::RichShowMoreValue,
++		{
++			{ QString(), u"In a window"_q },
++			{ u"chat"_q, u"In the chat"_q },
++		},
++		{ u"show more"_q, u"expand"_q, u"instant view"_q, u"article"_q });
++	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Code blocks"_q);
+ 	AddOptionToggle(
+ 		builder,
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 19f95a4008c933be4f4af912bfc9f5361f3f34ac..dffeca0bd6e958b40eea579c8f831647c4be1249 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -75,6 +75,8 @@ const char kOptionReduceMotion[] = "tele-reduce-motion";
+ const char kOptionReduceMotionSaved[] = "tele-reduce-motion-saved";
+ const char kOptionSnow[] = "tele-snow";
+ const char kOptionSettingsLinkPreviews[] = "tele-settings-link-previews";
++const char kOptionRichMessageLength[] = "tele-rich-message-length";
++const char kOptionRichShowMore[] = "tele-rich-show-more";
+ const char kOptionChatListPlaceholder[] = "tele-placeholder-chats";
+ const char kOptionFoldersPlaceholder[] = "tele-placeholder-folders";
+ const char kOptionPackPlaceholders[] = "tele-placeholder-packs";
+@@ -736,6 +738,16 @@ base::options::toggle SnowOption({
+ 	.name = "Snow",
+ });
+ 
++base::options::option<QString> RichMessageLengthOption({
++	.id = kOptionRichMessageLength,
++	.name = "Rich message length",
++});
++
++base::options::option<QString> RichShowMoreOption({
++	.id = kOptionRichShowMore,
++	.name = "Show more opens",
++});
++
+ base::options::toggle SettingsLinkPreviewsOption({
+ 	.id = kOptionSettingsLinkPreviews,
+ 	.name = "Settings link previews",
+@@ -2703,6 +2715,64 @@ bool LoadingPlaceholders() {
+ 	return LoadingPlaceholdersOption.value();
+ }
+ 
++namespace {
++
++[[nodiscard]] QString NormalizedRichShowMore(const QString &value) {
++	return (value == u"chat"_q) ? value : QString();
++}
++
++} // namespace
++
++QString NormalizeRichMessageLength(const QString &value) {
++	if (value == u"all"_q) {
++		return value;
++	}
++	auto ok = false;
++	const auto blocks = value.toInt(&ok);
++	return (ok
++		&& blocks >= 1
++		&& blocks <= kMaxRichMessageLength
++		&& QString::number(blocks) == value)
++		? value
++		: QString();
++}
++
++QString RichMessageLength() {
++	return NormalizeRichMessageLength(RichMessageLengthOption.value());
++}
++
++void SetRichMessageLength(const QString &value) {
++	RichMessageLengthOption.set(NormalizeRichMessageLength(value));
++}
++
++rpl::producer<QString> RichMessageLengthValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(
++		RichMessageLengthOption.changes()
++	) | rpl::map([] {
++		return RichMessageLength();
++	});
++}
++
++QString RichShowMore() {
++	return NormalizedRichShowMore(RichShowMoreOption.value());
++}
++
++void SetRichShowMore(const QString &value) {
++	RichShowMoreOption.set(NormalizedRichShowMore(value));
++}
++
++rpl::producer<QString> RichShowMoreValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(
++		RichShowMoreOption.changes()
++	) | rpl::map([] {
++		return RichShowMore();
++	});
++}
++
+ bool SettingsLinkPreviews() {
+ 	return SettingsLinkPreviewsOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index d549b36ed223a929e27b77c19271a25db31f85bc..70d2f3fe95b4b772cf2a83b38dd3832e24a6c9be 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -69,6 +69,8 @@ extern const char kOptionReduceMotion[];
+ extern const char kOptionReduceMotionSaved[];
+ extern const char kOptionSnow[];
+ extern const char kOptionSettingsLinkPreviews[];
++extern const char kOptionRichMessageLength[];
++extern const char kOptionRichShowMore[];
+ extern const char kOptionChatListPlaceholder[];
+ extern const char kOptionFoldersPlaceholder[];
+ extern const char kOptionPackPlaceholders[];
+@@ -403,6 +405,14 @@ void SetLinkPreviews(const QString &value);
+ void SetReduceMotionSaved(const QString &value);
+ [[nodiscard]] rpl::producer<bool> SnowValue();
+ [[nodiscard]] bool SettingsLinkPreviews();
++inline constexpr auto kMaxRichMessageLength = 500;
++[[nodiscard]] QString NormalizeRichMessageLength(const QString &value);
++[[nodiscard]] QString RichMessageLength();
++void SetRichMessageLength(const QString &value);
++[[nodiscard]] rpl::producer<QString> RichMessageLengthValue();
++[[nodiscard]] QString RichShowMore();
++void SetRichShowMore(const QString &value);
++[[nodiscard]] rpl::producer<QString> RichShowMoreValue();
+ [[nodiscard]] bool ChatListPlaceholder();
+ [[nodiscard]] bool FoldersPlaceholder();
+ [[nodiscard]] bool PackPlaceholders();
+diff --git a/Telegram/SourceFiles/tele/tele_rich_length.cpp b/Telegram/SourceFiles/tele/tele_rich_length.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..0575f442b5c60f0b9bd85d1eba5cc8612e848562
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_rich_length.cpp
+@@ -0,0 +1,326 @@
++#include "tele/tele_rich_length.h"
++
++#include "base/weak_ptr.h"
++#include "core/application.h"
++#include "data/data_session.h"
++#include "history/history.h"
++#include "history/history_item.h"
++#include "history/view/history_view_element.h"
++#include "history/view/history_view_message.h"
++#include "iv/iv_instance.h"
++#include "iv/iv_rich_page.h"
++#include "iv/markdown/iv_markdown_article_layout_blocks.h"
++#include "iv/markdown/iv_markdown_prepare.h"
++#include "main/main_session.h"
++#include "lang/lang_keys.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_options.h"
++#include "tele/tele_translations.h"
++#include "ui/boxes/single_choice_box.h"
++#include "ui/layers/generic_box.h"
++#include "ui/widgets/fields/number_input.h"
++#include "ui/wrap/padding_wrap.h"
++#include "styles/style_layers.h"
++#include "styles/style_widgets.h"
++
++#include <unordered_map>
++
++namespace Tele {
++namespace {
++
++constexpr auto kNoLimit = std::numeric_limits<int>::max();
++constexpr auto kCompactThreshold = 256;
++constexpr auto kPresets = std::array{ 3, 5, 10, 20, 50 };
++
++struct SessionState {
++	base::flat_set<FullMsgId> expanded;
++	base::flat_set<FullMsgId> requested;
++	base::flat_set<FullMsgId> failed;
++};
++
++struct State {
++	State();
++
++	base::flat_map<not_null<Main::Session*>, SessionState> sessions;
++	std::unordered_map<
++		const HistoryView::Element*,
++		base::weak_ptr<HistoryView::Element>> views;
++	size_t compactAt = kCompactThreshold;
++	rpl::lifetime lifetime;
++};
++
++State &Get() {
++	static State state;
++	return state;
++}
++
++void RefreshAll(State &state) {
++	auto items = base::flat_set<not_null<HistoryItem*>>();
++	for (const auto &[key, weak] : state.views) {
++		if (const auto view = weak.get()) {
++			items.emplace(view->data());
++		}
++	}
++	state.views.clear();
++	for (const auto &item : items) {
++		item->history()->owner().requestItemViewRefresh(item);
++	}
++}
++
++State::State() {
++	rpl::merge(
++		RichMessageLengthValue() | rpl::skip(1) | rpl::to_empty,
++		RichShowMoreValue() | rpl::skip(1) | rpl::to_empty
++	) | rpl::on_next([] {
++		auto &state = Get();
++		for (auto &[session, entry] : state.sessions) {
++			entry.expanded.clear();
++		}
++		RefreshAll(state);
++	}, lifetime);
++}
++
++SessionState &ForSession(not_null<Main::Session*> session) {
++	auto &state = Get();
++	const auto i = state.sessions.find(session);
++	if (i != end(state.sessions)) {
++		return i->second;
++	}
++	session->lifetime().add([=] {
++		Get().sessions.remove(session);
++	});
++	return state.sessions.emplace(session, SessionState()).first->second;
++}
++
++void Track(not_null<HistoryView::Element*> view) {
++	auto &state = Get();
++	state.views.emplace(view.get(), base::make_weak(view.get()));
++	if (state.views.size() < state.compactAt) {
++		return;
++	}
++	std::erase_if(state.views, [](const auto &pair) {
++		return !pair.second.get();
++	});
++	state.compactAt = std::max(
++		size_t(kCompactThreshold),
++		state.views.size() * 2);
++}
++
++[[nodiscard]] int Limit() {
++	const auto value = RichMessageLength();
++	return value.isEmpty()
++		? 0
++		: (value == u"all"_q)
++		? kNoLimit
++		: value.toInt();
++}
++
++[[nodiscard]] bool Expanded(not_null<HistoryItem*> item) {
++	return ForSession(&item->history()->session()).expanded.contains(
++		item->fullId());
++}
++
++[[nodiscard]] int CountBlocks(
++		const std::vector<Iv::Markdown::PreparedBlock> &blocks) {
++	return int(ranges::count_if(blocks, [](const auto &block) {
++		return !Iv::Markdown::IsAnchorOnlyBlock(block);
++	}));
++}
++
++void Refresh(not_null<HistoryItem*> item) {
++	item->history()->owner().requestItemViewRefresh(item);
++}
++
++} // namespace
++
++std::shared_ptr<const Iv::RichPage> RichPageToShow(
++		not_null<HistoryItem*> item,
++		std::shared_ptr<const Iv::RichPage> page) {
++	if (!page || page != item->richPage() || !page->part) {
++		return page;
++	}
++	const auto full = item->fullRichPage();
++	return (full && (Limit() || Expanded(item))) ? full : page;
++}
++
++void CutRichBlocks(
++		not_null<HistoryView::Element*> view,
++		not_null<HistoryView::HistoryMessageRichPage*> rich,
++		std::vector<Iv::Markdown::PreparedBlock> &blocks) {
++	rich->teleCut = false;
++	rich->teleNeedsFull = false;
++	Track(view);
++	const auto limit = Limit();
++	const auto expanded = Expanded(view->data());
++	if (!limit && !expanded) {
++		return;
++	}
++	const auto partial = rich->page && rich->page->part;
++	if (expanded) {
++		rich->teleNeedsFull = partial;
++		return;
++	}
++	const auto count = CountBlocks(blocks);
++	if (count <= limit) {
++		rich->teleNeedsFull = partial;
++		return;
++	}
++	auto kept = 0;
++	const auto from = ranges::find_if(blocks, [&](const auto &block) {
++		return !Iv::Markdown::IsAnchorOnlyBlock(block) && (++kept > limit);
++	});
++	blocks.erase(from, end(blocks));
++	rich->teleCut = true;
++}
++
++void LoadFullRichPage(
++		not_null<const HistoryView::Element*> view,
++		not_null<const HistoryView::HistoryMessageRichPage*> rich) {
++	if (!rich->teleNeedsFull) {
++		return;
++	}
++	const auto item = view->data();
++	if (item->fullRichPage()) {
++		return;
++	}
++	const auto session = &item->history()->session();
++	auto &requested = ForSession(session).requested;
++	if (!requested.emplace(item->fullId()).second) {
++		return;
++	}
++	const auto itemId = item->fullId();
++	Core::App().iv().resolveRichMessage(session, item, [=](
++			std::shared_ptr<const Iv::RichPage> page) {
++		if (!page) {
++			ForSession(session).failed.emplace(itemId);
++			return;
++		}
++		if (const auto item = session->data().message(itemId)) {
++			Refresh(item);
++		}
++	});
++}
++
++RichButton RichViewButton(
++		not_null<HistoryItem*> item,
++		const HistoryView::HistoryMessageRichPage *rich) {
++	const auto page = item->richPage();
++	const auto partial = page && page->part;
++	if (!rich || (!Limit() && RichShowMore().isEmpty())) {
++		return partial ? RichButton::More : RichButton::None;
++	}
++	const auto shownPartial = rich->page && rich->page->part;
++	if (Expanded(item)) {
++		return shownPartial ? RichButton::More : RichButton::Less;
++	}
++	return (rich->teleCut || shownPartial)
++		? RichButton::More
++		: RichButton::None;
++}
++
++bool HandleRichShowMore(not_null<HistoryItem*> item) {
++	const auto id = item->fullId();
++	auto &state = ForSession(&item->history()->session());
++	if (RichShowMore().isEmpty()
++		|| state.failed.contains(id)
++		|| item->translatedRichPage() != item->richPage()) {
++		return false;
++	}
++	auto &expanded = state.expanded;
++	if (!expanded.remove(id)) {
++		expanded.emplace(id);
++	}
++	Refresh(item);
++	return true;
++}
++
++QString RichMessageLengthLabel(const QString &value) {
++	if (value.isEmpty()) {
++		return Lower(u"Default"_q);
++	} else if (value == u"all"_q) {
++		return Lower(u"No limit"_q);
++	}
++	const auto blocks = value.toInt();
++	return Lower(Plural(u"%1 block"_q, u"%1 blocks"_q, blocks)).arg(blocks);
++}
++
++void CustomRichMessageLengthBox(not_null<Ui::GenericBox*> box) {
++	box->setTitle(rpl::single(Lower(u"Rich message length"_q)));
++	const auto current = Limit();
++	const auto wrap = box->addRow(object_ptr<Ui::FixedHeightWidget>(
++		box,
++		st::defaultInputField.heightMin));
++	const auto field = Ui::CreateChild<Ui::NumberInput>(
++		wrap,
++		st::defaultInputField,
++		rpl::single(Lower(u"Blocks"_q)),
++		(current > 0 && current < kNoLimit)
++			? QString::number(current)
++			: QString(),
++		kMaxRichMessageLength);
++	wrap->widthValue() | rpl::on_next([=](int width) {
++		field->move(0, 0);
++		field->resize(width, field->height());
++		wrap->resize(width, field->height());
++	}, wrap->lifetime());
++	field->selectAll();
++	box->setFocusCallback([=] {
++		field->setFocusFast();
++	});
++	const auto save = [=] {
++		const auto value = field->getLastText().toInt();
++		if (value < 1 || value > kMaxRichMessageLength) {
++			field->showError();
++			return;
++		}
++		SetRichMessageLength(QString::number(value));
++		box->closeBox();
++	};
++	QObject::connect(field, &Ui::NumberInput::submitted, box, save);
++	box->addButton(tr::lng_settings_save(), save);
++	box->addButton(tr::lng_cancel(), [=] {
++		box->closeBox();
++	});
++}
++
++void RichMessageLengthBox(not_null<Ui::GenericBox*> box) {
++	auto values = std::vector<QString>{ QString() };
++	for (const auto blocks : kPresets) {
++		values.push_back(QString::number(blocks));
++	}
++	values.push_back(u"all"_q);
++	auto options = std::vector<QString>();
++	for (const auto &value : values) {
++		options.push_back(RichMessageLengthLabel(value));
++	}
++	options.push_back(Lower(u"Custom"_q));
++	const auto now = RichMessageLength();
++	const auto i = ranges::find(values, now);
++	const auto custom = (i == end(values));
++	const auto show = box->uiShow();
++	const auto openCustom = [=] {
++		crl::on_main([=] {
++			show->showBox(Box(CustomRichMessageLengthBox));
++		});
++	};
++	SingleChoiceBox(box, {
++		.title = rpl::single(Lower(u"Rich message length"_q)),
++		.options = options,
++		.initialSelection = custom ? int(values.size()) : int(i - begin(values)),
++		.callback = [=](int index) {
++			if (index == int(values.size())) {
++				openCustom();
++			} else {
++				SetRichMessageLength(values[index]);
++			}
++		},
++	});
++	if (custom) {
++		box->addLeftButton(rpl::single(Lower(u"Change"_q)), [=] {
++			openCustom();
++			box->closeBox();
++		});
++	}
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_rich_length.h b/Telegram/SourceFiles/tele/tele_rich_length.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..9a3117b0e2c9b45e1fb8cdefe2d1d7fbebf1d04f
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_rich_length.h
+@@ -0,0 +1,48 @@
++#pragma once
++
++class HistoryItem;
++
++namespace HistoryView {
++class Element;
++struct HistoryMessageRichPage;
++} // namespace HistoryView
++
++namespace Iv {
++struct RichPage;
++} // namespace Iv
++
++namespace Iv::Markdown {
++struct PreparedBlock;
++} // namespace Iv::Markdown
++
++namespace Ui {
++class GenericBox;
++} // namespace Ui
++
++namespace Tele {
++
++enum class RichButton {
++	None,
++	More,
++	Less,
++};
++
++[[nodiscard]] std::shared_ptr<const Iv::RichPage> RichPageToShow(
++	not_null<HistoryItem*> item,
++	std::shared_ptr<const Iv::RichPage> page);
++void CutRichBlocks(
++	not_null<HistoryView::Element*> view,
++	not_null<HistoryView::HistoryMessageRichPage*> rich,
++	std::vector<Iv::Markdown::PreparedBlock> &blocks);
++void LoadFullRichPage(
++	not_null<const HistoryView::Element*> view,
++	not_null<const HistoryView::HistoryMessageRichPage*> rich);
++[[nodiscard]] RichButton RichViewButton(
++	not_null<HistoryItem*> item,
++	const HistoryView::HistoryMessageRichPage *rich);
++[[nodiscard]] bool HandleRichShowMore(not_null<HistoryItem*> item);
++
++[[nodiscard]] QString RichMessageLengthLabel(const QString &value);
++void RichMessageLengthBox(not_null<Ui::GenericBox*> box);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index fc566f91c5afa425e9bd4d4f408f609c7a231a8a..650faa7400ba1a702934f8e17d16c1e41d68ba6b 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -180,6 +180,12 @@ struct Spec {
+ 		Toggle(kOptionReduceMotion),
+ 		Toggle(kOptionSnow),
+ 		Toggle(kOptionSettingsLinkPreviews),
++		Spec{
++			.id = kOptionRichMessageLength,
++			.kind = Kind::Plain,
++			.normalize = NormalizeRichMessageLength,
++		},
++		Choice(kOptionRichShowMore, { QString(), u"chat"_q }),
+ 		Toggle(kOptionChatListPlaceholder),
+ 		Toggle(kOptionFoldersPlaceholder),
+ 		Toggle(kOptionPackPlaceholders),

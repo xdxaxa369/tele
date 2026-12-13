@@ -1,0 +1,1185 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 4 Oct 2026 06:38:53 +0300
+Subject: [PATCH] feat: show usernames for invisible names
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ Telegram/SourceFiles/data/data_channel.cpp    |   7 +-
+ Telegram/SourceFiles/data/data_chat.cpp       |   7 +-
+ Telegram/SourceFiles/data/data_peer.cpp       |   3 +-
+ Telegram/SourceFiles/data/data_user.cpp       |   6 +-
+ .../SourceFiles/dialogs/dialogs_entry.cpp     |   4 +-
+ .../view/history_view_top_bar_widget.cpp      |   4 +-
+ .../SourceFiles/settings/settings_tele.cpp    |  88 +++
+ .../SourceFiles/tele/tele_bubble_badges.cpp   |  12 +-
+ Telegram/SourceFiles/tele/tele_invisible.cpp  | 614 ++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_invisible.h    |  45 ++
+ Telegram/SourceFiles/tele/tele_options.cpp    |  68 ++
+ Telegram/SourceFiles/tele/tele_options.h      |  11 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |  12 +-
+ .../SourceFiles/ui/widgets/marquee_label.cpp  |   3 +-
+ 15 files changed, 875 insertions(+), 11 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_invisible.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_invisible.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index c80cb8365234e745b5b4d2324bc807dc10a508cb..51c7abb1754e28a725199ba311b19f17037c5d58 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3131,6 +3131,8 @@ PRIVATE
+     tele/tele_inline_text.h
+     tele/tele_inline_via.cpp
+     tele/tele_inline_via.h
++    tele/tele_invisible.cpp
++    tele/tele_invisible.h
+     tele/tele_kept_store.cpp
+     tele/tele_kept_store.h
+     tele/tele_list_keys.cpp
+diff --git a/Telegram/SourceFiles/data/data_channel.cpp b/Telegram/SourceFiles/data/data_channel.cpp
+index 78d536161f8fdf773cc30859428f298b7173bc2e..924cc76c37943e2c8d080317fe061211d18f31e0 100644
+--- a/Telegram/SourceFiles/data/data_channel.cpp
++++ b/Telegram/SourceFiles/data/data_channel.cpp
+@@ -40,6 +40,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "storage/storage_account.h"
+ #include "tgw/tgw_storage.h"
+ #include "tele/tele_badges.h"
++#include "tele/tele_invisible.h"
+ #include "ui/unread_badge.h"
+ #include "window/notifications_manager.h"
+ 
+@@ -136,7 +137,11 @@ void ChannelData::setPhoto(const MTPChatPhoto &photo) {
+ void ChannelData::setName(
+ 		const QString &newName,
+ 		const QString &newUsername) {
+-	updateNameDelayed(newName.isEmpty() ? name() : newName, {}, newUsername);
++	const auto shown = Tele::ApplyInvisibleName(
++		this,
++		newName.isEmpty() ? name() : newName,
++		newUsername);
++	updateNameDelayed(shown, {}, newUsername);
+ }
+ 
+ void ChannelData::setUsername(const QString &username) {
+diff --git a/Telegram/SourceFiles/data/data_chat.cpp b/Telegram/SourceFiles/data/data_chat.cpp
+index 3c22f3786c5b3a2c94dc610296776d2e4177f74a..4c6c7232e433e6b8ac3698c383289391c72f4114 100644
+--- a/Telegram/SourceFiles/data/data_chat.cpp
++++ b/Telegram/SourceFiles/data/data_chat.cpp
+@@ -19,6 +19,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "data/data_user.h"
+ #include "history/history.h"
+ #include "main/main_session.h"
++#include "tele/tele_invisible.h"
+ 
+ namespace {
+ 
+@@ -109,7 +110,11 @@ bool ChatData::anyoneCanAddMembers() const {
+ }
+ 
+ void ChatData::setName(const QString &newName) {
+-	updateNameDelayed(newName.isEmpty() ? name() : newName, {}, {});
++	const auto shown = Tele::ApplyInvisibleName(
++		this,
++		newName.isEmpty() ? name() : newName,
++		QString());
++	updateNameDelayed(shown, {}, {});
+ }
+ 
+ void ChatData::applyEditAdmin(not_null<UserData*> user, bool isAdmin) {
+diff --git a/Telegram/SourceFiles/data/data_peer.cpp b/Telegram/SourceFiles/data/data_peer.cpp
+index 9fb0dde102037c9ad71e713c41ce21797d3451a0..d2dda60ffefd7f36a77213a7b35f22fd54e8d0ab 100644
+--- a/Telegram/SourceFiles/data/data_peer.cpp
++++ b/Telegram/SourceFiles/data/data_peer.cpp
+@@ -51,6 +51,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "window/notifications_manager.h"
+ #include "window/window_session_controller.h"
+ #include "tele/tele_changelog_chat.h"
++#include "tele/tele_invisible.h"
+ #include "tele/tele_local_names.h"
+ #include "tele/tele_shot_sharp.h"
+ 
+@@ -1393,7 +1394,7 @@ const QString &PeerData::name() const {
+ 
+ const QString &PeerData::shortName() const {
+ 	if (const auto user = asUser()) {
+-		if (Tele::HasLocalName(user)) {
++		if (Tele::HasLocalName(user) || Tele::InvisibleShortName(user)) {
+ 			return _name;
+ 		}
+ 		return user->firstName.isEmpty() ? user->lastName : user->firstName;
+diff --git a/Telegram/SourceFiles/data/data_user.cpp b/Telegram/SourceFiles/data/data_user.cpp
+index a3a305f3121049ac74d96c5ff9898c50009e22e0..6981f3af5b30590a100d28db0f0780d3e41ac241 100644
+--- a/Telegram/SourceFiles/data/data_user.cpp
++++ b/Telegram/SourceFiles/data/data_user.cpp
+@@ -41,6 +41,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "storage/storage_account.h"
+ #include "storage/storage_user_photos.h"
+ #include "tele/tele_badges.h"
++#include "tele/tele_invisible.h"
+ #include "tele/tele_local_names.h"
+ #include "wallet/wallet_own_card.h"
+ #include "wallet/wallet_session.h"
+@@ -469,9 +470,10 @@ void UserData::setName(
+ 			lastName = newLastName;
+ 		}
+ 	}
+-	const auto newFullName = Tele::ApplyLocalName(
++	const auto newFullName = Tele::ApplyInvisibleName(
+ 		this,
+-		langFullName(firstName, lastName));
++		Tele::ApplyLocalName(this, langFullName(firstName, lastName)),
++		newUsername);
+ 	updateNameDelayed(newFullName, newPhoneName, newUsername);
+ }
+ 
+diff --git a/Telegram/SourceFiles/dialogs/dialogs_entry.cpp b/Telegram/SourceFiles/dialogs/dialogs_entry.cpp
+index e0e84a388bf03ae1c1a29e331c5cb8a064226c66..296affeccafc9f9fdb183fa61abb7a00ef3cd2ac 100644
+--- a/Telegram/SourceFiles/dialogs/dialogs_entry.cpp
++++ b/Telegram/SourceFiles/dialogs/dialogs_entry.cpp
+@@ -27,6 +27,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/text/format_values.h"
+ #include "ui/text/text_options.h"
+ #include "ui/ui_utility.h"
++#include "tele/tele_invisible.h"
+ #include "tele/tele_local_pins.h"
+ 
+ #include "styles/style_dialogs.h" // st::dialogsTextWidthMin
+@@ -336,7 +337,8 @@ const Ui::Text::String &Entry::chatListNameText() const {
+ 	const auto version = chatListNameVersion();
+ 	if (_chatListNameVersion < version) {
+ 		_chatListNameVersion = version;
+-		_chatListNameText.setText(
++		Tele::SetNameText(
++			_chatListNameText,
+ 			st::semiboldTextStyle,
+ 			chatListName(),
+ 			Ui::NameTextOptions());
+diff --git a/Telegram/SourceFiles/history/view/history_view_top_bar_widget.cpp b/Telegram/SourceFiles/history/view/history_view_top_bar_widget.cpp
+index b673d1b573e57ab3a0ded195ffd7f9bebb0b0a9c..054b69fcf5628486ce6eb1ae4c2aa885a6268ca8 100644
+--- a/Telegram/SourceFiles/history/view/history_view_top_bar_widget.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_top_bar_widget.cpp
+@@ -67,6 +67,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "window/window_peer_menu.h"
+ #include "window/window_session_controller.h"
+ #include "tele/tele_calls.h"
++#include "tele/tele_invisible.h"
+ #include "tele/tele_phones.h"
+ 
+ #include "styles/style_chat.h"
+@@ -692,7 +693,8 @@ void TopBarWidget::paintTopBar(QPainter &p) {
+ 	} else if (namePeer) {
+ 		if (_titleNameVersion < namePeer->nameVersion()) {
+ 			_titleNameVersion = namePeer->nameVersion();
+-			_title.setText(
++			Tele::SetNameText(
++				_title,
+ 				st::msgNameStyle,
+ 				TopBarNameText(namePeer, _activeChat),
+ 				Ui::NameTextOptions());
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 8b099cf20d53cfbfe5a84cc0865704949816e361..8dadc4bc72887eb082f6f533de0a8e8406e39ddf 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -34,6 +34,7 @@
+ #include "tele/tele_gift_studio.h"
+ #include "tele/tele_hidden_words.h"
+ #include "tele/tele_ignored.h"
++#include "tele/tele_invisible.h"
+ #include "tele/tele_kept_store.h"
+ #include "tele/tele_online_notify.h"
+ #include "tele/tele_link_rewrites.h"
+@@ -2363,6 +2364,73 @@ void AddLocalNames(SectionBuilder &builder) {
+ 	AddAbout(builder, option.id(), description);
+ }
+ 
++void InvisibleNamesPhraseBox(not_null<Ui::GenericBox*> box) {
++	const auto &option = base::options::lookup<QString>(
++		::Tele::kOptionInvisibleNamesPhrase);
++	box->setTitle(rpl::single(::Tele::Lower(option.name())));
++	const auto field = box->addRow(object_ptr<Ui::InputField>(
++		box,
++		st::defaultInputField,
++		rpl::single(::Tele::DefaultInvisibleNamesPhrase()),
++		::Tele::InvisibleNamesPhrase()));
++	const auto save = [=] {
++		const auto phrase = ::Tele::NormalizeInvisibleNamesPhrase(
++			field->getLastText());
++		if (phrase.isEmpty()) {
++			field->showError();
++			return;
++		}
++		::Tele::SetInvisibleNamesPhrase(phrase);
++		box->closeBox();
++	};
++	field->submits(
++	) | rpl::on_next([=](Qt::KeyboardModifiers) {
++		save();
++	}, field->lifetime());
++	box->setFocusCallback([=] {
++		field->setFocusFast();
++		field->selectAll();
++	});
++	box->addButton(tr::lng_settings_save(), save);
++	box->addButton(tr::lng_cancel(), [=] {
++		box->closeBox();
++	});
++	box->addLeftButton(rpl::single(::Tele::Lower(u"Reset"_q)), [=] {
++		::Tele::SetInvisibleNamesPhrase(QString());
++		box->closeBox();
++	});
++}
++
++void AddInvisibleNamesPhrase(SectionBuilder &builder) {
++	const auto &option = base::options::lookup<QString>(
++		::Tele::kOptionInvisibleNamesPhrase);
++	const auto controller = builder.controller();
++	const auto name = ::Tele::Lower(option.name());
++	WithParent(builder, option.id(), name, {
++		::Tele::kOptionInvisibleNames,
++		Off(::Tele::kOptionInvisibleNamesFallback),
++	}, [&] {
++		const auto button = AddButton(builder, {
++			.id = option.id(),
++			.title = rpl::single(name),
++			.st = &st::settingsButtonNoIcon,
++			.label = ::Tele::InvisibleNamesPhraseValue(
++			) | rpl::map([](const QString &phrase) {
++				return phrase.isEmpty()
++					? ::Tele::DefaultInvisibleNamesPhrase()
++					: phrase;
++			}),
++			.onClick = [=] {
++				controller->show(Box(InvisibleNamesPhraseBox));
++			},
++			.keywords = { u"unknown name"_q, u"placeholder"_q },
++		});
++		if (button) {
++			SetupLink(button, option.id());
++		}
++	});
++}
++
+ void AddGiftStudio(SectionBuilder &builder) {
+ 	const auto id = u"tele-gift-studio"_q;
+ 	const auto controller = builder.controller();
+@@ -3339,6 +3407,26 @@ void FillProfiles(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionLocalNameMenu,
+ 		{ u"custom name"_q, u"nickname"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionInvisibleNames,
++		{ u"blank name"_q, u"empty name"_q, u"invisible"_q, u"username"_q },
++		{},
++		[&] {
++			AddButtonChoice(
++				builder,
++				::Tele::kOptionInvisibleNamesFallback,
++				::Tele::InvisibleNamesFallback,
++				::Tele::SetInvisibleNamesFallback,
++				::Tele::InvisibleNamesFallbackValue,
++				{
++					{ QString(), u"Phrase"_q },
++					{ u"id"_q, u"ID"_q },
++				},
++				{ u"no username"_q, u"unknown name"_q },
++				::Tele::kOptionInvisibleNames);
++			AddInvisibleNamesPhrase(builder);
++		});
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Gifts"_q);
+ 	AddOptionToggle(builder, ::Tele::kOptionShowGiftIds);
+diff --git a/Telegram/SourceFiles/tele/tele_bubble_badges.cpp b/Telegram/SourceFiles/tele/tele_bubble_badges.cpp
+index d069c07a763c41a53e9bf928e2a5fbe3187c66e3..ef3acc77d5d1fdfc5620b62371f2cc7c4cbc5b65 100644
+--- a/Telegram/SourceFiles/tele/tele_bubble_badges.cpp
++++ b/Telegram/SourceFiles/tele/tele_bubble_badges.cpp
+@@ -4,6 +4,7 @@
+ #include "data/data_session.h"
+ #include "data/stickers/data_custom_emoji.h"
+ #include "main/main_session.h"
++#include "tele/tele_invisible.h"
+ #include "tele/tele_options.h"
+ #include "tele/tele_shot_sharp.h"
+ #include "ui/painter.h"
+@@ -94,10 +95,14 @@ void SetBubbleName(
+ 		uint64 badges,
+ 		Fn<void()> repaint) {
+ 	if (!badges) {
+-		name.setText(st::msgNameStyle, peer->name(), Ui::NameTextOptions());
++		SetNameText(
++			name,
++			st::msgNameStyle,
++			peer->name(),
++			Ui::NameTextOptions());
+ 		return;
+ 	}
+-	auto text = TextWithEntities{ peer->name() };
++	auto text = InvisibleNameMarked(peer->name());
+ 	if (const auto icon = VerifyIcon(peer)) {
+ 		text = Data::SingleCustomEmoji(icon).append(' ').append(
+ 			std::move(text));
+@@ -109,6 +114,9 @@ void SetBubbleName(
+ 				QStringView data,
+ 				const Ui::Text::MarkedContext &context)
+ 		-> std::unique_ptr<Ui::Text::CustomEmoji> {
++			if (auto object = MakeNameObject(data, st::msgNameStyle)) {
++				return object;
++			}
+ 			return session->data().customEmojiManager().create(
+ 				data,
+ 				context.repaint);
+diff --git a/Telegram/SourceFiles/tele/tele_invisible.cpp b/Telegram/SourceFiles/tele/tele_invisible.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..0f79c049791ecd6f1f854143fbcb7091a3612028
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_invisible.cpp
+@@ -0,0 +1,614 @@
++#include "tele/tele_invisible.h"
++
++#include "base/options.h"
++#include "data/data_changes.h"
++#include "data/data_channel.h"
++#include "data/data_chat.h"
++#include "data/data_peer.h"
++#include "data/data_user.h"
++#include "main/main_session.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_options.h"
++#include "tele/tele_peer_id.h"
++#include "ui/effects/animation_value.h"
++#include "ui/text/text.h"
++#include "ui/text/text_entity.h"
++#include "ui/text/text_custom_emoji.h"
++
++namespace Tele {
++namespace {
++
++constexpr auto kMutedOpacity = 0.55;
++constexpr auto kMaxPhraseLength = 64;
++
++struct NamedChar {
++	char32_t code = 0;
++	const char *name = nullptr;
++};
++
++constexpr NamedChar kNames[] = {
++	{ 0x0009, "Character tabulation" },
++	{ 0x000A, "Line feed" },
++	{ 0x000B, "Line tabulation" },
++	{ 0x000C, "Form feed" },
++	{ 0x000D, "Carriage return" },
++	{ 0x0020, "Space" },
++	{ 0x0085, "Next line" },
++	{ 0x00A0, "No-break space" },
++	{ 0x00AD, "Soft hyphen" },
++	{ 0x034F, "Combining grapheme joiner" },
++	{ 0x061C, "Arabic letter mark" },
++	{ 0x115F, "Hangul choseong filler" },
++	{ 0x1160, "Hangul jungseong filler" },
++	{ 0x1680, "Ogham space mark" },
++	{ 0x17B4, "Khmer vowel inherent aq" },
++	{ 0x17B5, "Khmer vowel inherent aa" },
++	{ 0x180B, "Mongolian free variation selector one" },
++	{ 0x180C, "Mongolian free variation selector two" },
++	{ 0x180D, "Mongolian free variation selector three" },
++	{ 0x180E, "Mongolian vowel separator" },
++	{ 0x180F, "Mongolian free variation selector four" },
++	{ 0x2000, "En quad" },
++	{ 0x2001, "Em quad" },
++	{ 0x2002, "En space" },
++	{ 0x2003, "Em space" },
++	{ 0x2004, "Three-per-em space" },
++	{ 0x2005, "Four-per-em space" },
++	{ 0x2006, "Six-per-em space" },
++	{ 0x2007, "Figure space" },
++	{ 0x2008, "Punctuation space" },
++	{ 0x2009, "Thin space" },
++	{ 0x200A, "Hair space" },
++	{ 0x200B, "Zero width space" },
++	{ 0x200C, "Zero width non-joiner" },
++	{ 0x200D, "Zero width joiner" },
++	{ 0x200E, "Left-to-right mark" },
++	{ 0x200F, "Right-to-left mark" },
++	{ 0x2028, "Line separator" },
++	{ 0x2029, "Paragraph separator" },
++	{ 0x202A, "Left-to-right embedding" },
++	{ 0x202B, "Right-to-left embedding" },
++	{ 0x202C, "Pop directional formatting" },
++	{ 0x202D, "Left-to-right override" },
++	{ 0x202E, "Right-to-left override" },
++	{ 0x202F, "Narrow no-break space" },
++	{ 0x205F, "Medium mathematical space" },
++	{ 0x2060, "Word joiner" },
++	{ 0x2061, "Function application" },
++	{ 0x2062, "Invisible times" },
++	{ 0x2063, "Invisible separator" },
++	{ 0x2064, "Invisible plus" },
++	{ 0x2066, "Left-to-right isolate" },
++	{ 0x2067, "Right-to-left isolate" },
++	{ 0x2068, "First strong isolate" },
++	{ 0x2069, "Pop directional isolate" },
++	{ 0x206A, "Inhibit symmetric swapping" },
++	{ 0x206B, "Activate symmetric swapping" },
++	{ 0x206C, "Inhibit arabic form shaping" },
++	{ 0x206D, "Activate arabic form shaping" },
++	{ 0x206E, "National digit shapes" },
++	{ 0x206F, "Nominal digit shapes" },
++	{ 0x2800, "Braille pattern blank" },
++	{ 0x3000, "Ideographic space" },
++	{ 0x3164, "Hangul filler" },
++	{ 0xFEFF, "Zero width no-break space" },
++	{ 0xFFA0, "Halfwidth hangul filler" },
++	{ 0x1D159, "Musical symbol null notehead" },
++	{ 0x1D173, "Musical symbol begin beam" },
++	{ 0x1D174, "Musical symbol end beam" },
++	{ 0x1D175, "Musical symbol begin tie" },
++	{ 0x1D176, "Musical symbol end tie" },
++	{ 0x1D177, "Musical symbol begin slur" },
++	{ 0x1D178, "Musical symbol end slur" },
++	{ 0x1D179, "Musical symbol begin phrase" },
++	{ 0x1D17A, "Musical symbol end phrase" },
++	{ 0xE0001, "Language tag" },
++	{ 0xE0020, "Tag space" },
++	{ 0xE007F, "Cancel tag" },
++};
++
++constexpr NamedChar kTagPunctuation[] = {
++	{ U'!', "exclamation mark" },
++	{ U'"', "quotation mark" },
++	{ U'#', "number sign" },
++	{ U'$', "dollar sign" },
++	{ U'%', "percent sign" },
++	{ U'&', "ampersand" },
++	{ U'\'', "apostrophe" },
++	{ U'(', "left parenthesis" },
++	{ U')', "right parenthesis" },
++	{ U'*', "asterisk" },
++	{ U'+', "plus sign" },
++	{ U',', "comma" },
++	{ U'-', "hyphen-minus" },
++	{ U'.', "full stop" },
++	{ U'/', "solidus" },
++	{ U':', "colon" },
++	{ U';', "semicolon" },
++	{ U'<', "less-than sign" },
++	{ U'=', "equals sign" },
++	{ U'>', "greater-than sign" },
++	{ U'?', "question mark" },
++	{ U'@', "commercial at" },
++	{ U'[', "left square bracket" },
++	{ U'\\', "reverse solidus" },
++	{ U']', "right square bracket" },
++	{ U'^', "circumflex accent" },
++	{ U'_', "low line" },
++	{ U'`', "grave accent" },
++	{ U'{', "left curly bracket" },
++	{ U'|', "vertical line" },
++	{ U'}', "right curly bracket" },
++	{ U'~', "tilde" },
++};
++
++constexpr const char *kDigits[] = {
++	"zero",
++	"one",
++	"two",
++	"three",
++	"four",
++	"five",
++	"six",
++	"seven",
++	"eight",
++	"nine",
++};
++
++struct Entry {
++	not_null<Main::Session*> session;
++	QString real;
++	QString shown;
++};
++
++struct State {
++	State();
++
++	base::flat_map<not_null<PeerData*>, Entry> peers;
++	base::flat_set<not_null<Main::Session*>> sessions;
++	rpl::lifetime lifetime;
++};
++
++class NameObject final : public Ui::Text::CustomEmoji {
++public:
++	NameObject(QString data, QString text, style::font font);
++
++	int width() override;
++	QString entityData() override;
++	std::optional<Ui::Text::CustomEmojiVerticalMetrics> vertical(
++		const style::TextStyle &st) override;
++	Ui::Text::CustomEmojiSemantics semantics() override;
++	void paint(QPainter &p, const Context &context) override;
++	void unload() override;
++	bool ready() override;
++	bool readyInDefaultState() override;
++
++private:
++	const QString _data;
++	const QString _text;
++	const style::font _font;
++	const int _width = 0;
++
++};
++
++[[nodiscard]] QString NamePrefix() {
++	return u"tele-invisible-name:"_q;
++}
++
++template <typename Callback>
++bool EnumerateCodePoints(const QString &text, Callback &&callback) {
++	const auto size = int(text.size());
++	for (auto i = 0; i != size;) {
++		const auto ch = text[i];
++		if (ch.isHighSurrogate()) {
++			if (i + 1 == size || !text[i + 1].isLowSurrogate()) {
++				return false;
++			}
++			const auto code = char32_t(QChar::surrogateToUcs4(
++				ch,
++				text[i + 1]));
++			if (!callback(i, 2, code)) {
++				return false;
++			}
++			i += 2;
++		} else if (ch.isLowSurrogate()) {
++			return false;
++		} else {
++			if (!callback(i, 1, char32_t(ch.unicode()))) {
++				return false;
++			}
++			++i;
++		}
++	}
++	return true;
++}
++
++[[nodiscard]] QString HexCode(char32_t ch) {
++	return QString::number(uint(ch), 16).toUpper().rightJustified(
++		4,
++		QChar('0'));
++}
++
++[[nodiscard]] QString TagName(char32_t ch) {
++	const auto c = char32_t(ch - 0xE0000);
++	if (c >= U'a' && c <= U'z') {
++		return u"Tag latin small letter "_q + QChar(char16_t(c));
++	} else if (c >= U'A' && c <= U'Z') {
++		return u"Tag latin capital letter "_q
++			+ QChar(char16_t(c - U'A' + U'a'));
++	} else if (c >= U'0' && c <= U'9') {
++		return u"Tag digit "_q + QString::fromLatin1(kDigits[c - U'0']);
++	}
++	for (const auto &entry : kTagPunctuation) {
++		if (entry.code == c) {
++			return u"Tag "_q + QString::fromLatin1(entry.name);
++		}
++	}
++	return QString();
++}
++
++[[nodiscard]] Ui::Text::CustomEmojiSemantics ObjectSemantics() {
++	return {
++		.isEmoji = false,
++		.isRealCustomEmoji = false,
++		.exportEntity = false,
++		.unloadPersistentAnimation = false,
++		.allowCustomEmojiClick = false,
++	};
++}
++
++NameObject::NameObject(QString data, QString text, style::font font)
++: _data(std::move(data))
++, _text(std::move(text))
++, _font(font)
++, _width(_font->width(_text)) {
++}
++
++int NameObject::width() {
++	return _width;
++}
++
++QString NameObject::entityData() {
++	return _data;
++}
++
++std::optional<Ui::Text::CustomEmojiVerticalMetrics> NameObject::vertical(
++		const style::TextStyle &st) {
++	return Ui::Text::CustomEmojiVerticalMetrics{
++		.ascent = _font->ascent,
++		.descent = _font->descent,
++	};
++}
++
++Ui::Text::CustomEmojiSemantics NameObject::semantics() {
++	return ObjectSemantics();
++}
++
++void NameObject::paint(QPainter &p, const Context &context) {
++	p.save();
++	p.setPen(anim::with_alpha(context.textColor, kMutedOpacity));
++	p.setFont(_font);
++	p.drawText(
++		context.position.x(),
++		context.position.y() + _font->ascent,
++		_text);
++	p.restore();
++}
++
++void NameObject::unload() {
++}
++
++bool NameObject::ready() {
++	return true;
++}
++
++bool NameObject::readyInDefaultState() {
++	return true;
++}
++
++State &Get();
++
++void Refresh(not_null<PeerData*> peer) {
++	auto &state = Get();
++	const auto i = state.peers.find(peer);
++	if (i == end(state.peers)) {
++		return;
++	}
++	const auto real = i->second.real;
++	if (const auto user = peer->asUser()) {
++		user->setName(
++			user->firstName,
++			user->lastName,
++			user->nameOrPhone,
++			user->editableUsername());
++	} else if (const auto chat = peer->asChat()) {
++		chat->setName(real);
++	} else if (const auto channel = peer->asChannel()) {
++		channel->setName(real, channel->editableUsername());
++	}
++}
++
++void RefreshAll() {
++	auto list = std::vector<not_null<PeerData*>>();
++	list.reserve(Get().peers.size());
++	for (const auto &[peer, entry] : Get().peers) {
++		list.push_back(peer);
++	}
++	for (const auto peer : list) {
++		Refresh(peer);
++	}
++}
++
++State::State() {
++	rpl::merge(
++		InvisibleNamesValue() | rpl::skip(1) | rpl::to_empty,
++		InvisibleNamesFallbackValue() | rpl::skip(1) | rpl::to_empty,
++		InvisibleNamesPhraseValue() | rpl::skip(1) | rpl::to_empty,
++		base::options::details::Lookup(kOptionBotApiPeerIds).changes(),
++		base::options::details::Lookup(
++			kOptionPeerIdsWithoutSpaces).changes()
++	) | rpl::on_next([] {
++		RefreshAll();
++	}, lifetime);
++}
++
++State &Get() {
++	static State state;
++	return state;
++}
++
++void Track(not_null<Main::Session*> session) {
++	if (!Get().sessions.emplace(session).second) {
++		return;
++	}
++	using Flag = Data::PeerUpdate::Flag;
++	session->changes().peerUpdates(
++		Flag::Username | Flag::Usernames
++	) | rpl::filter([](const Data::PeerUpdate &update) {
++		return InvisibleNames() && Get().peers.contains(update.peer);
++	}) | rpl::on_next([](const Data::PeerUpdate &update) {
++		Refresh(update.peer);
++	}, session->lifetime());
++	session->lifetime().add([=] {
++		auto &state = Get();
++		state.sessions.remove(session);
++		for (auto i = begin(state.peers); i != end(state.peers);) {
++			if (i->second.session == session) {
++				i = state.peers.erase(i);
++			} else {
++				++i;
++			}
++		}
++	});
++}
++
++[[nodiscard]] bool IsBlankName(const QString &name) {
++	return name.isEmpty() || IsInvisibleText(name);
++}
++
++[[nodiscard]] QString Phrase() {
++	const auto phrase = InvisibleNamesPhrase();
++	return phrase.isEmpty() ? DefaultInvisibleNamesPhrase() : phrase;
++}
++
++[[nodiscard]] QString Replacement(
++		not_null<PeerData*> peer,
++		const QString &username) {
++	const auto &usernames = peer->usernames();
++	const auto value = !usernames.empty()
++		? usernames.front()
++		: !username.isEmpty()
++		? username
++		: peer->username();
++	if (!value.isEmpty()) {
++		return '@' + value;
++	} else if (InvisibleNamesFallback() == u"id"_q) {
++		return Lower(u"ID %1"_q).arg(FormatPeerId(peer));
++	}
++	return Phrase();
++}
++
++[[nodiscard]] bool IsShownReplacement(const QString &name) {
++	if (name.isEmpty() || !InvisibleNames()) {
++		return false;
++	}
++	for (const auto &[peer, entry] : Get().peers) {
++		if (entry.shown == name) {
++			return true;
++		}
++	}
++	return false;
++}
++
++[[nodiscard]] Ui::Text::MarkedContext NameContext(
++		const style::TextStyle &st) {
++	return {
++		.customEmojiFactory = [st = &st](
++				QStringView data,
++				const Ui::Text::MarkedContext &context) {
++			return MakeNameObject(data, *st);
++		},
++	};
++}
++
++[[nodiscard]] bool IsCombining(char32_t ch) {
++	const auto category = QChar::category(ch);
++	return (category == QChar::Mark_NonSpacing)
++		|| (category == QChar::Mark_SpacingCombining)
++		|| (category == QChar::Mark_Enclosing);
++}
++
++} // namespace
++
++bool IsInvisibleChar(char32_t ch) {
++	if (QChar::isSpace(ch)) {
++		return true;
++	}
++	switch (ch) {
++	case 0x00AD:
++	case 0x034F:
++	case 0x061C:
++	case 0x115F:
++	case 0x1160:
++	case 0x17B4:
++	case 0x17B5:
++	case 0x2800:
++	case 0x3164:
++	case 0xFEFF:
++	case 0xFFA0:
++	case 0x1D159:
++		return true;
++	}
++	return (ch >= 0x180B && ch <= 0x180F)
++		|| (ch >= 0x200B && ch <= 0x200F)
++		|| (ch >= 0x2028 && ch <= 0x202E)
++		|| (ch >= 0x2060 && ch <= 0x2064)
++		|| (ch >= 0x2066 && ch <= 0x206F)
++		|| (ch >= 0xFE00 && ch <= 0xFE0F)
++		|| (ch >= 0x1D173 && ch <= 0x1D17A)
++		|| (ch >= 0xE0000 && ch <= 0xE007F)
++		|| (ch >= 0xE0100 && ch <= 0xE01EF);
++}
++
++bool IsInvisibleText(const QString &text) {
++	return !text.isEmpty()
++		&& EnumerateCodePoints(text, [](int, int, char32_t code) {
++			return IsInvisibleChar(code);
++		});
++}
++
++QString InvisibleCharName(char32_t ch) {
++	const auto name = [&] {
++		if (ch >= 0xFE00 && ch <= 0xFE0F) {
++			return u"Variation selector-%1"_q.arg(int(ch - 0xFE00 + 1));
++		} else if (ch >= 0xE0100 && ch <= 0xE01EF) {
++			return u"Variation selector-%1"_q.arg(int(ch - 0xE0100 + 17));
++		}
++		for (const auto &entry : kNames) {
++			if (entry.code == ch) {
++				return QString::fromLatin1(entry.name);
++			}
++		}
++		return (ch >= 0xE0000 && ch <= 0xE007F)
++			? TagName(ch)
++			: QString();
++	}();
++	return name.isEmpty() ? (u"U+"_q + HexCode(ch)) : Lower(name);
++}
++
++QString ApplyInvisibleName(
++		not_null<PeerData*> peer,
++		const QString &name,
++		const QString &username) {
++	auto &state = Get();
++	const auto i = state.peers.find(peer);
++	const auto real = (i != end(state.peers)
++		&& !i->second.shown.isEmpty()
++		&& name == i->second.shown)
++		? i->second.real
++		: name;
++	if (peer->isSelf() || !IsBlankName(real)) {
++		if (i != end(state.peers)) {
++			state.peers.erase(i);
++		}
++		return real;
++	}
++	const auto session = &peer->session();
++	Track(session);
++	auto shown = InvisibleNames() ? Replacement(peer, username) : QString();
++	const auto result = shown.isEmpty() ? real : shown;
++	if (i != end(state.peers)) {
++		i->second.real = real;
++		i->second.shown = std::move(shown);
++	} else {
++		state.peers.emplace(peer, Entry{
++			.session = session,
++			.real = real,
++			.shown = std::move(shown),
++		});
++	}
++	return result;
++}
++
++bool InvisibleShortName(not_null<const UserData*> user) {
++	return InvisibleNames()
++		&& !user->isSelf()
++		&& IsBlankName(user->firstName.isEmpty()
++			? user->lastName
++			: user->firstName);
++}
++
++QString NormalizeInvisibleNamesPhrase(const QString &value) {
++	return TextUtilities::SingleLine(value).trimmed().left(kMaxPhraseLength);
++}
++
++QString DefaultInvisibleNamesPhrase() {
++	return Lower(u"Unknown name"_q);
++}
++
++TextWithEntities InvisibleNameMarked(const QString &name) {
++	auto result = TextWithEntities{ name };
++	if (!IsShownReplacement(name)) {
++		return result;
++	}
++	const auto prefix = NamePrefix();
++	auto chunkStart = -1;
++	auto chunkEnd = 0;
++	const auto flush = [&] {
++		if (chunkStart < 0) {
++			return;
++		}
++		const auto length = chunkEnd - chunkStart;
++		result.entities.push_back({
++			EntityType::CustomEmoji,
++			chunkStart,
++			length,
++			prefix + name.mid(chunkStart, length),
++		});
++	};
++	EnumerateCodePoints(name, [&](int offset, int length, char32_t code) {
++		if (chunkStart < 0 || !IsCombining(code)) {
++			flush();
++			chunkStart = offset;
++		}
++		chunkEnd = offset + length;
++		return true;
++	});
++	flush();
++	return result;
++}
++
++std::unique_ptr<Ui::Text::CustomEmoji> MakeNameObject(
++		QStringView data,
++		const style::TextStyle &st) {
++	const auto prefix = NamePrefix();
++	if (!data.startsWith(prefix) || data.size() == prefix.size()) {
++		return nullptr;
++	}
++	return std::make_unique<NameObject>(
++		data.toString(),
++		data.mid(prefix.size()).toString(),
++		st.font->italic());
++}
++
++void SetNameText(
++		Ui::Text::String &text,
++		const style::TextStyle &st,
++		const QString &name,
++		const TextParseOptions &options) {
++	if (!IsShownReplacement(name)) {
++		text.setText(st, name, options);
++		return;
++	}
++	text.setMarkedText(st, InvisibleNameMarked(name), options, NameContext(st));
++}
++
++void SetProfileNameText(
++		Ui::Text::String &text,
++		const style::TextStyle &st,
++		const QString &name,
++		const TextParseOptions &options) {
++	SetNameText(text, st, name, options);
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_invisible.h b/Telegram/SourceFiles/tele/tele_invisible.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..317bcbd479c2fd94ba256bc63632b606f7cbe348
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_invisible.h
+@@ -0,0 +1,45 @@
++#pragma once
++
++class PeerData;
++class UserData;
++struct TextParseOptions;
++
++namespace style {
++struct TextStyle;
++} // namespace style
++
++namespace Ui::Text {
++class String;
++class CustomEmoji;
++} // namespace Ui::Text
++
++namespace Tele {
++
++[[nodiscard]] bool IsInvisibleChar(char32_t ch);
++[[nodiscard]] bool IsInvisibleText(const QString &text);
++[[nodiscard]] QString InvisibleCharName(char32_t ch);
++
++[[nodiscard]] QString ApplyInvisibleName(
++	not_null<PeerData*> peer,
++	const QString &name,
++	const QString &username);
++[[nodiscard]] bool InvisibleShortName(not_null<const UserData*> user);
++[[nodiscard]] QString NormalizeInvisibleNamesPhrase(const QString &value);
++[[nodiscard]] QString DefaultInvisibleNamesPhrase();
++
++[[nodiscard]] TextWithEntities InvisibleNameMarked(const QString &name);
++[[nodiscard]] std::unique_ptr<Ui::Text::CustomEmoji> MakeNameObject(
++	QStringView data,
++	const style::TextStyle &st);
++void SetNameText(
++	Ui::Text::String &text,
++	const style::TextStyle &st,
++	const QString &name,
++	const TextParseOptions &options);
++void SetProfileNameText(
++	Ui::Text::String &text,
++	const style::TextStyle &st,
++	const QString &name,
++	const TextParseOptions &options);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 7d22c422a614cd24a2a52f2a8c4c1e25c8eac61c..976cdaa72f6cc429f04548fa5e3c58cef01939a5 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -198,6 +198,9 @@ const char kOptionLocalPasswordSend[] = "tele-local-password-send";
+ const char kOptionLocalPasswordReactions[] = "tele-local-password-reactions";
+ const char kOptionLocalPasswordPaidMedia[] = "tele-local-password-paid-media";
+ const char kOptionLocalPasswordSubscriptions[] = "tele-local-password-subscriptions";
++const char kOptionInvisibleNames[] = "tele-invisible-names";
++const char kOptionInvisibleNamesFallback[] = "tele-invisible-names-fallback";
++const char kOptionInvisibleNamesPhrase[] = "tele-invisible-names-phrase";
+ 
+ namespace {
+ 
+@@ -1372,6 +1375,21 @@ base::options::toggle LocalPasswordSubscriptionsOption({
+ 	.defaultValue = true,
+ });
+ 
++base::options::toggle InvisibleNamesOption({
++	.id = kOptionInvisibleNames,
++	.name = "Show usernames for invisible names",
++});
++
++base::options::option<QString> InvisibleNamesFallbackOption({
++	.id = kOptionInvisibleNamesFallback,
++	.name = "Without a username",
++});
++
++base::options::option<QString> InvisibleNamesPhraseOption({
++	.id = kOptionInvisibleNamesPhrase,
++	.name = "Phrase",
++});
++
+ void MigrateHideCalls() {
+ 	if (!HideCallsOption.value()) {
+ 		return;
+@@ -2809,4 +2827,54 @@ rpl::producer<> LocalPasswordHashChanges() {
+ 	return LocalPasswordOption.changes();
+ }
+ 
++bool InvisibleNames() {
++	return InvisibleNamesOption.value();
++}
++
++rpl::producer<bool> InvisibleNamesValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(
++		InvisibleNamesOption.changes()
++	) | rpl::map([] {
++		return InvisibleNamesOption.value();
++	});
++}
++
++QString InvisibleNamesFallback() {
++	return InvisibleNamesFallbackOption.value();
++}
++
++void SetInvisibleNamesFallback(const QString &value) {
++	InvisibleNamesFallbackOption.set(value);
++}
++
++rpl::producer<QString> InvisibleNamesFallbackValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(
++		InvisibleNamesFallbackOption.changes()
++	) | rpl::map([] {
++		return InvisibleNamesFallbackOption.value();
++	});
++}
++
++QString InvisibleNamesPhrase() {
++	return InvisibleNamesPhraseOption.value();
++}
++
++void SetInvisibleNamesPhrase(const QString &value) {
++	InvisibleNamesPhraseOption.set(value);
++}
++
++rpl::producer<QString> InvisibleNamesPhraseValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(
++		InvisibleNamesPhraseOption.changes()
++	) | rpl::map([] {
++		return InvisibleNamesPhraseOption.value();
++	});
++}
++
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 53ba5c61d299f267d3d29a6d8afa3acabf660683..7d79ef16f0cb2cb6bb6cb2606f317b71f887b708 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -193,6 +193,9 @@ extern const char kOptionLocalPasswordSend[];
+ extern const char kOptionLocalPasswordReactions[];
+ extern const char kOptionLocalPasswordPaidMedia[];
+ extern const char kOptionLocalPasswordSubscriptions[];
++extern const char kOptionInvisibleNames[];
++extern const char kOptionInvisibleNamesFallback[];
++extern const char kOptionInvisibleNamesPhrase[];
+ 
+ [[nodiscard]] bool HideStories();
+ [[nodiscard]] bool InvisibleStories();
+@@ -476,5 +479,13 @@ void SetTranslateOutTo(const QString &value);
+ [[nodiscard]] QString LocalPasswordHash();
+ void SetLocalPasswordHash(const QString &value);
+ [[nodiscard]] rpl::producer<> LocalPasswordHashChanges();
++[[nodiscard]] bool InvisibleNames();
++[[nodiscard]] rpl::producer<bool> InvisibleNamesValue();
++[[nodiscard]] QString InvisibleNamesFallback();
++void SetInvisibleNamesFallback(const QString &value);
++[[nodiscard]] rpl::producer<QString> InvisibleNamesFallbackValue();
++[[nodiscard]] QString InvisibleNamesPhrase();
++void SetInvisibleNamesPhrase(const QString &value);
++[[nodiscard]] rpl::producer<QString> InvisibleNamesPhraseValue();
+ 
+ } // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index d2e03972ad35a0a8722951b97e11897a9ecb8f40..76922e95d6c4fd4afc317c04d4c35f23bd9c828d 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -11,6 +11,7 @@
+ #include "tele/tele_ghost.h"
+ #include "tele/tele_hidden_words.h"
+ #include "tele/tele_ignored.h"
++#include "tele/tele_invisible.h"
+ #include "tele/tele_link_rewrites.h"
+ #include "tele/tele_local_drafts.h"
+ #include "tele/tele_local_names.h"
+@@ -45,6 +46,7 @@ enum class Kind : uchar {
+ 	List,
+ 	Lines,
+ 	Backgrounds,
++	Plain,
+ 	Internal,
+ };
+ 
+@@ -234,6 +236,13 @@ struct Spec {
+ 		Toggle(kOptionAliasMenu),
+ 		Toggle(kOptionPinnedBarMenu),
+ 		Toggle(kOptionLocalNameMenu),
++		Toggle(kOptionInvisibleNames),
++		Choice(kOptionInvisibleNamesFallback, { QString(), u"id"_q }),
++		Spec{
++			.id = kOptionInvisibleNamesPhrase,
++			.kind = Kind::Plain,
++			.normalize = NormalizeInvisibleNamesPhrase,
++		},
+ 		Toggle(kOptionLinkPreviewMenu),
+ 		Toggle(kOptionLocalDrafts),
+ 		Toggle(kOptionDraftsMenu),
+@@ -648,7 +657,8 @@ void Parser::parseText(const Spec &spec, const QString &value) {
+ 	case Kind::AppIcon:
+ 	case Kind::TrayIcon: parseIcon(spec, value); return;
+ 	case Kind::List: parseList(spec, value); return;
+-	case Kind::Lines: text(spec.normalize(value)); return;
++	case Kind::Lines:
++	case Kind::Plain: text(spec.normalize(value)); return;
+ 	case Kind::Backgrounds: parseBackgrounds(spec, value); return;
+ 	case Kind::Toggle:
+ 	case Kind::Internal: break;
+diff --git a/Telegram/SourceFiles/ui/widgets/marquee_label.cpp b/Telegram/SourceFiles/ui/widgets/marquee_label.cpp
+index 550243d6e1931b998915b4de7de9d10bf87f50db..1fa7896abc4d317f9427c04af804de8fb916d779 100644
+--- a/Telegram/SourceFiles/ui/widgets/marquee_label.cpp
++++ b/Telegram/SourceFiles/ui/widgets/marquee_label.cpp
+@@ -14,6 +14,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/widgets/popup_menu.h"
+ #include "ui/inactive_press.h"
+ #include "ui/integration.h"
++#include "tele/tele_invisible.h"
+ 
+ #include "styles/style_marquee_label.h"
+ #include "styles/style_widgets.h"
+@@ -96,7 +97,7 @@ QString MarqueeLabel::accessibilityName() {
+ }
+ 
+ void MarqueeLabel::setText(const QString &text) {
+-	_text.setText(_st.style, text, NameTextOptions());
++	Tele::SetProfileNameText(_text, _st.style, text, NameTextOptions());
+ 	accessibilityNameChanged();
+ 	invalidateCache();
+ 	clearSelection();

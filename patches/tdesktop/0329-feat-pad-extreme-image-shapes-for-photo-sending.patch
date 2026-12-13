@@ -1,0 +1,450 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Tue, 10 Nov 2026 18:47:55 +0300
+Subject: [PATCH] feat: pad extreme image shapes for photo sending
+
+---
+ Telegram/CMakeLists.txt                       |  2 +
+ Telegram/Resources/tele/translations/ru.json  |  2 +
+ Telegram/Resources/tele/translations/uk.json  |  2 +
+ .../SourceFiles/settings/settings_tele.cpp    |  4 +
+ .../SourceFiles/storage/localimageloader.cpp  | 14 ++-
+ .../storage/storage_media_prepare.cpp         |  9 +-
+ Telegram/SourceFiles/tele/tele_options.cpp    | 11 +++
+ Telegram/SourceFiles/tele/tele_options.h      |  2 +
+ .../SourceFiles/tele/tele_photo_padding.cpp   | 96 +++++++++++++++++++
+ .../SourceFiles/tele/tele_photo_padding.h     | 19 ++++
+ .../SourceFiles/tele/tele_settings_io.cpp     |  1 +
+ .../ui/chat/attach/attach_album_thumbnail.cpp | 12 ++-
+ .../attach/attach_single_file_preview.cpp     |  3 +-
+ .../attach/attach_single_media_preview.cpp    |  8 ++
+ 14 files changed, 176 insertions(+), 9 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_photo_padding.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_photo_padding.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 942e62a145032f7d39592ca7ed0cab0549437f28..bc6a689513f145a4255f7ce113b40473ec8d0766 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3364,6 +3364,8 @@ PRIVATE
+     tele/tele_name_badges.h
+     tele/tele_options.cpp
+     tele/tele_options.h
++    tele/tele_photo_padding.cpp
++    tele/tele_photo_padding.h
+     tele/tele_past_limit.cpp
+     tele/tele_past_limit.h
+     tele/tele_peek.cpp
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index 8e77f4c295bc44c08d5ac485b2d8dd24a372ed60..bbe272ad88085dca1a7dc274bcdd4f6cf6244139 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -509,6 +509,7 @@
+ 		"Added to my models.": "Добавлено в мои модели.",
+ 		"Added to yours, the file wins where both have a chat.": "Добавляются к вашим; если чат есть в обоих списках, приоритет у файла.",
+ 		"Adds \"Send silently\" to the chat menu.": "Добавляет «Отправить без звука» в меню чата.",
++		"Adds black margins without stretching or cropping.": "Добавляет чёрные поля без растягивания и обрезки.",
+ 		"Adds it to chat menus; deletes for everyone, newest first.": "Добавляет пункт в меню чатов. Сообщения удаляются у всех, начиная с новых.",
+ 		"Adds it to the chat menu in the top bar.": "Добавляет пункт в меню чата в верхней панели.",
+ 		"Adds the Gifts tab header, like a profile screenshot.": "Добавляет заголовок вкладки «Подарки», как на скриншоте профиля.",
+@@ -1513,6 +1514,7 @@
+ 		"PNG Image (*.png)": "Изображение PNG (*.png)",
+ 		"PNG Image (*.png);;": "Изображение PNG (*.png);;",
+ 		"PNG and GIF: %1 × %2 px, MP4: %3 × %4 px.": "PNG и GIF: %1 × %2 px, MP4: %3 × %4 px.",
++		"Pad images to send as photos": "Добавлять поля для отправки фото",
+ 		"Page Up, Page Down, Home and End scroll boxes and sections, and a click just outside a box doesn't close it.": "Page Up, Page Down, Home и End прокручивают окна и разделы, а нажатие рядом с окном не закрывает его.",
+ 		"Paid media": "Платные медиа",
+ 		"Paid messages and suggested posts": "Платные сообщения и предложенные посты",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index 7dcb4f1ac5a6666a8bcb39f531373b83fb8ca4b3..6d7d4c274159125bd014ac0ac6b697f8f4339f8d 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -509,6 +509,7 @@
+ 		"Added to my models.": "Додано до моїх моделей.",
+ 		"Added to yours, the file wins where both have a chat.": "Додаються до ваших; якщо чат є в обох, перевагу має файл.",
+ 		"Adds \"Send silently\" to the chat menu.": "Додає «Надіслати без звуку» в меню чату.",
++		"Adds black margins without stretching or cropping.": "Додає чорні поля без розтягування й обрізання.",
+ 		"Adds it to chat menus; deletes for everyone, newest first.": "Додає пункт у меню чатів; видаляє для всіх, починаючи з нових.",
+ 		"Adds it to the chat menu in the top bar.": "Додає пункт у меню чату у верхній панелі.",
+ 		"Adds the Gifts tab header, like a profile screenshot.": "Додає заголовок вкладки «Подарунки», як на знімку екрана профілю.",
+@@ -1513,6 +1514,7 @@
+ 		"PNG Image (*.png)": "Зображення PNG (*.png)",
+ 		"PNG Image (*.png);;": "Зображення PNG (*.png);;",
+ 		"PNG and GIF: %1 × %2 px, MP4: %3 × %4 px.": "PNG і GIF: %1 × %2 px, MP4: %3 × %4 px.",
++		"Pad images to send as photos": "Додавати поля для надсилання фото",
+ 		"Page Up, Page Down, Home and End scroll boxes and sections, and a click just outside a box doesn't close it.": "Page Up, Page Down, Home і End прокручують вікна й розділи, а натискання одразу за межами вікна не закриває його.",
+ 		"Paid media": "Платні медіа",
+ 		"Paid messages and suggested posts": "Платні повідомлення та запропоновані дописи",
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 4a061d1708dea719580ee4411eaf9c104e57edb5..881d573d531dbf884b9904af3334c04b9b7c170e 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3343,6 +3343,10 @@ void FillSending(SectionBuilder &builder) {
+ 	AddGroupTitle(builder, u"Uploads"_q);
+ 	AddOptionToggle(builder, ::Tele::kOptionParallelUploads);
+ 	AddOptionToggle(builder, ::Tele::kOptionHdPhotos);
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionPadPhotos,
++		{ u"narrow"_q, u"wide"_q, u"aspect"_q, u"padding"_q });
+ 	AddOptionToggle(
+ 		builder,
+ 		::Tele::kOptionPhotoQuality,
+diff --git a/Telegram/SourceFiles/storage/localimageloader.cpp b/Telegram/SourceFiles/storage/localimageloader.cpp
+index 6d0731ced7b1f7b610f13d5cb4664dbc41600d05..d7d0e4bcffd25dbce43b392e7ae7758c1a3257aa 100644
+--- a/Telegram/SourceFiles/storage/localimageloader.cpp
++++ b/Telegram/SourceFiles/storage/localimageloader.cpp
+@@ -43,6 +43,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_gif_video.h"
+ #include "tele/tele_send_files.h"
+ #include "tele/tele_sticker_truth.h"
++#include "tele/tele_photo_padding.h"
+ 
+ #include <QtCore/QBuffer>
+ #include <QtGui/QImageWriter>
+@@ -884,6 +885,7 @@ void FileLoadTask::process(ProcessArgs &&args) {
+ 					fullimage = base::take(image->data);
+ 					fullimagebytes = base::take(image->bytes);
+ 					fullimageformat = base::take(image->format);
++					isAnimation = image->animated;
+ 				}
+ 			}
+ 			const auto mimeType = Core::MimeTypeForData(_content);
+@@ -913,11 +915,15 @@ void FileLoadTask::process(ProcessArgs &&args) {
+ 				fullimage = base::take(image->data);
+ 				fullimagebytes = base::take(image->bytes);
+ 				fullimageformat = base::take(image->format);
++				isAnimation = image->animated;
+ 			}
+ 		}
+ 		if (!fullimage.isNull() && fullimage.width() > 0) {
+ 			if (_type == SendMediaType::Photo) {
+-				if (ValidateThumbDimensions(fullimage.width(), fullimage.height())) {
++				const auto size = isAnimation
++					? fullimage.size()
++					: Tele::PhotoPaddingSize(fullimage.size());
++				if (ValidateThumbDimensions(size.width(), size.height())) {
+ 					filesize = -1; // Fill later.
+ 					filemime = Core::MimeTypeForName("image/jpeg").name();
+ 					filename = filedialogDefaultName(u"image"_q, u".jpg"_q, QString(), true);
+@@ -938,6 +944,12 @@ void FileLoadTask::process(ProcessArgs &&args) {
+ 			fullimagebytes = fullimageformat = QByteArray();
+ 		}
+ 	}
++	if (_type == SendMediaType::Photo
++		&& !_forceFile
++		&& !isAnimation
++		&& Tele::PadPhoto(fullimage, PhotoSideLimit(_sendLargePhotos))) {
++		fullimagebytes = fullimageformat = QByteArray();
++	}
+ 	_result->filesize = std::min(
+ 		filesize,
+ 		qint64(std::numeric_limits<uint32>::max()));
+diff --git a/Telegram/SourceFiles/storage/storage_media_prepare.cpp b/Telegram/SourceFiles/storage/storage_media_prepare.cpp
+index 4b1b46b30eec58ad66f5b15fe657f77ea307f92b..4d8c12dff93c61f7484169376e8aa358d7597fbc 100644
+--- a/Telegram/SourceFiles/storage/storage_media_prepare.cpp
++++ b/Telegram/SourceFiles/storage/storage_media_prepare.cpp
+@@ -22,6 +22,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/chat/attach/attach_prepare.h"
+ #include "ui/image/image_prepare.h"
+ #include "tele/tele_gif_video.h"
++#include "tele/tele_photo_padding.h"
+ 
+ #include <QtCore/QSemaphore>
+ #include <QtCore/QMimeData>
+@@ -44,9 +45,8 @@ bool ValidPhotoForAlbum(
+ 		|| (!mime.isEmpty() && !mime.startsWith(u"image/"))) {
+ 		return false;
+ 	}
+-	const auto width = image.data.width();
+-	const auto height = image.data.height();
+-	return Ui::ValidateThumbDimensions(width, height);
++	const auto size = Tele::PhotoPaddingSize(image.data.size());
++	return Ui::ValidateThumbDimensions(size.width(), size.height());
+ }
+ 
+ bool ValidVideoForAlbum(const PreparedFileInformation::Video &video) {
+@@ -592,6 +592,9 @@ void UpdateImageDetails(
+ 		: image->data;
+ 	Assert(!preview.isNull());
+ 	file.originalDimensions = preview.size();
++	if (!image->animated) {
++		(void)Tele::PadPhoto(preview, sideLimit);
++	}
+ 	file.shownDimensions = PrepareShownDimensions(preview, sideLimit);
+ 	const auto toWidth = std::min(
+ 		previewWidth,
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 1b4d1b6f898c2ad1fd7375576f12b7b78b03e510..fd0d4f0de9e05241aab3a6d0dc223cae368b8977 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -195,6 +195,7 @@ const char kOptionConfirmGifs[] = "tele-confirm-gifs";
+ const char kOptionConfirmVoice[] = "tele-confirm-voice";
+ const char kOptionPunctualScheduled[] = "tele-punctual-scheduled";
+ const char kOptionHdPhotos[] = "tele-hd-photos";
++const char kOptionPadPhotos[] = "tele-pad-photos";
+ const char kOptionPhotoQuality[] = "tele-photo-quality";
+ const char kOptionThinBrush[] = "tele-thin-brush";
+ const char kOptionGifVideo[] = "tele-gif-video";
+@@ -1439,6 +1440,12 @@ base::options::toggle HdPhotosOption({
+ 	.defaultValue = true,
+ });
+ 
++base::options::toggle PadPhotosOption({
++	.id = kOptionPadPhotos,
++	.name = "Pad images to send as photos",
++	.description = "Adds black margins without stretching or cropping.",
++});
++
+ base::options::toggle PhotoQualityOption({
+ 	.id = kOptionPhotoQuality,
+ 	.name = "Compress photos less",
+@@ -3313,6 +3320,10 @@ bool HdPhotos() {
+ 	return HdPhotosOption.value();
+ }
+ 
++bool PadPhotos() {
++	return PadPhotosOption.value();
++}
++
+ bool PhotoQuality() {
+ 	return PhotoQualityOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index ed900467802cf213f79cedba37b55f779d840b59..88d5a9b7bf1c707147f3e8fdc0734a8b3a503903 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -190,6 +190,7 @@ extern const char kOptionConfirmGifs[];
+ extern const char kOptionConfirmVoice[];
+ extern const char kOptionPunctualScheduled[];
+ extern const char kOptionHdPhotos[];
++extern const char kOptionPadPhotos[];
+ extern const char kOptionPhotoQuality[];
+ extern const char kOptionThinBrush[];
+ extern const char kOptionGifVideo[];
+@@ -546,6 +547,7 @@ void ClearMessageMenuLegacy();
+ [[nodiscard]] bool ConfirmVoice();
+ [[nodiscard]] bool PunctualScheduled();
+ [[nodiscard]] bool HdPhotos();
++[[nodiscard]] bool PadPhotos();
+ [[nodiscard]] bool PhotoQuality();
+ [[nodiscard]] bool ThinBrush();
+ [[nodiscard]] bool GifVideo();
+diff --git a/Telegram/SourceFiles/tele/tele_photo_padding.cpp b/Telegram/SourceFiles/tele/tele_photo_padding.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..f75653a803b16691235125aefc88162d5b016d9e
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_photo_padding.cpp
+@@ -0,0 +1,96 @@
++#include "tele/tele_photo_padding.h"
++
++#include "tele/tele_options.h"
++#include "editor/photo_editor_common.h"
++#include "ui/chat/attach/attach_prepare.h"
++
++#include <QtGui/QImage>
++#include <QtGui/QPainter>
++
++#include <algorithm>
++
++namespace Tele {
++
++QSize PhotoPaddingSize(QSize size) {
++	if (!PadPhotos() || size.isEmpty()) {
++		return size;
++	}
++	const auto longer = std::max(size.width(), size.height());
++	const auto minimum = longer / 20 + (longer % 20 != 0);
++	return QSize(
++		std::max(size.width(), minimum),
++		std::max(size.height(), minimum));
++}
++
++bool PadPhoto(QImage &image, int sideLimit) {
++	const auto size = PhotoPaddingSize(image.size());
++	if (image.isNull() || size == image.size()) {
++		return false;
++	}
++	Expects(sideLimit > 0);
++
++	// A decoded panorama can be huge despite containing very few pixels.
++	// Scale its content first, never allocate its full padded canvas.
++	const auto scaledSize = (image.width() > sideLimit
++		|| image.height() > sideLimit)
++		? image.size().scaled(sideLimit, sideLimit, Qt::KeepAspectRatio)
++		: image.size();
++	// QSize::scaled can round the short edge to zero for very thin images.
++	const auto contentSize = QSize(
++		std::max(scaledSize.width(), 1),
++		std::max(scaledSize.height(), 1));
++	const auto content = (contentSize == image.size())
++		? image
++		: image.scaled(
++			contentSize,
++			Qt::IgnoreAspectRatio,
++			Qt::SmoothTransformation);
++	if (content.isNull()) {
++		return false;
++	}
++	const auto paddedSize = PhotoPaddingSize(content.size());
++	if (paddedSize == content.size()) {
++		image = content;
++		return true;
++	}
++	auto padded = QImage(paddedSize, QImage::Format_ARGB32_Premultiplied);
++	if (padded.isNull()) {
++		return false;
++	}
++	padded.fill(Qt::black);
++	{
++		auto painter = QPainter(&padded);
++		painter.drawImage(
++			QRect(
++				QPoint(
++					(padded.width() - content.width()) / 2,
++					(padded.height() - content.height()) / 2),
++				content.size()),
++			content);
++	}
++	image = std::move(padded);
++	return true;
++}
++
++QImage PhotoFilePreview(const Ui::PreparedFile &file) {
++	const auto image = std::get_if<Ui::PreparedFileInformation::Image>(
++		&file.information->media);
++	if (image && !image->animated
++		&& !Ui::ValidateThumbDimensions(
++			file.originalDimensions.width(), file.originalDimensions.height())) {
++		auto raw = Editor::ImageModified(image->data, image->modifications);
++		const auto limit = std::max(file.preview.width(), file.preview.height());
++		if (limit > 0 && (raw.width() > limit || raw.height() > limit)) {
++			const auto size = raw.size().scaled(limit, limit, Qt::KeepAspectRatio);
++			raw = raw.scaled(
++				QSize(std::max(size.width(), 1), std::max(size.height(), 1)),
++				Qt::IgnoreAspectRatio,
++				Qt::SmoothTransformation);
++		}
++		return raw;
++	}
++	return file.videoCover ? file.videoCover->preview
++		: file.preview.isNull() && image ? image->data : file.preview;
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_photo_padding.h b/Telegram/SourceFiles/tele/tele_photo_padding.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..bae89eebfbdae1c9055b73f716b5ec699f2af36a
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_photo_padding.h
+@@ -0,0 +1,19 @@
++#pragma once
++
++#include <QtCore/QSize>
++
++class QImage;
++
++namespace Ui {
++struct PreparedFile;
++} // namespace Ui
++
++namespace Tele {
++
++[[nodiscard]] QSize PhotoPaddingSize(QSize size);
++// Only for static images sent as photos, after applying editor modifications.
++// Bounds the allocation by the normal photo side limit before adding padding.
++[[nodiscard]] bool PadPhoto(QImage &image, int sideLimit);
++[[nodiscard]] QImage PhotoFilePreview(const Ui::PreparedFile &file);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index d8d2f78719d8a8bdcab3dd9a5bc57f54320f5581..72798c17106d870c6adefb1b30f2e296015d7510 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -274,6 +274,7 @@ struct Spec {
+ 		Toggle(kOptionConfirmVoice),
+ 		Toggle(kOptionPunctualScheduled),
+ 		Toggle(kOptionHdPhotos),
++		Toggle(kOptionPadPhotos),
+ 		Toggle(kOptionPhotoQuality),
+ 		Toggle(kOptionThinBrush),
+ 		Toggle(kOptionGifVideo),
+diff --git a/Telegram/SourceFiles/ui/chat/attach/attach_album_thumbnail.cpp b/Telegram/SourceFiles/ui/chat/attach/attach_album_thumbnail.cpp
+index 9e2f5ecc1a39fed040c86711d53231610d5349df..152857dc23a51a4d0c9a14aa51d3b60cdd6c9da0 100644
+--- a/Telegram/SourceFiles/ui/chat/attach/attach_album_thumbnail.cpp
++++ b/Telegram/SourceFiles/ui/chat/attach/attach_album_thumbnail.cpp
+@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "core/mime_type.h" // Core::IsMimeSticker.
+ #include "lang/lang_keys.h"
+ #include "tele/tele_gif_video.h"
++#include "tele/tele_photo_padding.h"
+ #include "ui/chat/attach/attach_prepare.h"
+ #include "ui/effects/spoiler_mess.h"
+ #include "ui/image/image_prepare.h"
+@@ -83,12 +84,15 @@ AlbumThumbnail::AlbumThumbnail(
+ 		}));
+ 
+ 	const auto &layoutSt = st::attachPreviewThumbLayout;
++	const auto filePreview = Tele::PhotoFilePreview(file);
++	const auto fileWidth = filePreview.width();
++	const auto fileHeight = filePreview.height();
+ 	const auto idealSize = layoutSt.thumbSize * style::DevicePixelRatio();
+-	const auto fileThumbSize = (previewWidth > previewHeight)
+-		? QSize(previewWidth * idealSize / previewHeight, idealSize)
+-		: QSize(idealSize, previewHeight * idealSize / previewWidth);
++	const auto fileThumbSize = (fileWidth > fileHeight)
++		? QSize(fileWidth * idealSize / fileHeight, idealSize)
++		: QSize(idealSize, fileHeight * idealSize / fileWidth);
+ 	_fileThumb = PixmapFromImage(Images::Prepare(
+-		_fullPreview,
++		filePreview,
+ 		fileThumbSize,
+ 		{
+ 			.options = Option::RoundSmall,
+diff --git a/Telegram/SourceFiles/ui/chat/attach/attach_single_file_preview.cpp b/Telegram/SourceFiles/ui/chat/attach/attach_single_file_preview.cpp
+index be28b01795c97e63f99c9a979c265e6d1b99188a..3fbb96ae0cfdf0c4e93fdeec69a1f808e8bb214a 100644
+--- a/Telegram/SourceFiles/ui/chat/attach/attach_single_file_preview.cpp
++++ b/Telegram/SourceFiles/ui/chat/attach/attach_single_file_preview.cpp
+@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ 
+ #include "core/mime_type.h"
+ #include "lang/lang_keys.h"
++#include "tele/tele_photo_padding.h"
+ #include "ui/chat/attach/attach_prepare.h"
+ #include "ui/text/format_song_name.h"
+ #include "ui/text/format_values.h"
+@@ -53,7 +54,7 @@ void SingleFilePreview::preparePreview(const PreparedFile &file) {
+ 	auto preview = QImage();
+ 	if (const auto image = std::get_if<PreparedFileInformation::Image>(
+ 		&file.information->media)) {
+-		preview = file.preview.isNull() ? image->data : file.preview;
++		preview = Tele::PhotoFilePreview(file);
+ 	} else if (const auto video = std::get_if<PreparedFileInformation::Video>(
+ 		&file.information->media)) {
+ 		preview = video->thumbnail;
+diff --git a/Telegram/SourceFiles/ui/chat/attach/attach_single_media_preview.cpp b/Telegram/SourceFiles/ui/chat/attach/attach_single_media_preview.cpp
+index 542536d4cfb0291e1ab877cd817817868e074d97..8ea3d9d11be7411bd43066cd3eaca75147ffa18f 100644
+--- a/Telegram/SourceFiles/ui/chat/attach/attach_single_media_preview.cpp
++++ b/Telegram/SourceFiles/ui/chat/attach/attach_single_media_preview.cpp
+@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/chat/attach/attach_single_media_preview.h"
+ 
+ #include "tele/tele_gif_video.h"
++#include "tele/tele_photo_padding.h"
+ #include "core/mime_type.h"
+ #include "editor/photo_editor_common.h"
+ #include "lottie/lottie_single_player.h"
+@@ -46,6 +47,13 @@ SingleMediaPreview *SingleMediaPreview::Create(
+ 		// about the crop or the rotation, so show the edited frame instead.
+ 		animationPreview = video->isGifv && !video->modifications.geometry;
+ 	}
++	if (!animated && file.type == PreparedFile::Type::Photo) {
++		(void)Tele::PadPhoto(
++			preview,
++			std::max(
++				file.shownDimensions.width(),
++				file.shownDimensions.height()));
++	}
+ 	if (preview.isNull()) {
+ 		return nullptr;
+ 	} else if (!animated

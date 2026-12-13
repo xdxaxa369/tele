@@ -1,0 +1,5890 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 6 Dec 2026 07:44:50 +0300
+Subject: [PATCH] feat: streaming fetch and abort signals for scripts
+
+---
+ Telegram/CMakeLists.txt                       |    4 +
+ Telegram/Resources/tele/scripting/fs.js       |   63 +-
+ Telegram/Resources/tele/scripting/intl.js     |    2 +-
+ Telegram/Resources/tele/scripting/runtime.js  |   24 +-
+ Telegram/Resources/tele/scripting/web.js      | 2234 ++++++++++++++++-
+ .../Resources/tele/scripting/websocket.js     |   20 +-
+ Telegram/Resources/tele/scripting/worker.js   |    4 +-
+ Telegram/Resources/tele/translations/ru.json  |   25 +-
+ Telegram/Resources/tele/translations/uk.json  |   25 +-
+ .../media_view_recognition_translation.cpp    |    3 +
+ .../tele/scripting/tele_script_ai.cpp         |    3 +-
+ .../tele/scripting/tele_script_engine.cpp     |  125 +-
+ .../tele/scripting/tele_script_engine.h       |   14 +
+ .../tele/scripting/tele_script_fs.cpp         |   76 +-
+ .../tele/scripting/tele_script_instance.cpp   |  464 ++--
+ .../tele/scripting/tele_script_instance.h     |   35 +-
+ .../tele/scripting/tele_script_manager.cpp    |  106 +-
+ .../tele/scripting/tele_script_package.cpp    |   16 +-
+ .../tele/scripting/tele_script_scope.cpp      |    2 +-
+ .../tele/scripting/tele_script_timing.h       |    2 +-
+ .../tele/scripting/tele_script_typings.cpp    |   53 +-
+ .../tele/scripting/tele_script_web.cpp        | 1106 +++++++-
+ .../tele/scripting/tele_script_web.h          |   63 +
+ .../tele/scripting/tele_script_websocket.cpp  |    7 +-
+ .../tele/scripting/tele_script_worker.cpp     |  235 ++
+ 25 files changed, 4242 insertions(+), 469 deletions(-)
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index b5369ab3ed3e729b4bf1ab4a32be61868631c830..6ee06f87e0eb9799e975e915c38baff1996154e4 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -2969,6 +2969,7 @@ if (TDESKTOP_L10N_CAPTURE)
+ endif()
+ 
+ target_link_libraries(Telegram PRIVATE tdesktop::lib_quickjs)
++target_link_options(Telegram PRIVATE $<$<AND:$<CXX_COMPILER_ID:MSVC>,$<CONFIG:Debug>>:/STACK:8388608>)
+ 
+ set(TELE_BUILD 0 CACHE STRING "tele release number, 0 for local builds")
+ nice_target_sources(Telegram ${src_loc}
+@@ -3000,6 +3001,8 @@ PRIVATE
+     tele/scripting/tele_script_menus_ui.h
+     tele/scripting/tele_script_native.cpp
+     tele/scripting/tele_script_native.h
++    tele/scripting/tele_script_package.cpp
++    tele/scripting/tele_script_package.h
+     tele/scripting/tele_script_navigation.cpp
+     tele/scripting/tele_script_navigation.h
+     tele/scripting/tele_script_extensions.cpp
+@@ -3062,6 +3065,7 @@ PRIVATE
+     tele/scripting/tele_script_section.h
+     tele/scripting/tele_script_storage.cpp
+     tele/scripting/tele_script_storage.h
++    tele/scripting/tele_script_timing.h
+     tele/scripting/tele_script_tl.cpp
+     tele/scripting/tele_script_tl.h
+     tele/scripting/tele_script_typings.cpp
+diff --git a/Telegram/Resources/tele/scripting/fs.js b/Telegram/Resources/tele/scripting/fs.js
+index 1a470c7ec928af6bf0c64874cdb8b5a9e976a536..549de73ea10658b217862961d788a7e0c9aec3ed 100644
+--- a/Telegram/Resources/tele/scripting/fs.js
++++ b/Telegram/Resources/tele/scripting/fs.js
+@@ -21,50 +21,77 @@
+ 		}
+ 		throw new TypeError('tg.fs.writeBytes: bytes are a Uint8Array, an ArrayBuffer or an ArrayBuffer view');
+ 	};
++	const signalOf = (method, options) => {
++		if (options === undefined || options === null) {
++			return undefined;
++		} else if (typeof options !== 'object') {
++			throw new TypeError(`tg.fs.${method}: options is an object`);
++		}
++		return options.signal;
++	};
+ 	globalThis.__teleExtensions.push({
+ 		name: 'fs',
+ 		tg(tg, natives) {
++			const run = (method, options, start) => __teleAbortable(
++				signalOf(method, options),
++				`tg.fs.${method}`,
++				start,
++				natives.abort);
+ 			const fs = {
+ 				root: natives.fsRoot(),
+-				async readText(path) {
+-					return natives.fsReadText(checkPath('readText', path));
++				async readText(path, options) {
++					checkPath('readText', path);
++					return run('readText', options, (id) => natives.fsReadText(path, id));
+ 				},
+-				async readBytes(path) {
+-					return natives.fsReadBytes(checkPath('readBytes', path));
++				async readBytes(path, options) {
++					checkPath('readBytes', path);
++					return run('readBytes', options, (id) => natives.fsReadBytes(path, id));
+ 				},
+ 				async writeText(path, text, options) {
+ 					checkPath('writeText', path);
+ 					if (typeof text !== 'string') {
+ 						throw new TypeError('tg.fs.writeText: text is a string');
+ 					}
+-					return natives.fsWriteText(path, text, option('writeText', options, 'append'));
++					const append = option('writeText', options, 'append');
++					return run('writeText', options, (id) => natives.fsWriteText(path, text, append, id));
+ 				},
+ 				async writeBytes(path, bytes, options) {
+ 					checkPath('writeBytes', path);
+-					return natives.fsWriteBytes(path, bytesOf(bytes), option('writeBytes', options, 'append'));
++					const data = bytesOf(bytes);
++					const append = option('writeBytes', options, 'append');
++					return run('writeBytes', options, (id) => natives.fsWriteBytes(path, data, append, id));
+ 				},
+-				async list(path = '.') {
+-					return natives.fsList(checkPath('list', path));
++				async list(path = '.', options = undefined) {
++					checkPath('list', path);
++					return run('list', options, (id) => natives.fsList(path, id));
+ 				},
+-				async stat(path) {
+-					return natives.fsStat(checkPath('stat', path));
++				async stat(path, options) {
++					checkPath('stat', path);
++					return run('stat', options, (id) => natives.fsStat(path, id));
+ 				},
+-				async exists(path) {
+-					return natives.fsExists(checkPath('exists', path));
++				async exists(path, options) {
++					checkPath('exists', path);
++					return run('exists', options, (id) => natives.fsExists(path, id));
+ 				},
+ 				async mkdir(path, options) {
+ 					checkPath('mkdir', path);
+-					return natives.fsMkdir(path, option('mkdir', options, 'recursive'));
++					const recursive = option('mkdir', options, 'recursive');
++					return run('mkdir', options, (id) => natives.fsMkdir(path, recursive, id));
+ 				},
+ 				async remove(path, options) {
+ 					checkPath('remove', path);
+-					return natives.fsRemove(path, option('remove', options, 'recursive'));
++					const recursive = option('remove', options, 'recursive');
++					return run('remove', options, (id) => natives.fsRemove(path, recursive, id));
+ 				},
+-				async rename(from, to) {
+-					return natives.fsRename(checkPath('rename', from, 'from'), checkPath('rename', to, 'to'));
++				async rename(from, to, options) {
++					checkPath('rename', from, 'from');
++					checkPath('rename', to, 'to');
++					return run('rename', options, (id) => natives.fsRename(from, to, id));
+ 				},
+-				async copy(from, to) {
+-					return natives.fsCopy(checkPath('copy', from, 'from'), checkPath('copy', to, 'to'));
++				async copy(from, to, options) {
++					checkPath('copy', from, 'from');
++					checkPath('copy', to, 'to');
++					return run('copy', options, (id) => natives.fsCopy(from, to, id));
+ 				},
+ 			};
+ 			Object.defineProperty(tg, 'fs', { value: Object.freeze(fs), enumerable: true });
+diff --git a/Telegram/Resources/tele/scripting/intl.js b/Telegram/Resources/tele/scripting/intl.js
+index d8e94b400515b3dcd0e64b5c5e08e184a08ed0e1..038df838edaa365ea5661d559aaf8c961b72992c 100644
+--- a/Telegram/Resources/tele/scripting/intl.js
++++ b/Telegram/Resources/tele/scripting/intl.js
+@@ -2207,7 +2207,7 @@
+ 					index = end < 0 ? format.length : end + 1;
+ 					continue;
+ 				}
+-				if (format.startsWith('AP', index) || format.startsWith('ap', index)) {
++				if (['AP', 'ap', 'Ap', 'aP'].some((token) => format.startsWith(token, index))) {
+ 					field('dayPeriod', 'short');
+ 					index += 2;
+ 					continue;
+diff --git a/Telegram/Resources/tele/scripting/runtime.js b/Telegram/Resources/tele/scripting/runtime.js
+index d42c02d8de95297d3e8bf33ee610bd2fdfcf1b18..409326ff498479b23f66879537c38c4e61704534 100644
+--- a/Telegram/Resources/tele/scripting/runtime.js
++++ b/Telegram/Resources/tele/scripting/runtime.js
+@@ -771,6 +771,10 @@
+ 		natives = given;
+ 		current = tg;
+ 		const selfId = tg.selfId;
++		const rawCall = tg.call;
++		tg.call = function call(request, options = undefined) {
++			return __teleAbortable(options?.signal, 'tg.call', (id) => rawCall(request, options, id), given.abort);
++		};
+ 
+ 		const resolvePeer = async (peer) => {
+ 			if (peer instanceof Message) {
+@@ -1402,23 +1406,32 @@
+ 
+ 			downloadMedia(target, options) {
+ 				const saveTo = options?.saveTo ?? null;
++				const start = (media, chatId, id) => __teleAbortable(
++					options?.signal,
++					'tg.downloadMedia',
++					(abortId) => given.download(media, chatId, id, saveTo, abortId),
++					given.abort);
+ 				if (target instanceof Message) {
+ 					if (!target.media) {
+ 						throw new TypeError('tg.downloadMedia: this message has no media');
+ 					}
+-					return given.download(target.media, target.chatId, target.id, saveTo);
++					return start(target.media, target.chatId, target.id);
+ 				}
+-				return given.download(target, null, 0, saveTo);
++				return start(target, null, 0);
+ 			},
+ 
+ 			uploadFile(data, options = {}) {
+ 				const bytes = (typeof data === 'string') ? new TextEncoder().encode(data) : data;
+-				return given.upload(bytes, options.fileName ?? 'file');
++				return __teleAbortable(
++					options.signal,
++					'tg.uploadFile',
++					(abortId) => given.upload(bytes, options.fileName ?? 'file', abortId),
++					given.abort);
+ 			},
+ 
+ 			async sendFile(peer, data, options = {}) {
+ 				const fileName = options.fileName ?? 'file';
+-				const file = await tg.uploadFile(data, { fileName });
++				const file = await tg.uploadFile(data, { fileName, signal: options.signal });
+ 				const extension = fileName.includes('.') ? fileName.split('.').pop().toLowerCase() : '';
+ 				const media = options.asPhoto
+ 					? { _: 'inputMediaUploadedPhoto', file }
+@@ -1765,6 +1778,9 @@
+ 					list() {
+ 						return given.scriptsList();
+ 					},
++					stats() {
++						return given.scriptsStats();
++					},
+ 					emit(event, data, options) {
+ 						return given.scriptsEmit(checkEvent(event), (data === undefined) ? null : data, options?.to ?? null);
+ 					},
+diff --git a/Telegram/Resources/tele/scripting/web.js b/Telegram/Resources/tele/scripting/web.js
+index dfd221c94d4f0a992326021c07e4b261374bce17..585b7a1c9fb9211ac11413ac0fd2d4ad1b9341fd 100644
+--- a/Telegram/Resources/tele/scripting/web.js
++++ b/Telegram/Resources/tele/scripting/web.js
+@@ -1826,6 +1826,2184 @@
+ 	}
+ 	tag(AbortController, 'AbortController');
+ 
++	let checkSignal;
++	let abortable;
++	let isStream;
++	let streamOf;
++	let isWritable;
++	let writableOf;
++	let isBlob;
++	let blobBytes;
++	let isForm;
++	let formEntries;
++	let isRequest;
++	let requestRecord;
++	let headersGuard;
++
++	{
++		checkSignal = (signal, what) => {
++			if (signal === undefined || signal === null) {
++				return null;
++			} else if (!isSignal(signal)) {
++				throw new TypeError(`${what}: signal must be an AbortSignal`);
++			}
++			return signal;
++		};
++		let lastAbortable = 0;
++		abortable = (signal, what, start, cancel) => {
++			const checked = checkSignal(signal, what);
++			if (!checked) {
++				return start(0);
++			} else if (checked.aborted) {
++				return Promise.reject(signalReason(checked));
++			}
++			const id = ++lastAbortable;
++			const pending = start(id);
++			return new Promise((resolve, reject) => {
++				const abort = () => {
++					reject(signalReason(checked));
++					cancel(id);
++				};
++				followSignal(checked, abort);
++				Promise.resolve(pending).then((value) => {
++					unfollowSignal(checked, abort);
++					resolve(value);
++				}, (error) => {
++					unfollowSignal(checked, abort);
++					reject(error);
++				});
++			});
++		};
++		Object.defineProperty(globalThis, '__teleAbortable', { value: abortable });
++		Object.defineProperty(globalThis, '__teleSignal', {
++			value: Object.freeze({
++				check: (signal, what) => checkSignal(signal, what),
++				follow: (signal, algorithm) => followSignal(signal, algorithm),
++				unfollow: (signal, algorithm) => unfollowSignal(signal, algorithm),
++				reason: (signal) => signalReason(signal),
++			}),
++		});
++	}
++
++	const deferred = () => {
++		let resolve;
++		let reject;
++		const promise = new Promise((first, second) => {
++			resolve = first;
++			reject = second;
++		});
++		return { promise, resolve, reject };
++	};
++	const handled = (record) => {
++		record.promise.catch(() => {});
++		return record;
++	};
++	const rejected = (error) => {
++		const result = handled(deferred());
++		result.reject(error);
++		return result;
++	};
++	const isBytesSource = (value) => value instanceof ArrayBuffer || ArrayBuffer.isView(value);
++	const viewOf = (value) => (value instanceof ArrayBuffer)
++		? new Uint8Array(value)
++		: new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
++	const copyBytes = (value) => viewOf(value).slice();
++	const joinBytes = (chunks, total) => {
++		if (chunks.length === 1) {
++			return chunks[0];
++		}
++		const result = new Uint8Array(total);
++		let offset = 0;
++		for (const chunk of chunks) {
++			result.set(chunk, offset);
++			offset += chunk.length;
++		}
++		return result;
++	};
++	const textEncoder = new TextEncoder();
++	const encodeText = (text) => textEncoder.encode(toUSV(text));
++	const decodeText = (bytes) => {
++		const text = new TextDecoder().decode(bytes);
++		return (text.charCodeAt(0) === 0xfeff) ? text.slice(1) : text;
++	};
++	const bufferOf = (bytes) => (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength)
++		? bytes.buffer
++		: bytes.slice().buffer;
++
++	class Blob {
++		#bytes;
++		#type;
++
++		constructor(parts = undefined, options = undefined) {
++			const type = (options?.type === undefined) ? '' : String(options.type);
++			const endings = (options?.endings === undefined) ? 'transparent' : String(options.endings);
++			if (endings !== 'transparent' && endings !== 'native') {
++				throw new TypeError(`Blob: endings is 'transparent' or 'native', not '${endings}'`);
++			}
++			const chunks = [];
++			let total = 0;
++			if (parts !== undefined) {
++				if (parts === null || typeof parts !== 'object' || typeof parts[Symbol.iterator] !== 'function') {
++					throw new TypeError('Blob: the parts are a sequence');
++				}
++				for (const part of parts) {
++					const bytes = (part !== null && typeof part === 'object' && #bytes in part)
++						? part.#bytes
++						: isBytesSource(part)
++						? copyBytes(part)
++						: encodeText(part);
++					chunks.push(bytes);
++					total += bytes.length;
++				}
++			}
++			this.#bytes = chunks.length ? joinBytes(chunks, total) : new Uint8Array(0);
++			this.#type = /^[\x20-\x7e]*$/.test(type) ? type.toLowerCase() : '';
++		}
++
++		get size() {
++			return this.#bytes.length;
++		}
++
++		get type() {
++			return this.#type;
++		}
++
++		slice(start = undefined, end = undefined, contentType = undefined) {
++			const size = this.#bytes.length;
++			const clamp = (value, fallback) => {
++				if (value === undefined) {
++					return fallback;
++				}
++				const number = Math.trunc(Number(value)) || 0;
++				return (number < 0) ? Math.max(size + number, 0) : Math.min(number, size);
++			};
++			const from = clamp(start, 0);
++			const to = Math.max(from, clamp(end, size));
++			const result = new Blob([], { type: (contentType === undefined) ? '' : String(contentType) });
++			result.#bytes = this.#bytes.subarray(from, to);
++			return result;
++		}
++
++		async arrayBuffer() {
++			return this.#bytes.slice().buffer;
++		}
++
++		async bytes() {
++			return this.#bytes.slice();
++		}
++
++		async text() {
++			return decodeText(this.#bytes);
++		}
++
++		stream() {
++			return bytesStream(this.#bytes);
++		}
++
++		static {
++			isBlob = (value) => value !== null && typeof value === 'object' && #bytes in value;
++			blobBytes = (blob) => blob.#bytes;
++			platformBrands.push(isBlob);
++		}
++	}
++	tag(Blob, 'Blob');
++
++	class File extends Blob {
++		#name;
++		#lastModified;
++
++		constructor(bits, name, options = undefined) {
++			required(2, arguments.length, 'File');
++			super(bits, options);
++			this.#name = toUSV(name);
++			const modified = (options?.lastModified === undefined) ? Date.now() : Number(options.lastModified);
++			this.#lastModified = Number.isFinite(modified) ? Math.trunc(modified) : 0;
++		}
++
++		get name() {
++			return this.#name;
++		}
++
++		get lastModified() {
++			return this.#lastModified;
++		}
++
++		get webkitRelativePath() {
++			return '';
++		}
++	}
++	tag(File, 'File');
++
++	const formValue = (value, filename, what) => {
++		if (isBlob(value)) {
++			const file = value instanceof File;
++			return (file && filename === undefined)
++				? value
++				: new File([value], (filename !== undefined) ? filename : file ? value.name : 'blob', {
++					type: value.type,
++					lastModified: file ? value.lastModified : undefined,
++				});
++		} else if (isBytesSource(value)) {
++			return new File([value], (filename === undefined) ? 'blob' : filename);
++		} else if (filename !== undefined) {
++			throw new TypeError(`${what}: a file name goes only with a Blob or bytes`);
++		}
++		return toUSV(value);
++	};
++
++	class FormData {
++		#list = [];
++
++		constructor(form = undefined) {
++			if (form !== undefined) {
++				throw new TypeError('FormData: tele has no html forms, append the fields instead');
++			}
++		}
++
++		append(name, value, filename = undefined) {
++			required(2, arguments.length, 'FormData.append');
++			this.#list.push([toUSV(name), formValue(value, filename, 'FormData.append')]);
++		}
++
++		delete(name) {
++			required(1, arguments.length, 'FormData.delete');
++			const key = toUSV(name);
++			this.#list = this.#list.filter(([entry]) => entry !== key);
++		}
++
++		get(name) {
++			required(1, arguments.length, 'FormData.get');
++			const key = toUSV(name);
++			return this.#list.find(([entry]) => entry === key)?.[1] ?? null;
++		}
++
++		getAll(name) {
++			required(1, arguments.length, 'FormData.getAll');
++			const key = toUSV(name);
++			return this.#list.filter(([entry]) => entry === key).map(([, value]) => value);
++		}
++
++		has(name) {
++			required(1, arguments.length, 'FormData.has');
++			const key = toUSV(name);
++			return this.#list.some(([entry]) => entry === key);
++		}
++
++		set(name, value, filename = undefined) {
++			required(2, arguments.length, 'FormData.set');
++			const key = toUSV(name);
++			const entry = [key, formValue(value, filename, 'FormData.set')];
++			const index = this.#list.findIndex(([item]) => item === key);
++			if (index < 0) {
++				this.#list.push(entry);
++			} else {
++				this.#list = this.#list.filter(([item], i) => i < index || item !== key);
++				this.#list.splice(index, 0, entry);
++			}
++		}
++
++		forEach(callback, thisArg = undefined) {
++			if (typeof callback !== 'function') {
++				throw new TypeError('FormData.forEach needs a function');
++			}
++			for (const [name, value] of this.#list.slice()) {
++				callback.call(thisArg, value, name, this);
++			}
++		}
++
++		entries() {
++			return this.#list.map(([name, value]) => [name, value])[Symbol.iterator]();
++		}
++
++		keys() {
++			return this.#list.map(([name]) => name)[Symbol.iterator]();
++		}
++
++		values() {
++			return this.#list.map(([, value]) => value)[Symbol.iterator]();
++		}
++
++		static {
++			isForm = (value) => value !== null && typeof value === 'object' && #list in value;
++			formEntries = (form) => form.#list;
++			platformBrands.push(isForm);
++		}
++	}
++	Object.defineProperty(FormData.prototype, Symbol.iterator, {
++		value: FormData.prototype.entries,
++		writable: true,
++		configurable: true,
++	});
++	tag(FormData, 'FormData');
++
++	const encodeForm = (form) => {
++		const random = crypto.getRandomValues(new Uint8Array(12));
++		const boundary = '----teleFormBoundary' + [...random].map((byte) => byte.toString(16).padStart(2, '0')).join('');
++		const lines = (text) => text.replace(/\r\n|\r|\n/g, '\r\n');
++		const escape = (text) => text.replace(/"/g, '%22').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
++		const chunks = [];
++		let total = 0;
++		const push = (bytes) => {
++			chunks.push(bytes);
++			total += bytes.length;
++		};
++		for (const [name, value] of formEntries(form)) {
++			const head = `--${boundary}\r\nContent-Disposition: form-data; name="${escape(lines(name))}"`;
++			if (typeof value === 'string') {
++				push(encodeText(`${head}\r\n\r\n${lines(value)}\r\n`));
++			} else {
++				push(encodeText(`${head}; filename="${escape(value.name)}"\r\nContent-Type: ${value.type || 'application/octet-stream'}\r\n\r\n`));
++				push(blobBytes(value));
++				push(encodeText('\r\n'));
++			}
++		}
++		push(encodeText(`--${boundary}--\r\n`));
++		const result = new Uint8Array(total);
++		let offset = 0;
++		for (const chunk of chunks) {
++			result.set(chunk, offset);
++			offset += chunk.length;
++		}
++		return { bytes: result, type: `multipart/form-data; boundary=${boundary}` };
++	};
++
++	const indexOfBytes = (haystack, needle, from) => {
++		const last = haystack.length - needle.length;
++		search: for (let i = from; i <= last; ++i) {
++			for (let j = 0; j < needle.length; ++j) {
++				if (haystack[i + j] !== needle[j]) {
++					continue search;
++				}
++			}
++			return i;
++		}
++		return -1;
++	};
++
++	const parseMultipart = (bytes, boundary) => {
++		const broken = () => new TypeError('formData: the multipart body is broken');
++		const form = new FormData();
++		const delimiter = encodeText('--' + boundary);
++		const separator = encodeText('\r\n\r\n');
++		const unescape = (text) => text.replace(/%22/g, '"').replace(/%0D/gi, '\r').replace(/%0A/gi, '\n');
++		let index = indexOfBytes(bytes, delimiter, 0);
++		if (index < 0) {
++			throw broken();
++		}
++		while (true) {
++			index += delimiter.length;
++			if (bytes[index] === 0x2d && bytes[index + 1] === 0x2d) {
++				return form;
++			} else if (bytes[index] !== 0x0d || bytes[index + 1] !== 0x0a) {
++				throw broken();
++			}
++			index += 2;
++			const headEnd = indexOfBytes(bytes, separator, index);
++			const next = (headEnd < 0) ? -1 : indexOfBytes(bytes, delimiter, headEnd + 4);
++			if (next < 0 || next - 2 < headEnd + 4) {
++				throw broken();
++			}
++			let name = null;
++			let filename = null;
++			let type = '';
++			for (const line of decodeText(bytes.subarray(index, headEnd)).split('\r\n')) {
++				const colon = line.indexOf(':');
++				if (colon < 0) {
++					continue;
++				}
++				const key = line.slice(0, colon).trim().toLowerCase();
++				const value = line.slice(colon + 1).trim();
++				if (key === 'content-disposition') {
++					name = /;\s*name="([^"]*)"/i.exec(value)?.[1] ?? null;
++					filename = /;\s*filename="([^"]*)"/i.exec(value)?.[1] ?? null;
++				} else if (key === 'content-type') {
++					type = value;
++				}
++			}
++			if (name === null) {
++				throw broken();
++			}
++			const content = bytes.subarray(headEnd + 4, next - 2);
++			if (filename === null) {
++				form.append(unescape(name), decodeText(content));
++			} else {
++				form.append(unescape(name), new File([content], unescape(filename), { type }));
++			}
++			index = next;
++		}
++	};
++
++	const parseFormData = (bytes, type) => {
++		const mime = (type ?? '').toLowerCase();
++		if (mime.startsWith('multipart/form-data')) {
++			const match = /boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(type);
++			if (!match) {
++				throw new TypeError('formData: the multipart body has no boundary');
++			}
++			return parseMultipart(bytes, match[1] ?? match[2]);
++		} else if (mime.startsWith('application/x-www-form-urlencoded')) {
++			const form = new FormData();
++			for (const [name, value] of new URLSearchParams(decodeText(bytes))) {
++				form.append(name, value);
++			}
++			return form;
++		}
++		throw new TypeError(`formData: a '${type ?? ''}' body isn't form data`);
++	};
++
++	const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
++	const headerName = (name, what) => {
++		const text = `${name}`;
++		if (!HEADER_NAME.test(text)) {
++			throw new TypeError(`${what}: '${text}' is not a valid header name`);
++		}
++		return text.toLowerCase();
++	};
++	const headerValue = (value, name, what) => {
++		const text = `${value}`.replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, '');
++		if (/[\0\r\n]/.test(text)) {
++			throw new TypeError(`${what}: the value of '${name}' has a line break or a NUL`);
++		}
++		return text;
++	};
++
++	class Headers {
++		#list = [];
++		#guard = 'none';
++
++		constructor(init = undefined) {
++			if (init === undefined) {
++				return;
++			} else if (init === null || typeof init !== 'object') {
++				throw new TypeError('Headers: init is a Headers, a list of pairs or a record');
++			} else if (#list in init) {
++				this.#list = init.#list.map(([name, value]) => [name, value]);
++			} else if (typeof init[Symbol.iterator] === 'function') {
++				for (const pair of init) {
++					const items = (pair !== null && typeof pair === 'object') ? Array.from(pair) : null;
++					if (!items || items.length !== 2) {
++						throw new TypeError('Headers: each header is a [name, value] pair');
++					}
++					this.append(items[0], items[1]);
++				}
++			} else {
++				for (const key of Object.keys(init)) {
++					this.append(key, init[key]);
++				}
++			}
++		}
++
++		#check(what) {
++			if (this.#guard === 'immutable') {
++				throw new TypeError(`${what}: these headers are read-only`);
++			}
++		}
++
++		append(name, value) {
++			required(2, arguments.length, 'Headers.append');
++			const key = headerName(name, 'Headers.append');
++			const text = headerValue(value, key, 'Headers.append');
++			this.#check('Headers.append');
++			this.#list.push([key, text]);
++		}
++
++		delete(name) {
++			required(1, arguments.length, 'Headers.delete');
++			const key = headerName(name, 'Headers.delete');
++			this.#check('Headers.delete');
++			this.#list = this.#list.filter(([entry]) => entry !== key);
++		}
++
++		get(name) {
++			required(1, arguments.length, 'Headers.get');
++			const key = headerName(name, 'Headers.get');
++			const values = this.#list.filter(([entry]) => entry === key).map(([, value]) => value);
++			return values.length ? values.join(', ') : null;
++		}
++
++		getSetCookie() {
++			return this.#list.filter(([entry]) => entry === 'set-cookie').map(([, value]) => value);
++		}
++
++		has(name) {
++			required(1, arguments.length, 'Headers.has');
++			const key = headerName(name, 'Headers.has');
++			return this.#list.some(([entry]) => entry === key);
++		}
++
++		set(name, value) {
++			required(2, arguments.length, 'Headers.set');
++			const key = headerName(name, 'Headers.set');
++			const text = headerValue(value, key, 'Headers.set');
++			this.#check('Headers.set');
++			const index = this.#list.findIndex(([entry]) => entry === key);
++			if (index < 0) {
++				this.#list.push([key, text]);
++			} else {
++				this.#list = this.#list.filter(([entry], i) => i < index || entry !== key);
++				this.#list.splice(index, 0, [key, text]);
++			}
++		}
++
++		#sorted() {
++			const names = [...new Set(this.#list.map(([name]) => name))].sort();
++			const result = [];
++			for (const name of names) {
++				const values = this.#list.filter(([entry]) => entry === name).map(([, value]) => value);
++				if (name === 'set-cookie') {
++					for (const value of values) {
++						result.push([name, value]);
++					}
++				} else {
++					result.push([name, values.join(', ')]);
++				}
++			}
++			return result;
++		}
++
++		forEach(callback, thisArg = undefined) {
++			if (typeof callback !== 'function') {
++				throw new TypeError('Headers.forEach needs a function');
++			}
++			for (const [name, value] of this.#sorted()) {
++				callback.call(thisArg, value, name, this);
++			}
++		}
++
++		entries() {
++			return this.#sorted()[Symbol.iterator]();
++		}
++
++		keys() {
++			return this.#sorted().map(([name]) => name)[Symbol.iterator]();
++		}
++
++		values() {
++			return this.#sorted().map(([, value]) => value)[Symbol.iterator]();
++		}
++
++		static {
++			headersGuard = (headers, guard) => {
++				headers.#guard = guard;
++			};
++			platformBrands.push((value) => #list in value);
++		}
++	}
++	Object.defineProperty(Headers.prototype, Symbol.iterator, {
++		value: Headers.prototype.entries,
++		writable: true,
++		configurable: true,
++	});
++	tag(Headers, 'Headers');
++
++	const readOnlyHeaders = (headers, plain) => {
++		headersGuard(headers, 'immutable');
++		if (plain) {
++			for (const [name, value] of headers) {
++				if (!(name in Headers.prototype) && !Object.hasOwn(headers, name)) {
++					Object.defineProperty(headers, name, { value: headers.get(name), enumerable: true });
++				}
++			}
++		}
++		return headers;
++	};
++
++	const desiredSize = (s) => (s.state === 'errored')
++		? null
++		: (s.state === 'closed')
++		? 0
++		: s.hwm - s.queued;
++	const finishClose = (s) => {
++		if (s.state !== 'readable') {
++			return;
++		}
++		s.state = 'closed';
++		const reader = s.reader;
++		if (reader) {
++			for (const request of reader.requests.splice(0)) {
++				request.resolve({ value: undefined, done: true });
++			}
++			reader.closed.resolve();
++		}
++	};
++	const errorStream = (s, error) => {
++		if (s.state !== 'readable') {
++			return;
++		}
++		s.state = 'errored';
++		s.error = error;
++		s.queue = [];
++		s.queued = 0;
++		const reader = s.reader;
++		if (reader) {
++			for (const request of reader.requests.splice(0)) {
++				request.reject(error);
++			}
++			reader.closed.reject(error);
++		}
++	};
++	const shouldPull = (s) => s.state === 'readable'
++		&& !s.closeRequested
++		&& s.started
++		&& s.pull !== null
++		&& ((s.reader?.requests.length ?? 0) > 0 || desiredSize(s) > 0);
++	const pullIfNeeded = (s) => {
++		if (!shouldPull(s)) {
++			return;
++		} else if (s.pulling) {
++			s.pullAgain = true;
++			return;
++		}
++		s.pulling = true;
++		let result;
++		try {
++			result = s.pull(s.controller);
++		} catch (error) {
++			s.pulling = false;
++			errorStream(s, error);
++			return;
++		}
++		Promise.resolve(result).then(() => {
++			s.pulling = false;
++			if (s.pullAgain) {
++				s.pullAgain = false;
++				pullIfNeeded(s);
++			}
++		}, (error) => {
++			s.pulling = false;
++			errorStream(s, error);
++		});
++	};
++	const enqueueChunk = (s, chunk) => {
++		if (s.bytes && !ArrayBuffer.isView(chunk)) {
++			throw new TypeError('ReadableStream: a byte stream takes ArrayBuffer views');
++		}
++		const requests = s.reader?.requests;
++		if (requests?.length) {
++			requests.shift().resolve({ value: chunk, done: false });
++		} else {
++			let size;
++			try {
++				size = Number(s.size(chunk));
++				if (!(size >= 0) || size === Infinity) {
++					throw new RangeError('ReadableStream: a chunk size is a finite non-negative number');
++				}
++			} catch (error) {
++				errorStream(s, error);
++				throw error;
++			}
++			s.queue.push([chunk, size]);
++			s.queued += size;
++		}
++		pullIfNeeded(s);
++	};
++	const readChunk = (s) => {
++		s.disturbed = true;
++		if (s.state === 'closed') {
++			return Promise.resolve({ value: undefined, done: true });
++		} else if (s.state === 'errored') {
++			return Promise.reject(s.error);
++		} else if (s.queue.length) {
++			const [chunk, size] = s.queue.shift();
++			s.queued -= size;
++			if (s.closeRequested && !s.queue.length) {
++				finishClose(s);
++			} else {
++				pullIfNeeded(s);
++			}
++			return Promise.resolve({ value: chunk, done: false });
++		}
++		const request = deferred();
++		s.reader.requests.push(request);
++		pullIfNeeded(s);
++		return request.promise;
++	};
++	const cancelStream = (s, reason) => {
++		s.disturbed = true;
++		if (s.state === 'closed') {
++			return Promise.resolve();
++		} else if (s.state === 'errored') {
++			return Promise.reject(s.error);
++		}
++		s.queue = [];
++		s.queued = 0;
++		finishClose(s);
++		const cancel = s.cancel;
++		s.pull = null;
++		s.cancel = null;
++		try {
++			return Promise.resolve(cancel?.(reason)).then(() => undefined);
++		} catch (error) {
++			return Promise.reject(error);
++		}
++	};
++	const strategyOf = (strategy, fallback, what) => {
++		const hwm = (strategy?.highWaterMark === undefined) ? fallback : Number(strategy.highWaterMark);
++		if (Number.isNaN(hwm) || hwm < 0) {
++			throw new RangeError(`${what}: highWaterMark is a non-negative number`);
++		}
++		const size = strategy?.size;
++		if (size !== undefined && typeof size !== 'function') {
++			throw new TypeError(`${what}: size is a function`);
++		}
++		return { hwm, size: size ? ((chunk) => size(chunk)) : () => 1 };
++	};
++	const sourceMethod = (source, name, what) => {
++		const method = source?.[name];
++		if (method === undefined) {
++			return null;
++		} else if (typeof method !== 'function') {
++			throw new TypeError(`${what}: ${name} is a function`);
++		}
++		return (...args) => method.apply(source, args);
++	};
++
++	class ReadableStreamDefaultController {
++		#s;
++
++		constructor(token, s) {
++			if (token !== INTERNAL) {
++				throw new TypeError('ReadableStreamDefaultController has no constructor');
++			}
++			this.#s = s;
++		}
++
++		get desiredSize() {
++			return desiredSize(this.#s);
++		}
++
++		get byobRequest() {
++			return null;
++		}
++
++		close() {
++			const s = this.#s;
++			if (s.closeRequested || s.state !== 'readable') {
++				throw new TypeError('ReadableStream: the stream is already closing or closed');
++			}
++			s.closeRequested = true;
++			if (!s.queue.length) {
++				finishClose(s);
++			}
++		}
++
++		enqueue(chunk) {
++			const s = this.#s;
++			if (s.closeRequested || s.state !== 'readable') {
++				throw new TypeError('ReadableStream: the stream is closing or closed');
++			}
++			enqueueChunk(s, chunk);
++		}
++
++		error(error) {
++			errorStream(this.#s, error);
++		}
++	}
++	tag(ReadableStreamDefaultController, 'ReadableStreamDefaultController');
++
++	class ReadableStream {
++		#s;
++
++		constructor(source = undefined, strategy = undefined) {
++			if (source === null) {
++				throw new TypeError('ReadableStream: the source is an object');
++			}
++			const type = (source?.type === undefined) ? undefined : String(source.type);
++			if (type !== undefined && type !== 'bytes') {
++				throw new RangeError(`ReadableStream: type is 'bytes' or nothing, not '${type}'`);
++			}
++			const bytes = (type === 'bytes');
++			const { hwm, size } = strategyOf(strategy, bytes ? 0 : 1, 'ReadableStream');
++			const s = {
++				stream: this,
++				state: 'readable',
++				queue: [],
++				queued: 0,
++				error: undefined,
++				reader: null,
++				disturbed: false,
++				closeRequested: false,
++				started: false,
++				pulling: false,
++				pullAgain: false,
++				bytes,
++				hwm,
++				size: bytes ? ((chunk) => chunk.byteLength) : size,
++				pull: sourceMethod(source, 'pull', 'ReadableStream'),
++				cancel: sourceMethod(source, 'cancel', 'ReadableStream'),
++				controller: null,
++			};
++			const start = sourceMethod(source, 'start', 'ReadableStream');
++			this.#s = s;
++			s.controller = new ReadableStreamDefaultController(INTERNAL, s);
++			Promise.resolve(start?.(s.controller)).then(() => {
++				s.started = true;
++				pullIfNeeded(s);
++			}, (error) => {
++				errorStream(s, error);
++			});
++		}
++
++		get locked() {
++			return this.#s.reader !== null;
++		}
++
++		cancel(reason = undefined) {
++			if (this.#s.reader) {
++				return Promise.reject(new TypeError('ReadableStream.cancel: the stream is locked to a reader'));
++			}
++			return cancelStream(this.#s, reason);
++		}
++
++		getReader(options = undefined) {
++			const mode = options?.mode;
++			if (mode !== undefined) {
++				if (String(mode) === 'byob') {
++					throw new TypeError('ReadableStream.getReader: byob readers aren\'t supported, use the default reader');
++				}
++				throw new RangeError(`ReadableStream.getReader: mode is 'byob' or nothing, not '${mode}'`);
++			}
++			return new ReadableStreamDefaultReader(this);
++		}
++
++		pipeTo(destination, options = undefined) {
++			if (!isWritable(destination)) {
++				return Promise.reject(new TypeError('ReadableStream.pipeTo needs a WritableStream'));
++			} else if (this.locked || destination.locked) {
++				return Promise.reject(new TypeError('ReadableStream.pipeTo: a stream is locked'));
++			}
++			let signal;
++			try {
++				signal = checkSignal(options?.signal, 'ReadableStream.pipeTo');
++			} catch (error) {
++				return Promise.reject(error);
++			}
++			const preventClose = Boolean(options?.preventClose);
++			const preventAbort = Boolean(options?.preventAbort);
++			const preventCancel = Boolean(options?.preventCancel);
++			const reader = this.getReader();
++			const writer = destination.getWriter();
++			return new Promise((resolve, reject) => {
++				let finished = false;
++				const finish = async (failed, error, action) => {
++					if (finished) {
++						return;
++					}
++					finished = true;
++					if (signal) {
++						unfollowSignal(signal, onAbort);
++					}
++					try {
++						await action?.();
++					} catch (problem) {
++						if (!failed) {
++							failed = true;
++							error = problem;
++						}
++					}
++					reader.releaseLock();
++					writer.releaseLock();
++					if (failed) {
++						reject(error);
++					} else {
++						resolve();
++					}
++				};
++				const onAbort = () => {
++					const reason = signalReason(signal);
++					finish(true, reason, () => Promise.all([
++						preventAbort ? null : writer.abort(reason),
++						preventCancel ? null : reader.cancel(reason),
++					]));
++				};
++				if (signal?.aborted) {
++					onAbort();
++					return;
++				} else if (signal) {
++					followSignal(signal, onAbort);
++				}
++				(async () => {
++					while (!finished) {
++						let result;
++						try {
++							result = await reader.read();
++						} catch (error) {
++							return finish(true, error, preventAbort ? null : () => writer.abort(error));
++						}
++						if (finished) {
++							return;
++						} else if (result.done) {
++							return finish(false, undefined, preventClose ? null : () => writer.close());
++						}
++						try {
++							await writer.write(result.value);
++						} catch (error) {
++							return finish(true, error, preventCancel ? null : () => reader.cancel(error));
++						}
++					}
++				})();
++			});
++		}
++
++		pipeThrough(transform, options = undefined) {
++			const writable = transform?.writable;
++			const readable = transform?.readable;
++			if (!isWritable(writable) || !isStream(readable)) {
++				throw new TypeError('ReadableStream.pipeThrough needs { writable, readable }');
++			} else if (this.locked || writable.locked) {
++				throw new TypeError('ReadableStream.pipeThrough: a stream is locked');
++			}
++			this.pipeTo(writable, options).catch(() => {});
++			return readable;
++		}
++
++		tee() {
++			const reader = this.getReader();
++			const controllers = [];
++			const canceled = [false, false];
++			const reasons = [undefined, undefined];
++			const cancelled = deferred();
++			let current = null;
++			const pull = () => {
++				current ??= reader.read().then(({ value, done }) => {
++					current = null;
++					if (done) {
++						controllers.forEach((controller, index) => {
++							if (!canceled[index]) {
++								controller.close();
++							}
++						});
++						cancelled.resolve();
++						return;
++					}
++					controllers.forEach((controller, index) => {
++						if (!canceled[index]) {
++							controller.enqueue(value);
++						}
++					});
++				}, (error) => {
++					current = null;
++					controllers.forEach((controller) => controller.error(error));
++					cancelled.resolve();
++				});
++				return current;
++			};
++			const branch = (index) => new ReadableStream({
++				start(controller) {
++					controllers[index] = controller;
++				},
++				pull,
++				cancel(reason) {
++					canceled[index] = true;
++					reasons[index] = reason;
++					if (canceled[1 - index]) {
++						cancelled.resolve(reader.cancel(reasons));
++					}
++					return cancelled.promise;
++				},
++			}, { highWaterMark: 0 });
++			return [branch(0), branch(1)];
++		}
++
++		values(options = undefined) {
++			const reader = this.getReader();
++			const preventCancel = Boolean(options?.preventCancel);
++			let done = false;
++			return {
++				async next() {
++					if (done) {
++						return { value: undefined, done: true };
++					}
++					try {
++						const result = await reader.read();
++						if (result.done) {
++							done = true;
++							reader.releaseLock();
++						}
++						return result;
++					} catch (error) {
++						done = true;
++						reader.releaseLock();
++						throw error;
++					}
++				},
++				async return(value) {
++					if (!done) {
++						done = true;
++						const cancelled = preventCancel ? null : reader.cancel(value);
++						reader.releaseLock();
++						await cancelled;
++					}
++					return { value, done: true };
++				},
++				[Symbol.asyncIterator]() {
++					return this;
++				},
++			};
++		}
++
++		[Symbol.asyncIterator](options = undefined) {
++			return this.values(options);
++		}
++
++		static from(iterable) {
++			const method = iterable?.[Symbol.asyncIterator] ?? iterable?.[Symbol.iterator];
++			if (typeof method !== 'function') {
++				throw new TypeError('ReadableStream.from needs an iterable or an async iterable');
++			}
++			const iterator = method.call(iterable);
++			return new ReadableStream({
++				async pull(controller) {
++					const { value, done } = await iterator.next();
++					if (done) {
++						controller.close();
++					} else {
++						controller.enqueue(await value);
++					}
++				},
++				async cancel(reason) {
++					await iterator.return?.(reason);
++				},
++			}, { highWaterMark: 0 });
++		}
++
++		static {
++			isStream = (value) => value !== null && typeof value === 'object' && #s in value;
++			streamOf = (stream) => stream.#s;
++			platformBrands.push(isStream);
++		}
++	}
++	tag(ReadableStream, 'ReadableStream');
++
++	class ReadableStreamDefaultReader {
++		#r;
++
++		constructor(stream) {
++			if (!isStream(stream)) {
++				throw new TypeError('ReadableStreamDefaultReader needs a ReadableStream');
++			}
++			const s = streamOf(stream);
++			if (s.reader) {
++				throw new TypeError('ReadableStream: the stream is locked to another reader');
++			}
++			const r = { s, requests: [], closed: handled(deferred()) };
++			s.reader = r;
++			this.#r = r;
++			if (s.state === 'closed') {
++				r.closed.resolve();
++			} else if (s.state === 'errored') {
++				r.closed.reject(s.error);
++			}
++		}
++
++		get closed() {
++			return this.#r.closed.promise;
++		}
++
++		read() {
++			const r = this.#r;
++			if (!r.s) {
++				return Promise.reject(new TypeError('ReadableStreamDefaultReader: the reader was released'));
++			}
++			return readChunk(r.s);
++		}
++
++		releaseLock() {
++			const r = this.#r;
++			if (!r.s) {
++				return;
++			}
++			const error = new TypeError('ReadableStreamDefaultReader: the reader was released');
++			for (const request of r.requests.splice(0)) {
++				request.reject(error);
++			}
++			if (r.s.state === 'readable') {
++				r.closed.reject(error);
++			} else {
++				r.closed = rejected(error);
++			}
++			r.s.reader = null;
++			r.s = null;
++		}
++
++		cancel(reason = undefined) {
++			const r = this.#r;
++			if (!r.s) {
++				return Promise.reject(new TypeError('ReadableStreamDefaultReader: the reader was released'));
++			}
++			return cancelStream(r.s, reason);
++		}
++	}
++	tag(ReadableStreamDefaultReader, 'ReadableStreamDefaultReader');
++
++	const updateReady = (w) => {
++		const k = w.writer;
++		if (!k || w.state !== 'writable') {
++			return;
++		}
++		const pressure = !w.closeRequest && w.hwm - w.queued <= 0;
++		if (pressure && k.readyDone) {
++			k.ready = handled(deferred());
++			k.readyDone = false;
++		} else if (!pressure && !k.readyDone) {
++			k.ready.resolve();
++			k.readyDone = true;
++		}
++	};
++	const failWritable = (w, error) => {
++		if (w.state === 'errored' || w.state === 'closed') {
++			return;
++		}
++		w.state = 'errored';
++		w.error = error;
++		for (const item of w.queue.splice(0)) {
++			item.request.reject(error);
++		}
++		w.queued = 0;
++		w.closeRequest?.reject(error);
++		const k = w.writer;
++		if (k) {
++			k.closed.reject(error);
++			if (k.readyDone) {
++				k.ready = rejected(error);
++			} else {
++				k.ready.reject(error);
++			}
++			k.readyDone = true;
++		}
++	};
++	const advanceWritable = async (w) => {
++		if (!w.started || w.busy || w.state !== 'writable') {
++			return;
++		}
++		const item = w.queue[0];
++		if (!item) {
++			if (!w.closeRequest) {
++				return;
++			}
++			w.busy = true;
++			try {
++				await w.close?.();
++				if (w.state === 'writable') {
++					w.state = 'closed';
++					w.closeRequest.resolve();
++					w.writer?.closed.resolve();
++				}
++			} catch (error) {
++				failWritable(w, error);
++			}
++			w.busy = false;
++			return;
++		}
++		w.busy = true;
++		try {
++			await w.write?.(item.chunk, w.controller);
++			if (w.queue[0] === item) {
++				w.queue.shift();
++				w.queued -= item.size;
++				item.request.resolve();
++			}
++		} catch (error) {
++			if (w.queue[0] === item) {
++				w.queue.shift();
++				w.queued -= item.size;
++				item.request.reject(error);
++			}
++			failWritable(w, error);
++		}
++		w.busy = false;
++		updateReady(w);
++		advanceWritable(w);
++	};
++	const writeChunk = (w, chunk) => {
++		if (w.state === 'errored') {
++			return Promise.reject(w.error);
++		} else if (w.state !== 'writable' || w.closeRequest) {
++			return Promise.reject(new TypeError('WritableStream: the stream is closing or closed'));
++		}
++		let size;
++		try {
++			size = Number(w.size(chunk));
++		} catch (error) {
++			failWritable(w, error);
++			return Promise.reject(error);
++		}
++		const request = deferred();
++		w.queue.push({ chunk, size, request });
++		w.queued += size;
++		updateReady(w);
++		advanceWritable(w);
++		return request.promise;
++	};
++	const closeWritable = (w) => {
++		if (w.state === 'errored') {
++			return Promise.reject(w.error);
++		} else if (w.state !== 'writable' || w.closeRequest) {
++			return Promise.reject(new TypeError('WritableStream: the stream is already closing or closed'));
++		}
++		w.closeRequest = deferred();
++		updateReady(w);
++		advanceWritable(w);
++		return w.closeRequest.promise;
++	};
++	const abortWritable = async (w, reason) => {
++		if (w.state === 'errored' || w.state === 'closed') {
++			return;
++		}
++		w.abort.abort(reason);
++		failWritable(w, reason);
++		await w.abortSink?.(reason);
++	};
++
++	class WritableStreamDefaultController {
++		#w;
++
++		constructor(token, w) {
++			if (token !== INTERNAL) {
++				throw new TypeError('WritableStreamDefaultController has no constructor');
++			}
++			this.#w = w;
++		}
++
++		get signal() {
++			return this.#w.abort.signal;
++		}
++
++		error(error = undefined) {
++			failWritable(this.#w, error);
++		}
++	}
++	tag(WritableStreamDefaultController, 'WritableStreamDefaultController');
++
++	class WritableStream {
++		#w;
++
++		constructor(sink = undefined, strategy = undefined) {
++			if (sink === null) {
++				throw new TypeError('WritableStream: the sink is an object');
++			} else if (sink?.type !== undefined) {
++				throw new RangeError('WritableStream: a sink has no type');
++			}
++			const { hwm, size } = strategyOf(strategy, 1, 'WritableStream');
++			const w = {
++				state: 'writable',
++				error: undefined,
++				writer: null,
++				queue: [],
++				queued: 0,
++				busy: false,
++				started: false,
++				closeRequest: null,
++				hwm,
++				size,
++				write: sourceMethod(sink, 'write', 'WritableStream'),
++				close: sourceMethod(sink, 'close', 'WritableStream'),
++				abortSink: sourceMethod(sink, 'abort', 'WritableStream'),
++				abort: new AbortController(),
++				controller: null,
++			};
++			const start = sourceMethod(sink, 'start', 'WritableStream');
++			this.#w = w;
++			w.controller = new WritableStreamDefaultController(INTERNAL, w);
++			Promise.resolve(start?.(w.controller)).then(() => {
++				w.started = true;
++				advanceWritable(w);
++			}, (error) => {
++				failWritable(w, error);
++			});
++		}
++
++		get locked() {
++			return this.#w.writer !== null;
++		}
++
++		abort(reason = undefined) {
++			if (this.#w.writer) {
++				return Promise.reject(new TypeError('WritableStream.abort: the stream is locked to a writer'));
++			}
++			return abortWritable(this.#w, reason);
++		}
++
++		close() {
++			if (this.#w.writer) {
++				return Promise.reject(new TypeError('WritableStream.close: the stream is locked to a writer'));
++			}
++			return closeWritable(this.#w);
++		}
++
++		getWriter() {
++			return new WritableStreamDefaultWriter(this);
++		}
++
++		static {
++			isWritable = (value) => value !== null && typeof value === 'object' && #w in value;
++			writableOf = (stream) => stream.#w;
++			platformBrands.push(isWritable);
++		}
++	}
++	tag(WritableStream, 'WritableStream');
++
++	class WritableStreamDefaultWriter {
++		#k;
++
++		constructor(stream) {
++			if (!isWritable(stream)) {
++				throw new TypeError('WritableStreamDefaultWriter needs a WritableStream');
++			}
++			const w = writableOf(stream);
++			if (w.writer) {
++				throw new TypeError('WritableStream: the stream is locked to another writer');
++			}
++			const k = { w, closed: handled(deferred()), ready: handled(deferred()), readyDone: false };
++			this.#k = k;
++			w.writer = k;
++			if (w.state === 'errored') {
++				k.closed.reject(w.error);
++				k.ready.reject(w.error);
++				k.readyDone = true;
++			} else if (w.state === 'closed') {
++				k.closed.resolve();
++				k.ready.resolve();
++				k.readyDone = true;
++			} else {
++				updateReady(w);
++			}
++		}
++
++		#writable(what) {
++			const w = this.#k.w;
++			if (!w) {
++				throw new TypeError(`WritableStreamDefaultWriter.${what}: the writer was released`);
++			}
++			return w;
++		}
++
++		get closed() {
++			return this.#k.closed.promise;
++		}
++
++		get ready() {
++			return this.#k.ready.promise;
++		}
++
++		get desiredSize() {
++			const w = this.#writable('desiredSize');
++			return (w.state === 'errored') ? null : (w.state === 'closed') ? 0 : w.hwm - w.queued;
++		}
++
++		write(chunk = undefined) {
++			try {
++				return writeChunk(this.#writable('write'), chunk);
++			} catch (error) {
++				return Promise.reject(error);
++			}
++		}
++
++		close() {
++			try {
++				return closeWritable(this.#writable('close'));
++			} catch (error) {
++				return Promise.reject(error);
++			}
++		}
++
++		abort(reason = undefined) {
++			try {
++				return abortWritable(this.#writable('abort'), reason);
++			} catch (error) {
++				return Promise.reject(error);
++			}
++		}
++
++		releaseLock() {
++			const k = this.#k;
++			if (!k.w) {
++				return;
++			}
++			const error = new TypeError('WritableStreamDefaultWriter: the writer was released');
++			k.closed = rejected(error);
++			k.ready = rejected(error);
++			k.readyDone = true;
++			k.w.writer = null;
++			k.w = null;
++		}
++	}
++	tag(WritableStreamDefaultWriter, 'WritableStreamDefaultWriter');
++
++	class TransformStreamDefaultController {
++		#t;
++
++		constructor(token, t) {
++			if (token !== INTERNAL) {
++				throw new TypeError('TransformStreamDefaultController has no constructor');
++			}
++			this.#t = t;
++		}
++
++		get desiredSize() {
++			return this.#t.readable.desiredSize;
++		}
++
++		enqueue(chunk = undefined) {
++			this.#t.readable.enqueue(chunk);
++		}
++
++		error(reason = undefined) {
++			this.#t.fail(reason);
++		}
++
++		terminate() {
++			this.#t.terminate();
++		}
++	}
++	tag(TransformStreamDefaultController, 'TransformStreamDefaultController');
++
++	class TransformStream {
++		#readable;
++		#writable;
++
++		constructor(transformer = undefined, writableStrategy = undefined, readableStrategy = undefined) {
++			if (transformer?.readableType !== undefined || transformer?.writableType !== undefined) {
++				throw new RangeError('TransformStream: a transformer has no readableType or writableType');
++			}
++			const transform = sourceMethod(transformer, 'transform', 'TransformStream');
++			const flush = sourceMethod(transformer, 'flush', 'TransformStream');
++			const cancel = sourceMethod(transformer, 'cancel', 'TransformStream');
++			const start = sourceMethod(transformer, 'start', 'TransformStream');
++			const t = { readable: null, fail: null, terminate: null, terminated: false };
++			this.#readable = new ReadableStream({
++				start(controller) {
++					t.readable = controller;
++				},
++				cancel: (reason) => {
++					failWritable(writableOf(this.#writable), reason);
++					return cancel?.(reason);
++				},
++			}, readableStrategy ?? { highWaterMark: 0 });
++			t.fail = (reason) => {
++				t.readable.error(reason);
++				failWritable(writableOf(this.#writable), reason);
++			};
++			t.terminate = () => {
++				if (!t.terminated) {
++					t.terminated = true;
++					try {
++						t.readable.close();
++					} catch {
++					}
++					failWritable(writableOf(this.#writable), new TypeError('TransformStream: the stream was terminated'));
++				}
++			};
++			const controller = new TransformStreamDefaultController(INTERNAL, t);
++			this.#writable = new WritableStream({
++				start: () => start?.(controller),
++				write: (chunk) => transform ? transform(chunk, controller) : controller.enqueue(chunk),
++				close: async () => {
++					await flush?.(controller);
++					if (!t.terminated) {
++						t.readable.close();
++					}
++				},
++				abort: async (reason) => {
++					t.readable.error(reason);
++					await cancel?.(reason);
++				},
++			}, writableStrategy);
++		}
++
++		get readable() {
++			return this.#readable;
++		}
++
++		get writable() {
++			return this.#writable;
++		}
++	}
++	tag(TransformStream, 'TransformStream');
++
++	class TextDecoderStream {
++		#decoder;
++		#transform;
++
++		constructor(label = 'utf-8', options = undefined) {
++			const decoder = new TextDecoder(label, options);
++			this.#decoder = decoder;
++			this.#transform = new TransformStream({
++				transform(chunk, controller) {
++					if (!isBytesSource(chunk)) {
++						throw new TypeError('TextDecoderStream takes ArrayBuffers and their views');
++					}
++					const text = decoder.decode(chunk, { stream: true });
++					if (text) {
++						controller.enqueue(text);
++					}
++				},
++				flush(controller) {
++					const text = decoder.decode();
++					if (text) {
++						controller.enqueue(text);
++					}
++				},
++			});
++		}
++
++		get encoding() {
++			return this.#decoder.encoding;
++		}
++
++		get fatal() {
++			return this.#decoder.fatal;
++		}
++
++		get ignoreBOM() {
++			return this.#decoder.ignoreBOM;
++		}
++
++		get readable() {
++			return this.#transform.readable;
++		}
++
++		get writable() {
++			return this.#transform.writable;
++		}
++	}
++	tag(TextDecoderStream, 'TextDecoderStream');
++
++	class TextEncoderStream {
++		#transform;
++
++		constructor() {
++			let pending = '';
++			this.#transform = new TransformStream({
++				transform(chunk, controller) {
++					let text = pending + String(chunk);
++					pending = '';
++					const last = text.charCodeAt(text.length - 1);
++					if (last >= 0xd800 && last <= 0xdbff) {
++						pending = text.slice(-1);
++						text = text.slice(0, -1);
++					}
++					if (text) {
++						controller.enqueue(encodeText(text));
++					}
++				},
++				flush(controller) {
++					if (pending) {
++						controller.enqueue(encodeText(pending));
++					}
++				},
++			});
++		}
++
++		get encoding() {
++			return 'utf-8';
++		}
++
++		get readable() {
++			return this.#transform.readable;
++		}
++
++		get writable() {
++			return this.#transform.writable;
++		}
++	}
++	tag(TextEncoderStream, 'TextEncoderStream');
++
++	class CountQueuingStrategy {
++		#hwm;
++
++		constructor(init) {
++			this.#hwm = Number(init?.highWaterMark);
++		}
++
++		get highWaterMark() {
++			return this.#hwm;
++		}
++
++		get size() {
++			return () => 1;
++		}
++	}
++	tag(CountQueuingStrategy, 'CountQueuingStrategy');
++
++	class ByteLengthQueuingStrategy {
++		#hwm;
++
++		constructor(init) {
++			this.#hwm = Number(init?.highWaterMark);
++		}
++
++		get highWaterMark() {
++			return this.#hwm;
++		}
++
++		get size() {
++			return (chunk) => chunk.byteLength;
++		}
++	}
++	tag(ByteLengthQueuingStrategy, 'ByteLengthQueuingStrategy');
++
++	const bytesStream = (bytes) => new ReadableStream({
++		pull(controller) {
++			if (bytes.length) {
++				controller.enqueue(bytes.slice());
++			}
++			controller.close();
++		},
++	}, { highWaterMark: 0 });
++
++	const nativeDone = (native) => {
++		if (native.finished) {
++			return;
++		}
++		native.finished = true;
++		if (native.signal && native.onAbort) {
++			unfollowSignal(native.signal, native.onAbort);
++		}
++	};
++	const nativeStream = (native) => new ReadableStream({
++		start(controller) {
++			native.controller = controller;
++			if (native.aborted) {
++				controller.error(native.reason);
++			}
++		},
++		pull(controller) {
++			return native.natives.fetchRead(native.id, false).then((chunk) => {
++				if (native.aborted) {
++					return;
++				} else if (chunk === null) {
++					nativeDone(native);
++					controller.close();
++				} else {
++					controller.enqueue(chunk);
++				}
++			}, (error) => {
++				if (!native.aborted) {
++					nativeDone(native);
++					controller.error(error);
++				}
++			});
++		},
++		cancel() {
++			nativeDone(native);
++			native.natives.fetchCancel(native.id);
++		},
++	}, { highWaterMark: 0 });
++	const nativeAll = (native) => {
++		if (native.aborted) {
++			return Promise.reject(native.reason);
++		}
++		const pending = deferred();
++		native.pending = pending;
++		native.natives.fetchRead(native.id, true).then((bytes) => {
++			nativeDone(native);
++			pending.resolve(bytes);
++		}, (error) => {
++			nativeDone(native);
++			pending.reject(error);
++		});
++		return pending.promise;
++	};
++
++	const NULL_BODY_STATUS = [101, 103, 204, 205, 304];
++	const extractBody = (value, what) => {
++		if (typeof value === 'string') {
++			return { bytes: encodeText(value), type: 'text/plain;charset=UTF-8' };
++		} else if (value instanceof URLSearchParams) {
++			return { bytes: encodeText(value.toString()), type: 'application/x-www-form-urlencoded;charset=UTF-8' };
++		} else if (isForm(value)) {
++			return encodeForm(value);
++		} else if (isBlob(value)) {
++			return { bytes: blobBytes(value), type: value.type || null };
++		} else if (isBytesSource(value)) {
++			return { bytes: copyBytes(value), type: null };
++		} else if (isStream(value)) {
++			if (value.locked || streamOf(value).disturbed) {
++				throw new TypeError(`${what}: the body stream is locked or already read`);
++			}
++			return { stream: value, type: null };
++		}
++		return { bytes: encodeText(value), type: 'text/plain;charset=UTF-8' };
++	};
++	const makeBody = (extracted) => extracted
++		? { bytes: extracted.bytes ?? null, stream: extracted.stream ?? null, native: null, used: false }
++		: null;
++	const bodyStream = (body) => {
++		if (!body) {
++			return null;
++		} else if (!body.stream) {
++			body.stream = body.reading
++				? new ReadableStream({
++					async pull(controller) {
++						const bytes = await body.reading;
++						if (bytes.length) {
++							controller.enqueue(bytes.slice());
++						}
++						controller.close();
++					},
++				}, { highWaterMark: 0 })
++				: body.native
++				? nativeStream(body.native)
++				: bytesStream(body.bytes);
++		}
++		return body.stream;
++	};
++	const bodyUsed = (body) => Boolean(body && (body.used || (body.stream && streamOf(body.stream).disturbed)));
++	const consumeBody = async (body, what) => {
++		if (!body) {
++			return new Uint8Array(0);
++		} else if (body.reading) {
++			return (await body.reading).slice();
++		} else if (bodyUsed(body)) {
++			throw new TypeError(`${what}: the body was already read`);
++		} else if (body.stream?.locked) {
++			throw new TypeError(`${what}: the body is locked to a reader`);
++		}
++		body.used = true;
++		if (!body.stream && body.native) {
++			body.reading = nativeAll(body.native);
++			return (await body.reading).slice();
++		} else if (!body.stream) {
++			return body.bytes.slice();
++		}
++		const reader = body.stream.getReader();
++		const chunks = [];
++		let total = 0;
++		while (true) {
++			const { value, done } = await reader.read();
++			if (done) {
++				break;
++			} else if (!ArrayBuffer.isView(value)) {
++				reader.cancel(new TypeError('not bytes'));
++				throw new TypeError(`${what}: the body stream gave a chunk that isn't bytes`);
++			}
++			chunks.push(viewOf(value));
++			total += value.byteLength;
++		}
++		const result = new Uint8Array(total);
++		let offset = 0;
++		for (const chunk of chunks) {
++			result.set(chunk, offset);
++			offset += chunk.length;
++		}
++		return result;
++	};
++	const cloneBody = (body) => {
++		if (!body) {
++			return null;
++		} else if (!body.stream && !body.native) {
++			return { bytes: body.bytes, stream: null, native: null, used: false };
++		}
++		const [first, second] = bodyStream(body).tee();
++		body.stream = first;
++		return { bytes: null, stream: second, native: null, used: false };
++	};
++	const bodyMethods = (prototype, recordOf, what) => {
++		const methods = {
++			async arrayBuffer() {
++				return bufferOf(await consumeBody(recordOf(this).body, `${what}.arrayBuffer`));
++			},
++			async blob() {
++				const record = recordOf(this);
++				const bytes = await consumeBody(record.body, `${what}.blob`);
++				return new Blob([bytes], { type: record.headers.get('content-type') ?? '' });
++			},
++			async bytes() {
++				return consumeBody(recordOf(this).body, `${what}.bytes`);
++			},
++			async formData() {
++				const record = recordOf(this);
++				return parseFormData(await consumeBody(record.body, `${what}.formData`), record.headers.get('content-type'));
++			},
++			async json() {
++				return JSON.parse(decodeText(await consumeBody(recordOf(this).body, `${what}.json`)));
++			},
++			async text() {
++				return decodeText(await consumeBody(recordOf(this).body, `${what}.text`));
++			},
++		};
++		for (const [name, method] of Object.entries(methods)) {
++			Object.defineProperty(prototype, name, { value: method, writable: true, configurable: true });
++		}
++		for (const [name, get] of Object.entries({
++			body() {
++				return bodyStream(recordOf(this).body);
++			},
++			bodyUsed() {
++				return bodyUsed(recordOf(this).body);
++			},
++		})) {
++			Object.defineProperty(prototype, name, { get, configurable: true });
++		}
++	};
++
++	const DEFAULT_TIMEOUT = 30 * 1000;
++	const DEFAULT_MAX_SIZE = 16 * 1024 * 1024;
++	const METHOD = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
++	const limitOf = (value, fallback, name, unit) => {
++		if (value === undefined) {
++			return fallback;
++		}
++		const number = (typeof value === 'number') ? value : NaN;
++		if (!(number >= 0) || !Number.isFinite(number)) {
++			throw new TypeError(`fetch: ${name} is a number of ${unit}, 0 for no limit`);
++		}
++		return number;
++	};
++	let neverAborted = null;
++
++	class Request {
++		#q;
++
++		constructor(input, init = undefined) {
++			if (input === INTERNAL) {
++				this.#q = init;
++				return;
++			}
++			required(1, arguments.length, 'Request');
++			const base = (input !== null && typeof input === 'object' && #q in input) ? input.#q : null;
++			let url;
++			if (base) {
++				url = base.url;
++			} else {
++				const text = (input instanceof URL) ? input.href : toUSV(input);
++				try {
++					url = new URL(text).href;
++				} catch (error) {
++					if (!(error instanceof TypeError)) {
++						throw error;
++					}
++					throw new TypeError(`fetch: '${text}' is not an absolute url`);
++				}
++			}
++			const method = (init?.method === undefined) ? (base?.method ?? 'GET') : String(init.method);
++			if (!METHOD.test(method)) {
++				throw new TypeError(`fetch: '${method}' is not a valid method`);
++			}
++			const upper = method.toUpperCase();
++			if (upper === 'CONNECT' || upper === 'TRACE' || upper === 'TRACK') {
++				throw new TypeError(`fetch: the ${upper} method is forbidden`);
++			}
++			const headers = new Headers((init?.headers === undefined) ? base?.headers : init.headers);
++			const signal = (init?.signal === undefined) ? (base?.signal ?? null) : checkSignal(init.signal, 'fetch');
++			const redirect = (init?.redirect === undefined) ? (base?.redirect ?? 'follow') : String(init.redirect);
++			if (redirect !== 'follow' && redirect !== 'error' && redirect !== 'manual') {
++				throw new TypeError(`fetch: redirect is 'follow', 'error' or 'manual', not '${redirect}'`);
++			}
++			const timeout = limitOf(init?.timeout, base?.timeout ?? DEFAULT_TIMEOUT, 'timeout', 'milliseconds');
++			const maxSize = limitOf(init?.maxSize, base?.maxSize ?? DEFAULT_MAX_SIZE, 'maxSize', 'bytes');
++			let body = null;
++			if (init?.body !== undefined && init.body !== null) {
++				if (upper === 'GET' || upper === 'HEAD') {
++					throw new TypeError(`fetch: a ${upper} request has no body`);
++				}
++				const extracted = extractBody(init.body, 'fetch');
++				if (extracted.type && !headers.has('content-type')) {
++					headers.append('content-type', extracted.type);
++				}
++				body = makeBody(extracted);
++			} else if (base?.body && init?.body === undefined) {
++				if (bodyUsed(base.body)) {
++					throw new TypeError('fetch: the request body was already read');
++				} else if (upper === 'GET' || upper === 'HEAD') {
++					throw new TypeError(`fetch: a ${upper} request has no body`);
++				}
++				body = { ...base.body, used: false };
++				base.body.used = true;
++			}
++			this.#q = { url, method: upper, headers, signal, redirect, timeout, maxSize, body };
++		}
++
++		get url() {
++			return this.#q.url;
++		}
++
++		get method() {
++			return this.#q.method;
++		}
++
++		get headers() {
++			return this.#q.headers;
++		}
++
++		get signal() {
++			return this.#q.signal ?? (neverAborted ??= new AbortController().signal);
++		}
++
++		get redirect() {
++			return this.#q.redirect;
++		}
++
++		get cache() {
++			return 'default';
++		}
++
++		get credentials() {
++			return 'same-origin';
++		}
++
++		get destination() {
++			return '';
++		}
++
++		get integrity() {
++			return '';
++		}
++
++		get keepalive() {
++			return false;
++		}
++
++		get mode() {
++			return 'cors';
++		}
++
++		get referrer() {
++			return 'about:client';
++		}
++
++		get referrerPolicy() {
++			return '';
++		}
++
++		get duplex() {
++			return 'half';
++		}
++
++		clone() {
++			const q = this.#q;
++			if (bodyUsed(q.body)) {
++				throw new TypeError('Request.clone: the body was already read');
++			}
++			return new Request(INTERNAL, { ...q, headers: new Headers(q.headers), body: cloneBody(q.body) });
++		}
++
++		static {
++			isRequest = (value) => value !== null && typeof value === 'object' && #q in value;
++			requestRecord = (request) => request.#q;
++			platformBrands.push(isRequest);
++		}
++	}
++	bodyMethods(Request.prototype, (self) => requestRecord(self), 'Request');
++	tag(Request, 'Request');
++
++	let responseRecord;
++
++	class Response {
++		#r;
++
++		constructor(body = null, init = undefined) {
++			if (body === INTERNAL) {
++				this.#r = init;
++				return;
++			}
++			const status = (init?.status === undefined) ? 200 : Number(init.status);
++			if (!Number.isInteger(status) || status < 200 || status > 599) {
++				throw new RangeError(`Response: the status is 200-599, not ${init?.status}`);
++			}
++			const statusText = (init?.statusText === undefined) ? '' : String(init.statusText);
++			if (/[\r\n]|[^\x00-\xff]/.test(statusText)) {
++				throw new TypeError('Response: statusText has a line break or a non-latin1 character');
++			}
++			const headers = new Headers(init?.headers);
++			let extracted = null;
++			if (body !== null && body !== undefined) {
++				if (NULL_BODY_STATUS.includes(status)) {
++					throw new TypeError(`Response: a ${status} response has no body`);
++				}
++				extracted = extractBody(body, 'Response');
++				if (extracted.type && !headers.has('content-type')) {
++					headers.append('content-type', extracted.type);
++				}
++			}
++			this.#r = {
++				type: 'default',
++				url: '',
++				redirected: false,
++				status,
++				statusText,
++				headers,
++				body: makeBody(extracted),
++			};
++		}
++
++		static error() {
++			return new Response(INTERNAL, {
++				type: 'error',
++				url: '',
++				redirected: false,
++				status: 0,
++				statusText: '',
++				headers: readOnlyHeaders(new Headers(), false),
++				body: null,
++			});
++		}
++
++		static redirect(url, status = 302) {
++			const target = new URL(url).href;
++			const code = Number(status);
++			if (![301, 302, 303, 307, 308].includes(code)) {
++				throw new RangeError(`Response.redirect: the status is 301, 302, 303, 307 or 308, not ${status}`);
++			}
++			return new Response(INTERNAL, {
++				type: 'default',
++				url: '',
++				redirected: false,
++				status: code,
++				statusText: '',
++				headers: readOnlyHeaders(new Headers({ location: target }), false),
++				body: null,
++			});
++		}
++
++		static json(data, init = undefined) {
++			const text = JSON.stringify(data);
++			if (text === undefined) {
++				throw new TypeError('Response.json: this value has no JSON form');
++			}
++			const headers = new Headers(init?.headers);
++			if (!headers.has('content-type')) {
++				headers.set('content-type', 'application/json');
++			}
++			return new Response(text, { status: init?.status, statusText: init?.statusText, headers });
++		}
++
++		get type() {
++			return this.#r.type;
++		}
++
++		get url() {
++			return this.#r.url;
++		}
++
++		get redirected() {
++			return this.#r.redirected;
++		}
++
++		get status() {
++			return this.#r.status;
++		}
++
++		get ok() {
++			return this.#r.status >= 200 && this.#r.status <= 299;
++		}
++
++		get statusText() {
++			return this.#r.statusText;
++		}
++
++		get headers() {
++			return this.#r.headers;
++		}
++
++		clone() {
++			const r = this.#r;
++			if (bodyUsed(r.body)) {
++				throw new TypeError('Response.clone: the body was already read');
++			}
++			const headers = new Headers(r.headers);
++			return new Response(INTERNAL, {
++				...r,
++				headers: r.fetched ? readOnlyHeaders(headers, true) : headers,
++				body: cloneBody(r.body),
++			});
++		}
++
++		static {
++			responseRecord = (response) => response.#r;
++			platformBrands.push((value) => #r in value);
++		}
++	}
++	bodyMethods(Response.prototype, (self) => responseRecord(self), 'Response');
++	tag(Response, 'Response');
++
++	const makeFetch = (natives) => {
++		const registry = (typeof FinalizationRegistry === 'function')
++			? new FinalizationRegistry((id) => natives.fetchCancel(id))
++			: null;
++		return async function fetch(input, init = undefined) {
++			const request = new Request(input, init);
++			const q = requestRecord(request);
++			const signal = q.signal;
++			if (signal?.aborted) {
++				throw signalReason(signal);
++			}
++			const payload = q.body ? await consumeBody(q.body, 'fetch') : undefined;
++			if (signal?.aborted) {
++				throw signalReason(signal);
++			}
++			const started = natives.fetchStart(q.url, q.method, [...q.headers], payload, q.timeout, q.maxSize, q.redirect);
++			const native = {
++				id: started.id,
++				natives,
++				signal,
++				handle: {},
++				aborted: false,
++				reason: undefined,
++				finished: false,
++				controller: null,
++				pending: null,
++				onAbort: null,
++			};
++			let headFailed = null;
++			if (signal) {
++				const id = started.id;
++				const weak = new WeakRef(native);
++				native.onAbort = () => {
++					const reason = signalReason(signal);
++					natives.fetchCancel(id);
++					headFailed?.(reason);
++					const alive = weak.deref();
++					if (alive) {
++						alive.aborted = true;
++						alive.reason = reason;
++						alive.controller?.error(reason);
++						alive.pending?.reject(reason);
++						nativeDone(alive);
++					}
++				};
++				followSignal(signal, native.onAbort);
++			}
++			let head;
++			try {
++				head = await new Promise((resolve, reject) => {
++					headFailed = reject;
++					started.head.then(resolve, reject);
++				});
++			} catch (error) {
++				nativeDone(native);
++				throw error;
++			} finally {
++				headFailed = null;
++			}
++			const headers = new Headers();
++			for (const [name, value] of head.headers) {
++				try {
++					headers.append(name, value);
++				} catch {
++				}
++			}
++			const empty = (q.method === 'HEAD') || NULL_BODY_STATUS.includes(head.status);
++			if (empty) {
++				nativeDone(native);
++				natives.fetchCancel(native.id);
++			} else {
++				registry?.register(native.handle, native.id);
++			}
++			return new Response(INTERNAL, {
++				type: 'default',
++				fetched: true,
++				url: head.url,
++				redirected: head.redirected,
++				status: head.status,
++				statusText: head.statusText,
++				headers: readOnlyHeaders(headers, true),
++				body: empty ? null : { bytes: null, stream: null, native, used: false },
++			});
++		};
++	};
++
+ 	const getter = (prototype, name) => Object.getOwnPropertyDescriptor(prototype, name).get;
+ 	const brand = (method, value, ...args) => {
+ 		try {
+@@ -2040,43 +4218,33 @@
+ 	define('AbortController', AbortController);
+ 	define('reportError', reportError);
+ 	define('structuredClone', structuredClone);
++	for (const constructor of [
++		Blob,
++		File,
++		FormData,
++		Headers,
++		Request,
++		Response,
++		ReadableStream,
++		ReadableStreamDefaultReader,
++		ReadableStreamDefaultController,
++		WritableStream,
++		WritableStreamDefaultWriter,
++		WritableStreamDefaultController,
++		TransformStream,
++		TransformStreamDefaultController,
++		TextDecoderStream,
++		TextEncoderStream,
++		CountQueuingStrategy,
++		ByteLengthQueuingStrategy,
++	]) {
++		define(constructor.name, constructor);
++	}
+ 
+ 	globalThis.__teleExtensions.push({
+ 		name: 'web',
+ 		globals(natives) {
+-			const original = globalThis.fetch;
+-			let lastAbort = 0;
+-			const fetch = function fetch(url, init) {
+-				const target = (url instanceof URL) ? String(url) : url;
+-				if (init === null || typeof init !== 'object' || !('signal' in init)) {
+-					return (arguments.length > 1) ? original(target, init) : original(target);
+-				}
+-				const { signal, ...rest } = init;
+-				if (signal === undefined || signal === null) {
+-					return original(target, rest);
+-				} else if (!isSignal(signal)) {
+-					throw new TypeError('fetch: signal must be an AbortSignal');
+-				} else if (signal.aborted) {
+-					return Promise.reject(signalReason(signal));
+-				}
+-				const id = ++lastAbort;
+-				const pending = original(target, { ...rest, __teleAbort: id });
+-				return new Promise((resolve, reject) => {
+-					const abort = () => {
+-						natives.fetchAbort(id);
+-						reject(signalReason(signal));
+-					};
+-					followSignal(signal, abort);
+-					pending.then((response) => {
+-						unfollowSignal(signal, abort);
+-						resolve(response);
+-					}, (error) => {
+-						unfollowSignal(signal, abort);
+-						reject(error);
+-					});
+-				});
+-			};
+-			define('fetch', fetch);
++			define('fetch', makeFetch(natives));
+ 		},
+ 	});
+ })();
+diff --git a/Telegram/Resources/tele/scripting/websocket.js b/Telegram/Resources/tele/scripting/websocket.js
+index cffea5d06e6befd211893496515b5ce2e6fba551..b8a8cd0fbbb00fdae37fe1a150461ffbdfe95c3c 100644
+--- a/Telegram/Resources/tele/scripting/websocket.js
++++ b/Telegram/Resources/tele/scripting/websocket.js
+@@ -142,16 +142,27 @@
+ 					}
+ 				}
+ 
+-				constructor(url, protocols = undefined) {
++				constructor(url, protocols = undefined, options = undefined) {
+ 					if (arguments.length < 1) {
+ 						throw new TypeError('WebSocket: the url argument is required');
+ 					}
++					if (protocols !== null
++						&& typeof protocols === 'object'
++						&& typeof protocols[Symbol.iterator] !== 'function') {
++						options = protocols;
++						protocols = protocols.protocols;
++					}
++					const signal = __teleSignal.check(options?.signal, 'WebSocket');
++					signal?.throwIfAborted();
+ 					super();
+ 					const text = String(url);
+ 					let parsed;
+ 					try {
+ 						parsed = new Address(text);
+-					} catch {
++					} catch (error) {
++						if (!(error instanceof TypeError)) {
++							throw error;
++						}
+ 						throw new Exception(`WebSocket: '${text}' is not a valid url`, 'SyntaxError');
+ 					}
+ 					let href = parsed.href;
+@@ -188,6 +199,11 @@
+ 						? target.origin
+ 						: `${target.protocol}//${target.host}`;
+ 					this.#id = natives.websocketOpen(href, list, (event) => this.#receive(event));
++					if (signal) {
++						const abort = () => this.close(1000);
++						__teleSignal.follow(signal, abort);
++						listen.call(this, 'close', () => __teleSignal.unfollow(signal, abort), { once: true });
++					}
+ 				}
+ 
+ 				get url() {
+diff --git a/Telegram/Resources/tele/scripting/worker.js b/Telegram/Resources/tele/scripting/worker.js
+index ef4240bcedc045aa9a219273ad4d1dc65eb53f6f..d217658237e4e0183479140e34c5b8f2b1626e54 100644
+--- a/Telegram/Resources/tele/scripting/worker.js
++++ b/Telegram/Resources/tele/scripting/worker.js
+@@ -166,13 +166,13 @@
+ 		},
+ 		scope(natives) {
+ 			for (const extension of globalThis.__teleExtensions) {
+-				if (extension.name !== 'intl') {
++				if (extension.name !== 'intl' && extension.name !== 'web') {
+ 					continue;
+ 				}
+ 				try {
+ 					extension.globals?.(natives);
+ 				} catch (error) {
+-					console.error('Intl is unavailable in this worker:', error);
++					console.error(`${extension.name} is unavailable in this worker:`, error);
+ 				}
+ 			}
+ 			const target = new EventTarget();
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index 17abe41daedb2ed786d71306a5c1ecbe5c1715a9..ada904725e51159d90fd386efd1c50589b534d29 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -267,11 +267,13 @@
+ 			"few": "%1 сообщения пропущены",
+ 			"many": "%1 сообщений пропущено"
+ 		},
++		"%1 min": "%1 мин",
+ 		"%1 minutes": {
+ 			"one": "%1 минута",
+ 			"few": "%1 минуты",
+ 			"many": "%1 минут"
+ 		},
++		"%1 ms": "%1 мс",
+ 		"%1 needs a number from 1 to %2, like %3:%4": "Для %1 нужно число от 1 до %2, например %3:%4",
+ 		"%1 needs a value, like %2:none": "Для %1 нужно значение, например %2:none",
+ 		"%1 needs the grant '%2'": "Для %1 нужно разрешение '%2'",
+@@ -499,8 +501,9 @@
+ 		":h:mm ap": ":h:mm ap",
+ 		"A +N pill next to Money in the main menu until you open it.": "Метка +N рядом с Money в главном меню, пока вы его не откроете.",
+ 		"A chat's menu can pick its own folder.": "В меню чата можно выбрать свою папку.",
+-		"A direct link to a .ts or .js file. It goes into the scripts folder and stays off until you turn it on. tele checks the link for new versions.": "Прямая ссылка на файл .ts или .js. Он попадёт в папку скриптов и будет выключен, пока вы его не включите. tele проверяет ссылку на новые версии.",
++		"A direct link to a .ts or .js file or a .zip package. It goes into the scripts folder and stays off until you turn it on. tele checks the link for new versions.": "Прямая ссылка на файл .ts или .js или на пакет .zip. Скрипт попадёт в папку скриптов и будет выключен, пока вы его не включите. tele проверяет ссылку на новые версии.",
+ 		"A direct link to the newest version of this .ts or .js file. tele checks it when you open the Scripts manager and every 6 hours, and offers an update when its version is newer. Leave it empty to stop checking.": "Прямая ссылка на последнюю версию этого файла .ts или .js. tele проверяет её при открытии менеджера скриптов и каждые 6 часов и предлагает обновление, если версия новее. Оставьте поле пустым, чтобы не проверять.",
++		"A direct link to the newest version of this script's .zip package. tele checks it when you open the Scripts manager and every 6 hours, and offers an update when its version is newer. Leave it empty to stop checking.": "Прямая ссылка на последнюю версию пакета .zip этого скрипта. tele проверяет её при открытии менеджера скриптов и каждые 6 часов и предлагает обновление, если версия новее. Оставьте поле пустым, чтобы не проверять.",
+ 		"A folder of PNGs": "Папка с PNG",
+ 		"A list of tele toasts, rate limits and server notices, opened from the main menu.": "Список всплывающих уведомлений tele, лимитов запросов и уведомлений сервера, открывается из главного меню.",
+ 		"A live template, empty hides the label.": "Шаблон обновляется на лету, пустой скрывает надпись.",
+@@ -509,6 +512,7 @@
+ 		"A program missing on this computer won't open anything.": "Программа, которой нет на этом компьютере, ничего не откроет.",
+ 		"A regular gift: backdrops and symbols come from %1. ": "Обычный подарок: фоны и узоры берутся из %1. ",
+ 		"A regular gift: backdrops and symbols come from every collection. ": "Обычный подарок: фоны и узоры берутся из всех коллекций. ",
++		"A script is a .ts or .js file or a .zip package.": "Скрипт — это файл .ts или .js или пакет .zip.",
+ 		"A script is a .ts or .js file.": "Скрипт — это файл .ts или .js.",
+ 		"A second click on the same GIF sends it.": "Второй клик по той же GIF отправляет её.",
+ 		"A second click on the same sticker sends it.": "Второй клик по тому же стикеру отправляет его.",
+@@ -659,8 +663,10 @@
+ 		"Can't download it: %1": "Не удалось скачать: %1",
+ 		"Can't open it on schema.jppgr.am: %1.": "Не удалось открыть на schema.jppgr.am: %1.",
+ 		"Can't read %1.": "Не удалось прочитать %1.",
++		"Can't read the .zip.": "Не удалось прочитать .zip.",
+ 		"Can't remove %1.": "Не удалось удалить %1.",
+ 		"Can't use %1 as %2": "Нельзя использовать %1 как %2",
++		"Can't use %1 as a script folder name.": "%1 не подходит как имя папки скрипта.",
+ 		"Can't write %1.": "Не удалось записать %1.",
+ 		"Cancel": "Отмена",
+ 		"Cancel Updating Secret Phrase?": "Отменить обновление секретной фразы?",
+@@ -1903,7 +1909,7 @@
+ 		"Script items": "Пункты скриптов",
+ 		"Script permissions": "Разрешения скрипта",
+ 		"Scripts": "Скрипты",
+-		"Scripts (*.ts *.js)": "Скрипты (*.ts *.js)",
++		"Scripts (*.ts *.js *.zip)": "Скрипты (*.ts *.js *.zip)",
+ 		"Scripts aren't available.": "Скрипты недоступны.",
+ 		"Scripts folder": "Папка скриптов",
+ 		"Scripts live in %1 and run separately for each account. A new one stays off until you turn it on here; saving a script restarts it. Files and folders starting with _ are skipped, keep shared helpers there.": "Скрипты хранятся в %1 и работают отдельно для каждого аккаунта. Новый скрипт выключен, пока вы не включите его здесь; при сохранении скрипт перезапускается. Файлы и папки, начинающиеся с _, пропускаются — храните в них общие вспомогательные файлы.",
+@@ -2077,6 +2083,11 @@
+ 		"Skipped messages": "Пропущенные сообщения",
+ 		"Skipped:": "Пропущено:",
+ 		"Slack": "Slack",
++		"Slowest: %1 %2 (max), %3 total in %4 calls": {
++			"one": "Медленнее всего: %1 — %2 (макс.), всего %3 за %4 вызов",
++			"few": "Медленнее всего: %1 — %2 (макс.), всего %3 за %4 вызова",
++			"many": "Медленнее всего: %1 — %2 (макс.), всего %3 за %4 вызовов"
++		},
+ 		"Smaller minimum window size": "Меньший минимальный размер окна",
+ 		"Smooth wheel scrolling": "Плавная прокрутка колесом",
+ 		"Software\\RegisteredApplications": "Software\\RegisteredApplications",
+@@ -2192,6 +2203,10 @@
+ 			"few": "%1 используемых файла останутся до ротации или перезапуска приложения.",
+ 			"many": "%1 используемых файлов останутся до ротации или перезапуска приложения."
+ 		},
++		"The .zip has an unsafe entry: %1": "В .zip есть небезопасный элемент: %1",
++		"The .zip has no index.ts or index.js.": "В .zip нет index.ts или index.js.",
++		"The .zip installs into the folder %1, which is already in the scripts folder. Replace it?": "Из .zip будет установлена папка %1, а она уже есть в папке скриптов. Заменить её?",
++		"The .zip is too big: at most %1 files and %2 MB unpacked.": "Слишком большой .zip: не больше %1 файлов и %2 МБ в распакованном виде.",
+ 		"The MTProto console needs a webview, which isn't available right now.": "Встроенный браузер недоступен, поэтому консоль MTProto не может открыться.",
+ 		"The MTProto inspector needs a webview, which isn't available right now.": "Встроенный браузер недоступен, поэтому инспектор MTProto не может открыться.",
+ 		"The TGS failed the self-check.": "TGS не прошёл самопроверку.",
+@@ -2248,6 +2263,7 @@
+ 		"The tele build whose changes each account was shown.": "Сборка tele, изменения которой показаны каждому аккаунту.",
+ 		"The tele build whose changes were shown last, before they were tracked per account.": "Сборка tele, изменения которой были показаны последними, до учёта по аккаунтам.",
+ 		"The tele settings this device has seen, to show the new ones after an update.": "Настройки tele, которые видело это устройство, чтобы показать новые после обновления.",
++		"The update link points to a different kind of script.": "Ссылка обновления ведёт на скрипт другого типа.",
+ 		"The video chat ended before joining.": "Видеочат завершился до присоединения.",
+ 		"The video chat ended right after joining.": "Видеочат завершился сразу после присоединения.",
+ 		"The wallet's history is still being searched.": "Поиск по истории кошелька ещё идёт.",
+@@ -2310,6 +2326,7 @@
+ 		"Tile": "Плитка",
+ 		"Time": "Время",
+ 		"Time and read checks": "Время и отметки о прочтении",
++		"Time spent": "Затраченное время",
+ 		"Title": "Заголовок",
+ 		"Title bar": "Строка заголовка",
+ 		"Title bar label": "Надпись в строке заголовка",
+@@ -2392,7 +2409,9 @@
+ 		"Up to 10000; deleting and forwarding go out in parts of 100.": "До 10000; удаление и пересылка идут частями по 100.",
+ 		"Update": "Обновить",
+ 		"Update %1 from %2 to %3? Its file is replaced and the old one goes to the recycle bin.": "Обновить %1 с %2 до %3? Файл будет заменён, а старый попадёт в корзину.",
++		"Update %1 from %2 to %3? Its folder is replaced and the old one goes to the recycle bin.": "Обновить %1 с %2 до %3? Папка будет заменена, а старая попадёт в корзину.",
+ 		"Update %1? Its file is replaced and the old one goes to the recycle bin.": "Обновить %1? Файл будет заменён, а старый попадёт в корзину.",
++		"Update %1? Its folder is replaced and the old one goes to the recycle bin.": "Обновить %1? Папка будет заменена, а старая попадёт в корзину.",
+ 		"Update automatically": "Обновлять автоматически",
+ 		"Update available: %1": "Доступно обновление: %1",
+ 		"Update failed: %1": "Не удалось обновить: %1",
+@@ -2881,6 +2900,7 @@
+ 		"tele dev.lnk": "tele dev.lnk",
+ 		"tele has no equivalent": "в tele нет замены",
+ 		"tele has no such chat loaded": "в tele не загружен такой чат",
++		"tele is locked": "tele заблокирован",
+ 		"tele language": "Язык tele",
+ 		"tele on GitHub": "tele на GitHub",
+ 		"tele server": "сервер tele",
+@@ -2896,6 +2916,7 @@
+ 		"the TypeScript stripper failed to start": "не удалось запустить инструмент удаления типов TypeScript",
+ 		"the TypeScript stripper is broken": "инструмент удаления типов TypeScript повреждён",
+ 		"the TypeScript stripper is missing": "инструмент удаления типов TypeScript не найден",
++		"the account logged out": "аккаунт вышел из системы",
+ 		"the archive has no %1": "в архиве нет %1",
+ 		"the bot must be a member": "бот должен быть участником",
+ 		"the changed updates are wrong, the originals went through: ": "изменённые обновления некорректны, переданы исходные: ",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index 92209688a22a3d23c425987d9df91aa37ec5c340..f59c1d9fbbe64cd652a0e4aa139bccbdee30de46 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -267,11 +267,13 @@
+ 			"few": "%1 повідомлення пропущено",
+ 			"many": "%1 повідомлень пропущено"
+ 		},
++		"%1 min": "%1 хв",
+ 		"%1 minutes": {
+ 			"one": "%1 хвилина",
+ 			"few": "%1 хвилини",
+ 			"many": "%1 хвилин"
+ 		},
++		"%1 ms": "%1 мс",
+ 		"%1 needs a number from 1 to %2, like %3:%4": "Для %1 потрібне число від 1 до %2, наприклад %3:%4",
+ 		"%1 needs a value, like %2:none": "Для %1 потрібне значення, наприклад %2:none",
+ 		"%1 needs the grant '%2'": "для %1 потрібен дозвіл '%2'",
+@@ -499,8 +501,9 @@
+ 		":h:mm ap": ":h:mm ap",
+ 		"A +N pill next to Money in the main menu until you open it.": "Позначка +N поруч із Money в головному меню, доки ви його не відкриєте.",
+ 		"A chat's menu can pick its own folder.": "У меню чату можна вибрати для нього окрему папку.",
+-		"A direct link to a .ts or .js file. It goes into the scripts folder and stays off until you turn it on. tele checks the link for new versions.": "Пряме посилання на файл .ts або .js. Він потрапить до папки скриптів і буде вимкнений, доки ви його не увімкнете. tele перевірятиме, чи є за цим посиланням нові версії.",
++		"A direct link to a .ts or .js file or a .zip package. It goes into the scripts folder and stays off until you turn it on. tele checks the link for new versions.": "Пряме посилання на файл .ts або .js чи на пакет .zip. Скрипт потрапить до папки скриптів і буде вимкнений, доки ви його не увімкнете. tele перевірятиме, чи є за цим посиланням нові версії.",
+ 		"A direct link to the newest version of this .ts or .js file. tele checks it when you open the Scripts manager and every 6 hours, and offers an update when its version is newer. Leave it empty to stop checking.": "Пряме посилання на найновішу версію цього файлу .ts або .js. tele перевіряє його, коли ви відкриваєте менеджер скриптів, і кожні 6 годин, та пропонує оновлення, якщо версія новіша. Залиште порожнім, щоб не перевіряти.",
++		"A direct link to the newest version of this script's .zip package. tele checks it when you open the Scripts manager and every 6 hours, and offers an update when its version is newer. Leave it empty to stop checking.": "Пряме посилання на найновішу версію пакета .zip цього скрипта. tele перевіряє його, коли ви відкриваєте менеджер скриптів, і кожні 6 годин, та пропонує оновлення, якщо версія новіша. Залиште порожнім, щоб не перевіряти.",
+ 		"A folder of PNGs": "Папка з PNG",
+ 		"A list of tele toasts, rate limits and server notices, opened from the main menu.": "Список спливних повідомлень tele, лімітів запитів і повідомлень сервера, відкривається з головного меню.",
+ 		"A live template, empty hides the label.": "Живий шаблон; якщо він порожній, напис приховано.",
+@@ -509,6 +512,7 @@
+ 		"A program missing on this computer won't open anything.": "Програма, якої немає на цьому комп'ютері, нічого не відкриє.",
+ 		"A regular gift: backdrops and symbols come from %1. ": "Звичайний подарунок: фони та візерунки беруться з %1. ",
+ 		"A regular gift: backdrops and symbols come from every collection. ": "Звичайний подарунок: фони та візерунки беруться з усіх колекцій. ",
++		"A script is a .ts or .js file or a .zip package.": "Скрипт — це файл .ts або .js чи пакет .zip.",
+ 		"A script is a .ts or .js file.": "Скрипт — це файл .ts або .js.",
+ 		"A second click on the same GIF sends it.": "Повторне натискання на ту саму GIF-анімацію надсилає її.",
+ 		"A second click on the same sticker sends it.": "Повторне натискання на той самий стікер надсилає його.",
+@@ -659,8 +663,10 @@
+ 		"Can't download it: %1": "Не вдалося завантажити: %1",
+ 		"Can't open it on schema.jppgr.am: %1.": "Не вдалося відкрити на schema.jppgr.am: %1.",
+ 		"Can't read %1.": "Не вдалося прочитати %1.",
++		"Can't read the .zip.": "Не вдалося прочитати .zip.",
+ 		"Can't remove %1.": "Не вдалося видалити %1.",
+ 		"Can't use %1 as %2": "Не можна використати %1 як %2",
++		"Can't use %1 as a script folder name.": "%1 не підходить як назва папки скрипта.",
+ 		"Can't write %1.": "Не вдалося записати %1.",
+ 		"Cancel": "Скасувати",
+ 		"Cancel Updating Secret Phrase?": "Скасувати оновлення секретної фрази?",
+@@ -1903,7 +1909,7 @@
+ 		"Script items": "Пункти скриптів",
+ 		"Script permissions": "Дозволи скрипта",
+ 		"Scripts": "Скрипти",
+-		"Scripts (*.ts *.js)": "Скрипти (*.ts *.js)",
++		"Scripts (*.ts *.js *.zip)": "Скрипти (*.ts *.js *.zip)",
+ 		"Scripts aren't available.": "Скрипти недоступні.",
+ 		"Scripts folder": "Папка скриптів",
+ 		"Scripts live in %1 and run separately for each account. A new one stays off until you turn it on here; saving a script restarts it. Files and folders starting with _ are skipped, keep shared helpers there.": "Скрипти зберігаються в %1 і працюють окремо для кожного акаунта. Новий скрипт вимкнений, доки ви не увімкнете його тут; після збереження скрипт перезапускається. Файли й папки, що починаються з _, пропускаються — тримайте в них спільний допоміжний код.",
+@@ -2077,6 +2083,11 @@
+ 		"Skipped messages": "Пропущені повідомлення",
+ 		"Skipped:": "Пропущено:",
+ 		"Slack": "Slack",
++		"Slowest: %1 %2 (max), %3 total in %4 calls": {
++			"one": "Найповільніше: %1 — %2 (макс.), загалом %3 за %4 виклик",
++			"few": "Найповільніше: %1 — %2 (макс.), загалом %3 за %4 виклики",
++			"many": "Найповільніше: %1 — %2 (макс.), загалом %3 за %4 викликів"
++		},
+ 		"Smaller minimum window size": "Менший мінімальний розмір вікна",
+ 		"Smooth wheel scrolling": "Плавне прокручування коліщатком",
+ 		"Software\\RegisteredApplications": "Software\\RegisteredApplications",
+@@ -2192,6 +2203,10 @@
+ 			"few": "%1 файли, що використовуються, залишаться до ротації або перезапуску застосунку.",
+ 			"many": "%1 файлів, що використовуються, залишаться до ротації або перезапуску застосунку."
+ 		},
++		"The .zip has an unsafe entry: %1": "У .zip є небезпечний елемент: %1",
++		"The .zip has no index.ts or index.js.": "У .zip немає index.ts або index.js.",
++		"The .zip installs into the folder %1, which is already in the scripts folder. Replace it?": "З .zip буде встановлено папку %1, а вона вже є в папці скриптів. Замінити її?",
++		"The .zip is too big: at most %1 files and %2 MB unpacked.": "Завеликий .zip: не більше ніж %1 файлів і %2 МБ у розпакованому вигляді.",
+ 		"The MTProto console needs a webview, which isn't available right now.": "Консолі MTProto потрібен webview, який зараз недоступний.",
+ 		"The MTProto inspector needs a webview, which isn't available right now.": "Інспектору MTProto потрібен webview, який зараз недоступний.",
+ 		"The TGS failed the self-check.": "TGS не пройшов самоперевірку.",
+@@ -2248,6 +2263,7 @@
+ 		"The tele build whose changes each account was shown.": "Збірка tele, зміни якої показано кожному акаунту.",
+ 		"The tele build whose changes were shown last, before they were tracked per account.": "Збірка tele, зміни якої було показано останніми, ще до того, як їх почали відстежувати для кожного акаунта.",
+ 		"The tele settings this device has seen, to show the new ones after an update.": "Налаштування tele, які бачив цей пристрій, щоб показати нові після оновлення.",
++		"The update link points to a different kind of script.": "Посилання для оновлення веде на скрипт іншого типу.",
+ 		"The video chat ended before joining.": "Відеочат завершився до приєднання.",
+ 		"The video chat ended right after joining.": "Відеочат завершився одразу після приєднання.",
+ 		"The wallet's history is still being searched.": "Пошук в історії гаманця ще триває.",
+@@ -2310,6 +2326,7 @@
+ 		"Tile": "Плитка",
+ 		"Time": "Час",
+ 		"Time and read checks": "Час і позначки про прочитання",
++		"Time spent": "Витрачений час",
+ 		"Title": "Заголовок",
+ 		"Title bar": "Заголовок вікна",
+ 		"Title bar label": "Підпис у заголовку вікна",
+@@ -2392,7 +2409,9 @@
+ 		"Up to 10000; deleting and forwarding go out in parts of 100.": "До 10000; видалення й пересилання виконуються частинами по 100.",
+ 		"Update": "Оновити",
+ 		"Update %1 from %2 to %3? Its file is replaced and the old one goes to the recycle bin.": "Оновити %1 з %2 до %3? Файл буде замінено, а старий потрапить до кошика.",
++		"Update %1 from %2 to %3? Its folder is replaced and the old one goes to the recycle bin.": "Оновити %1 з %2 до %3? Папку буде замінено, а стара потрапить до кошика.",
+ 		"Update %1? Its file is replaced and the old one goes to the recycle bin.": "Оновити %1? Файл буде замінено, а старий потрапить до кошика.",
++		"Update %1? Its folder is replaced and the old one goes to the recycle bin.": "Оновити %1? Папку буде замінено, а стара потрапить до кошика.",
+ 		"Update automatically": "Оновлювати автоматично",
+ 		"Update available: %1": "Доступне оновлення: %1",
+ 		"Update failed: %1": "Не вдалося оновити: %1",
+@@ -2881,6 +2900,7 @@
+ 		"tele dev.lnk": "tele dev.lnk",
+ 		"tele has no equivalent": "у tele немає відповідника",
+ 		"tele has no such chat loaded": "у tele не завантажено такого чату",
++		"tele is locked": "tele заблоковано",
+ 		"tele language": "Мова tele",
+ 		"tele on GitHub": "tele на GitHub",
+ 		"tele server": "сервер tele",
+@@ -2896,6 +2916,7 @@
+ 		"the TypeScript stripper failed to start": "не вдалося запустити засіб видалення типів TypeScript",
+ 		"the TypeScript stripper is broken": "засіб видалення типів TypeScript пошкоджено",
+ 		"the TypeScript stripper is missing": "засіб видалення типів TypeScript відсутній",
++		"the account logged out": "акаунт вийшов із системи",
+ 		"the archive has no %1": "в архіві немає %1",
+ 		"the bot must be a member": "бот має бути учасником",
+ 		"the changed updates are wrong, the originals went through: ": "змінені оновлення некоректні, передано початкові: ",
+diff --git a/Telegram/SourceFiles/media/view/media_view_recognition_translation.cpp b/Telegram/SourceFiles/media/view/media_view_recognition_translation.cpp
+index 58de27800bd1e4ceb7773f307bb9d3df568158d0..6311332b26da7f2ef61fe56e79245de5b33da093 100644
+--- a/Telegram/SourceFiles/media/view/media_view_recognition_translation.cpp
++++ b/Telegram/SourceFiles/media/view/media_view_recognition_translation.cpp
+@@ -10,6 +10,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "base/algorithm.h"
+ #include "base/weak_ptr.h"
+ #include "boxes/translate_box.h"
++#include "data/data_peer.h"
++#include "history/history.h"
+ #include "lang/lang_keys.h"
+ #include "lang/translate_provider.h"
+ #include "ui/painter.h"
+@@ -106,6 +108,7 @@ void RecognitionTranslation::translate(
+ 				length = 0;
+ 			}
+ 			batches.back().requests.push_back({
++				.peerId = history ? uint64(history->peer->id.value) : 0,
+ 				.text = { line.mid(offset, count) },
+ 			});
+ 			parts.push_back({ .row = row });
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_ai.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_ai.cpp
+index 274e50c7d23b8a39f8a57045328fd523c5a3ecd9..345a4880d03b5444957e5d02b64938ce4e27b23e 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_ai.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_ai.cpp
+@@ -843,7 +843,8 @@ private:
+ 				const Ui::TranslateProviderRequest &request) {
+ 			const auto id = PeerId(request.peerId);
+ 			const auto peer = _session->data().peerLoaded(id);
+-			return Secret::IsSecretPeerId(id)
++			return !id
++				|| Secret::IsSecretPeerId(id)
+ 				|| (automatic && peer && peer->autoTranslation());
+ 		});
+ 	}
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_engine.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_engine.cpp
+index b7aa8e79faead7712569ed7a493fc6dc7a1354b8..b0b91a2bb501f09526bc0b84b6410d75d2cc389f 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_engine.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_engine.cpp
+@@ -8,6 +8,7 @@
+ #include "base/random.h"
+ 
+ #include <QtCore/QCryptographicHash>
++#include <QtCore/QDateTime>
+ #include <QtCore/QDir>
+ #include <QtCore/QMessageAuthenticationCode>
+ #include <QtCore/QFile>
+@@ -22,7 +23,12 @@ namespace Tele::Scripting {
+ namespace {
+ 
+ constexpr auto kMemoryLimit = std::size_t(256 * 1024 * 1024);
++#if defined _MSC_VER && defined _DEBUG
++// an unoptimized msvc JS_CallInternal frame is ~25 KB: 256 KB left scripts 9 calls deep
++constexpr auto kStackLimit = std::size_t(2 * 1024 * 1024);
++#else // _MSC_VER && _DEBUG
+ constexpr auto kStackLimit = std::size_t(256 * 1024);
++#endif // _MSC_VER && _DEBUG
+ constexpr auto kStripStackLimit = std::size_t(8 * 1024 * 1024);
+ constexpr auto kStripThreadStack = uint(16 * 1024 * 1024);
+ constexpr auto kLoadBudget = crl::time(3000);
+@@ -30,6 +36,8 @@ constexpr auto kDrainBudget = crl::time(1000);
+ constexpr auto kTimerBudget = crl::time(500);
+ constexpr auto kMinInterval = crl::time(10);
+ constexpr auto kMaxJobs = 100000;
++constexpr auto kMaxTimedHooks = 512;
++constexpr auto kSlowCall = crl::profile_time(50'000);
+ 
+ constexpr auto kModuleExports = std::array<std::pair<const char*, const char*>, 3>{ {
+ 	{ "Message", "__teleMessage" },
+@@ -550,13 +558,28 @@ constexpr auto kPrelude = R"js((() => {
+ 			return __teleUtf8Encode(String(input));
+ 		}
+ 	}
++	const completeUtf8 = (bytes) => {
++		let start = bytes.length - 1;
++		while (start >= 0 && start > bytes.length - 4 && (bytes[start] & 0xc0) === 0x80) {
++			--start;
++		}
++		if (start < 0) {
++			return bytes.length;
++		}
++		const lead = bytes[start];
++		const need = (lead >= 0xf0) ? 4 : (lead >= 0xe0) ? 3 : (lead >= 0xc0) ? 2 : 1;
++		return (bytes.length - start < need) ? start : bytes.length;
++	};
+ 	class TextDecoder {
+ 		#fatal;
++		#ignoreBOM;
++		#pending = null;
+ 		constructor(label = 'utf-8', options = {}) {
+ 			if (!/^utf-?8$/i.test(String(label).trim())) {
+ 				throw new RangeError('TextDecoder only knows utf-8');
+ 			}
+ 			this.#fatal = !!options?.fatal;
++			this.#ignoreBOM = !!options?.ignoreBOM;
+ 		}
+ 		get encoding() {
+ 			return 'utf-8';
+@@ -564,10 +587,26 @@ constexpr auto kPrelude = R"js((() => {
+ 		get fatal() {
+ 			return this.#fatal;
+ 		}
+-		decode(input) {
+-			return (input === undefined)
+-				? ''
+-				: __teleUtf8Decode(bytesOf(input), this.#fatal);
++		get ignoreBOM() {
++			return this.#ignoreBOM;
++		}
++		decode(input, options) {
++			let bytes = (input === undefined) ? new Uint8Array(0) : bytesOf(input);
++			if (this.#pending) {
++				const joined = new Uint8Array(this.#pending.length + bytes.length);
++				joined.set(this.#pending);
++				joined.set(bytes, this.#pending.length);
++				bytes = joined;
++				this.#pending = null;
++			}
++			if (options?.stream) {
++				const end = completeUtf8(bytes);
++				if (end < bytes.length) {
++					this.#pending = bytes.slice(end);
++					bytes = bytes.subarray(0, end);
++				}
++			}
++			return bytes.length ? __teleUtf8Decode(bytes, this.#fatal) : '';
+ 		}
+ 	}
+ 	globalThis.TextEncoder = TextEncoder;
+@@ -631,18 +670,6 @@ constexpr auto kPrelude = R"js((() => {
+ 			},
+ 		}),
+ 	};
+-	Object.defineProperty(globalThis, '__teleResponse', {
+-		value: (status, statusText, url, headers, body) => ({
+-			ok: status >= 200 && status < 300,
+-			status,
+-			statusText,
+-			url,
+-			headers,
+-			bytes: async () => body.slice(),
+-			text: async () => new TextDecoder().decode(body),
+-			json: async () => JSON.parse(new TextDecoder().decode(body)),
+-		}),
+-	});
+ })();
+ )js";
+ 
+@@ -1979,6 +2006,9 @@ JSValue Engine::call(
+ 		std::span<JSValueConst> args,
+ 		crl::time budget,
+ 		const QString &where) {
++	if (const auto root = _parent ? _parent : this; !root->_depth) {
++		root->_timedTail = QString();
++	}
+ 	enter(budget);
+ 	auto result = JS_Call(
+ 		_ctx,
+@@ -1994,11 +2024,69 @@ JSValue Engine::call(
+ 	return result;
+ }
+ 
++JSValue Engine::timedCall(
++		JSValueConst function,
++		JSValueConst self,
++		std::span<JSValueConst> args,
++		crl::time budget,
++		const QString &where) {
++	const auto root = _parent ? _parent : this;
++	if (root->_depth) {
++		return call(function, self, args, budget, where);
++	}
++	const auto started = crl::profile();
++	auto result = call(function, self, args, budget, where);
++	root->record(where, crl::profile() - started);
++	return result;
++}
++
++const HookTimings &Engine::timings() const {
++	return _parent ? _parent->_timings : _timings;
++}
++
++void Engine::record(const QString &where, crl::profile_time duration) {
++	auto i = _timings.hooks.find(where);
++	if (i == end(_timings.hooks)) {
++		if (_timings.hooks.size() >= kMaxTimedHooks) {
++			return;
++		}
++		i = _timings.hooks.emplace(where, HookTiming()).first;
++	}
++	auto &timing = i->second;
++	++timing.calls;
++	timing.total += duration;
++	timing.max = std::max(timing.max, duration);
++	noteSlow(where, duration);
++	_timedTail = where;
++	_timedTailCall = duration;
++}
++
++void Engine::extend(const QString &where, crl::profile_time extra) {
++	const auto i = _timings.hooks.find(where);
++	if (i == end(_timings.hooks)) {
++		return;
++	}
++	const auto whole = _timedTailCall + extra;
++	i->second.total += extra;
++	i->second.max = std::max(i->second.max, whole);
++	noteSlow(where, whole);
++}
++
++void Engine::noteSlow(const QString &where, crl::profile_time duration) {
++	if (duration >= kSlowCall) {
++		_timings.slowName = where;
++		_timings.slowDuration = duration;
++		_timings.slowAt = QDateTime::currentSecsSinceEpoch();
++	}
++}
++
+ void Engine::drain(bool flush) {
+ 	if (_parent) {
+ 		_parent->drain(flush);
+ 		return;
+ 	}
++	const auto tail = _depth ? QString() : base::take(_timedTail);
++	const auto started = tail.isEmpty() ? crl::profile_time() : crl::profile();
+ 	enter(kDrainBudget);
+ 	const auto bounded = (_kind == EngineKind::Script);
+ 	for (auto i = 0; i != kMaxJobs; i += bounded ? 1 : 0) {
+@@ -2020,6 +2108,9 @@ void Engine::drain(bool flush) {
+ 	if (flush) {
+ 		flushRejections();
+ 	}
++	if (!tail.isEmpty()) {
++		extend(tail, crl::profile() - started);
++	}
+ }
+ 
+ void Engine::rejected(JSValueConst promise, JSValueConst reason, bool handled) {
+@@ -2562,7 +2653,7 @@ void Engine::fire(int id) {
+ 		_timers.erase(i);
+ 		JS_FreeValue(_ctx, released);
+ 	}
+-	auto result = call(
++	auto result = timedCall(
+ 		function,
+ 		JS_UNDEFINED,
+ 		{},
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_engine.h b/Telegram/SourceFiles/tele/scripting/tele_script_engine.h
+index 1f79b4d3d768c76dd4ace3824506b537afa519fc..519b5d8411222e64adce83f04070acc9aab29bc7 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_engine.h
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_engine.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include "base/timer.h"
++#include "tele/scripting/tele_script_timing.h"
+ 
+ #include <quickjs.h>
+ 
+@@ -56,6 +57,13 @@ public:
+ 		std::span<JSValueConst> args,
+ 		crl::time budget,
+ 		const QString &where);
++	[[nodiscard]] JSValue timedCall(
++		JSValueConst function,
++		JSValueConst self,
++		std::span<JSValueConst> args,
++		crl::time budget,
++		const QString &where);
++	[[nodiscard]] const HookTimings &timings() const;
+ 	void drain(bool flush = true);
+ 	void report(const QString &where);
+ 	void log(LogLevel level, QString text, QByteArray values = {});
+@@ -141,6 +149,9 @@ private:
+ 	void enter(crl::time budget);
+ 	void leave();
+ 	void fire(int id);
++	void record(const QString &where, crl::profile_time duration);
++	void extend(const QString &where, crl::profile_time extra);
++	void noteSlow(const QString &where, crl::profile_time duration);
+ 	[[nodiscard]] QString stringify(JSValueConst value);
+ 
+ 	const QString _entry;
+@@ -163,6 +174,9 @@ private:
+ 	std::map<QString, SourceLines> _sourceLines;
+ 	std::atomic<bool> _interrupted = false;
+ 	Fn<void(JSValueConst)> _fault;
++	HookTimings _timings;
++	QString _timedTail;
++	crl::profile_time _timedTailCall = 0;
+ 
+ };
+ 
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_fs.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_fs.cpp
+index 8d1d2cb4a22214e37fb4878fa4cc16ebe4e18f4b..2221a42113ace37271434e287f0da70fc0057c01 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_fs.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_fs.cpp
+@@ -19,6 +19,8 @@
+ #include <QtCore/QSaveFile>
+ 
+ #include <array>
++#include <atomic>
++#include <memory>
+ #include <mutex>
+ #include <optional>
+ #include <vector>
+@@ -897,14 +899,20 @@ void Settle(const Pending &pending, const Outcome &outcome) {
+ 	}
+ }
+ 
+-JSValue Run(JSContext *ctx, Fn<Outcome()> work) {
++JSValue Run(JSContext *ctx, int abortId, Fn<Outcome()> work) {
+ 	const auto made = NewPending(ctx);
+ 	if (JS_IsException(made.second)) {
+ 		return made.second;
+ 	}
+ 	const auto pending = made.first;
++	const auto skipped = std::make_shared<std::atomic<bool>>(false);
++	if (const auto instance = pending.instance.get()) {
++		instance->abortable(pending.key, abortId, [=] {
++			*skipped = true;
++		});
++	}
+ 	crl::async([=] {
+-		auto outcome = work();
++		auto outcome = skipped->load() ? Outcome() : work();
+ 		crl::on_main([=, outcome = std::move(outcome)] {
+ 			Settle(pending, outcome);
+ 		});
+@@ -930,6 +938,18 @@ JSValue Run(JSContext *ctx, Fn<Outcome()> work) {
+ 	return u"tg.fs.root"_q;
+ }
+ 
++[[nodiscard]] int AbortIndex(Op op) {
++	switch (op) {
++	case Op::WriteText:
++	case Op::WriteBytes: return 3;
++	case Op::Mkdir:
++	case Op::Remove:
++	case Op::Rename:
++	case Op::Copy: return 2;
++	default: return 1;
++	}
++}
++
+ [[nodiscard]] Access FirstAccess(Op op) {
+ 	switch (op) {
+ 	case Op::WriteText:
+@@ -1162,11 +1182,15 @@ JSValue NativeFs(
+ 		return JS_EXCEPTION;
+ 	}
+ 	const auto target = *first;
++	auto abortId = int32_t();
++	if (AbortIndex(op) < argc && JS_IsNumber(argv[AbortIndex(op)])) {
++		JS_ToInt32(ctx, &abortId, argv[AbortIndex(op)]);
++	}
+ 	switch (op) {
+ 	case Op::ReadText:
+ 	case Op::ReadBytes: {
+ 		const auto text = (op == Op::ReadText);
+-		return Run(ctx, [=] { return DoRead(areas, target, text, method); });
++		return Run(ctx, abortId, [=] { return DoRead(areas, target, text, method); });
+ 	}
+ 	case Op::WriteText:
+ 	case Op::WriteBytes: {
+@@ -1178,25 +1202,25 @@ JSValue NativeFs(
+ 		}
+ 		const auto data = *bytes;
+ 		const auto append = flag(2);
+-		return Run(ctx, [=] {
++		return Run(ctx, abortId, [=] {
+ 			return DoWrite(areas, target, data, append, method);
+ 		});
+ 	}
+ 	case Op::List:
+-		return Run(ctx, [=] { return DoList(areas, target, method); });
++		return Run(ctx, abortId, [=] { return DoList(areas, target, method); });
+ 	case Op::Stat:
+-		return Run(ctx, [=] { return DoStat(areas, target, method); });
++		return Run(ctx, abortId, [=] { return DoStat(areas, target, method); });
+ 	case Op::Exists:
+-		return Run(ctx, [=] { return DoExists(areas, target, method); });
++		return Run(ctx, abortId, [=] { return DoExists(areas, target, method); });
+ 	case Op::Mkdir: {
+ 		const auto recursive = flag(1);
+-		return Run(ctx, [=] {
++		return Run(ctx, abortId, [=] {
+ 			return DoMkdir(areas, target, recursive, method);
+ 		});
+ 	}
+ 	case Op::Remove: {
+ 		const auto recursive = flag(1);
+-		return Run(ctx, [=] {
++		return Run(ctx, abortId, [=] {
+ 			return DoRemove(areas, target, recursive, method);
+ 		});
+ 	}
+@@ -1213,11 +1237,11 @@ JSValue NativeFs(
+ 		}
+ 		const auto to = *second;
+ 		if (op == Op::Rename) {
+-			return Run(ctx, [=] {
++			return Run(ctx, abortId, [=] {
+ 				return DoRename(areas, target, to, method);
+ 			});
+ 		}
+-		return Run(ctx, [=] { return DoCopy(areas, target, to, method); });
++		return Run(ctx, abortId, [=] { return DoCopy(areas, target, to, method); });
+ 	}
+ 	case Op::Root: break;
+ 	}
+@@ -1366,23 +1390,31 @@ declare module 'tele' {
+     created: number
+   }
+ 
++  export interface FsOptions {
++    signal?: AbortSignal | null
++  }
++
+   export interface Fs {
+     readonly root: string
+-    readText(path: string): Promise<string>
+-    readBytes(path: string): Promise<Uint8Array>
+-    writeText(path: string, text: string, options?: { append?: boolean }): Promise<void>
++    readText(path: string, options?: FsOptions): Promise<string>
++    readBytes(path: string, options?: FsOptions): Promise<Uint8Array>
++    writeText(
++      path: string,
++      text: string,
++      options?: FsOptions & { append?: boolean },
++    ): Promise<void>
+     writeBytes(
+       path: string,
+       bytes: Uint8Array | ArrayBuffer | ArrayBufferView,
+-      options?: { append?: boolean },
++      options?: FsOptions & { append?: boolean },
+     ): Promise<void>
+-    list(path?: string): Promise<FsEntry[]>
+-    stat(path: string): Promise<FsStat | null>
+-    exists(path: string): Promise<boolean>
+-    mkdir(path: string, options?: { recursive?: boolean }): Promise<void>
+-    remove(path: string, options?: { recursive?: boolean }): Promise<void>
+-    rename(from: string, to: string): Promise<void>
+-    copy(from: string, to: string): Promise<void>
++    list(path?: string, options?: FsOptions): Promise<FsEntry[]>
++    stat(path: string, options?: FsOptions): Promise<FsStat | null>
++    exists(path: string, options?: FsOptions): Promise<boolean>
++    mkdir(path: string, options?: FsOptions & { recursive?: boolean }): Promise<void>
++    remove(path: string, options?: FsOptions & { recursive?: boolean }): Promise<void>
++    rename(from: string, to: string, options?: FsOptions): Promise<void>
++    copy(from: string, to: string, options?: FsOptions): Promise<void>
+   }
+ }
+ )TS";
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_instance.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_instance.cpp
+index f84a2cbe8bea989ef3060aa1dd9cdc6e6f188959..99b3804d2eb4a3dcc5817692da5b1014e4800478 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_instance.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_instance.cpp
+@@ -609,7 +609,55 @@ void Instance::dropAccount(not_null<Main::Session*> session) {
+ 	}
+ 	auto view = std::move(i->instance);
+ 	_accountViews.erase(i);
++	auto rejects = view->takeRejects();
+ 	view = nullptr;
++	if (!rejects.empty()) {
++		_orphanedRejects.insert(
++			end(_orphanedRejects),
++			begin(rejects),
++			end(rejects));
++		crl::on_main(this, [=] {
++			rejectOrphans();
++		});
++	}
++}
++
++std::vector<JSValue> Instance::takeRejects() {
++	auto result = std::vector<JSValue>();
++	if (!_engine) {
++		return result;
++	}
++	const auto ctx = _engine->ctx();
++	for (auto &[key, call] : base::take(_calls)) {
++		JS_FreeValue(ctx, call.resolve);
++		result.push_back(call.reject);
++	}
++	return result;
++}
++
++void Instance::rejectOrphans() {
++	if (!_engine) {
++		return;
++	}
++	const auto ctx = _engine->ctx();
++	for (const auto reject : base::take(_orphanedRejects)) {
++		auto error = MakeTeleError(
++			ctx,
++			"stopped",
++			u"the account logged out"_q);
++		JSValueConst args[] = { error };
++		JS_FreeValue(
++			ctx,
++			_engine->call(
++				reject,
++				JS_UNDEFINED,
++				args,
++				kListenerBudget,
++				u"tg.account"_q));
++		JS_FreeValue(ctx, error);
++		JS_FreeValue(ctx, reject);
++	}
++	_engine->drain();
+ }
+ 
+ Instance::AccountsSnapshot Instance::snapshotAccounts() const {
+@@ -753,6 +801,10 @@ std::vector<QString> Instance::files() const {
+ 	return _engine ? _engine->files() : std::vector<QString>();
+ }
+ 
++HookTimings Instance::timings() const {
++	return _engine ? _engine->timings() : HookTimings();
++}
++
+ void Instance::log(LogLevel level, QString text, QByteArray values) {
+ 	LOG(("%1").arg(u"script %1: %2"_q.arg(_name, text)));
+ 	if (_output) {
+@@ -1148,7 +1200,7 @@ void Instance::stop() {
+ 			_session->uploader().cancel(transfer.upload);
+ 		}
+ 	}
+-	_network = nullptr;
++	_aborts.clear();
+ 	_local = nullptr;
+ 	RemovePeerOverrides(this);
+ 	RemoveMessageDecorations(this, std::nullopt);
+@@ -1185,6 +1237,9 @@ void Instance::stop() {
+ 		JS_FreeValue(ctx, call.resolve);
+ 		JS_FreeValue(ctx, call.reject);
+ 	}
++	for (const auto reject : base::take(_orphanedRejects)) {
++		JS_FreeValue(ctx, reject);
++	}
+ 	for (auto *value : { &_setup, &_cleanup, &_tg, &_definition, &_unwrap }) {
+ 		JS_FreeValue(ctx, *value);
+ 		*value = JS_UNDEFINED;
+@@ -1203,7 +1258,12 @@ JSValue Instance::invoke(
+ 		crl::time budget,
+ 		const QString &where) {
+ 	const auto errors = _engine->errors();
+-	auto result = _engine->call(function, JS_UNDEFINED, args, budget, where);
++	auto result = _engine->timedCall(
++		function,
++		JS_UNDEFINED,
++		args,
++		budget,
++		where);
+ 	if (_engine->errors() == errors) {
+ 		_failures = 0;
+ 		return result;
+@@ -1335,11 +1395,6 @@ JSValue Instance::makeTg() {
+ 		"randomId",
+ 		JS_NewCFunction(ctx, TgRandomId, "randomId", 0));
+ 	auto global = JS_GetGlobalObject(ctx);
+-	JS_SetPropertyStr(
+-		ctx,
+-		global,
+-		"fetch",
+-		JS_NewCFunction(ctx, Fetch, "fetch", 2));
+ 	JS_DefinePropertyValueStr(
+ 		ctx,
+ 		global,
+@@ -1423,8 +1478,8 @@ JSValue Instance::makeNatives() {
+ 	JS_SetPropertyStr(
+ 		ctx,
+ 		natives,
+-		"fetchAbort",
+-		JS_NewCFunction(ctx, FetchAbort, "fetchAbort", 1));
++		"abort",
++		JS_NewCFunction(ctx, NativeAbort, "abort", 1));
+ 	const auto event = [&](const char *name, int kind) {
+ 		JS_SetPropertyStr(
+ 			ctx,
+@@ -1597,6 +1652,7 @@ JSValue Instance::makeNatives() {
+ 	data("onWake", 13, 1);
+ 	data("localLoaded", 14, 0);
+ 	data("peerInput", 15, 1);
++	data("scriptsStats", 16, 0);
+ 	const auto system = [&](const char *name, int kind, int length) {
+ 		JS_SetPropertyStr(
+ 			ctx,
+@@ -2583,6 +2639,24 @@ std::pair<int, JSValue> Instance::newPromise() {
+ 	return { key, promise };
+ }
+ 
++void Instance::abortable(int key, int abortId, Fn<void()> cancel) {
++	const auto i = _calls.find(key);
++	if (!abortId || i == end(_calls)) {
++		return;
++	}
++	i->second.abortId = abortId;
++	_aborts[abortId] = [=] {
++		if (cancel) {
++			cancel();
++		}
++		crl::on_main(this, [=] {
++			if (_engine) {
++				settle(key, false, JS_UNDEFINED);
++			}
++		});
++	};
++}
++
+ JSValue Instance::peerInfo(not_null<PeerData*> peer) {
+ 	const auto ctx = _engine->ctx();
+ 	auto result = JS_NewObject(ctx);
+@@ -4522,16 +4596,25 @@ JSValue Instance::NativeDownload(
+ 		return created.second;
+ 	}
+ 	const auto weak = base::make_weak(instance);
++	auto abortId = int32_t();
++	if (argc > 4 && JS_IsNumber(argv[4])) {
++		JS_ToInt32(ctx, &abortId, argv[4]);
++	}
++	instance->abortable(key, abortId, [=] {
++		if (const auto strong = weak.get()) {
++			strong->_transfers.erase(key);
++		}
++	});
+ 	const auto start = [=](const QString &target) {
+ 		const auto owner = weak.get();
+-		if (!owner) {
++		if (!owner || !owner->_calls.contains(key)) {
+ 			return;
+ 		}
+ 		auto &transfer = owner->_transfers[key];
+ 		const auto finish = [=](QByteArray bytes, QString error) {
+ 			crl::on_main(weak, [=] {
+ 				const auto strong = weak.get();
+-				if (!strong) {
++				if (!strong || !strong->_transfers.contains(key)) {
+ 					return;
+ 				} else if (target.isEmpty() || bytes.isEmpty()) {
+ 					strong->finishTransfer(key, bytes, error);
+@@ -4801,12 +4884,24 @@ JSValue Instance::NativeApp(
+ 			}
+ 		});
+ 	}
+-	case 2:
++	case 2: {
++		const auto used = session
++			? session
++			: window
++			? &window->session()
++			: nullptr;
++		if (!used) {
++			return ThrowTeleError(
++				ctx,
++				"unsupported",
++				u"tg.ui.openSettings: no account is logged in"_q);
++		}
+ 		return OpenSettings(
+ 			ctx,
+-			session,
++			used,
+ 			window,
+ 			given(0) ? ToStd(ctx, argv[0]) : std::string("main"));
++	}
+ 	case 3:
+ 		return later([](not_null<Window::SessionController*> window) {
+ 			window->showBackFromStack();
+@@ -5786,6 +5881,60 @@ JSValue Instance::NativeData(
+ 		instance->watchOptions();
+ 		return instance->disposer(id);
+ 	}
++	case 16: {
++		const auto timings = instance->timings();
++		auto sorted = std::vector<std::pair<QString, HookTiming>>();
++		sorted.reserve(timings.hooks.size());
++		for (const auto &[name, timing] : timings.hooks) {
++			sorted.emplace_back(name, timing);
++		}
++		ranges::sort(sorted, ranges::greater(), [](const auto &pair) {
++			return pair.second.total;
++		});
++		const auto ms = [&](crl::profile_time value) {
++			return JS_NewFloat64(ctx, value / 1000.);
++		};
++		auto hooks = JS_NewArray(ctx);
++		auto calls = std::int64_t();
++		auto total = crl::profile_time();
++		auto index = uint32_t();
++		for (const auto &[name, timing] : sorted) {
++			auto item = JS_NewObject(ctx);
++			JS_SetPropertyStr(ctx, item, "name", NewString(ctx, name));
++			JS_SetPropertyStr(
++				ctx,
++				item,
++				"calls",
++				JS_NewInt64(ctx, timing.calls));
++			JS_SetPropertyStr(ctx, item, "total", ms(timing.total));
++			JS_SetPropertyStr(ctx, item, "max", ms(timing.max));
++			JS_SetPropertyUint32(ctx, hooks, index++, item);
++			calls += timing.calls;
++			total += timing.total;
++		}
++		auto result = JS_NewObject(ctx);
++		JS_SetPropertyStr(ctx, result, "hooks", hooks);
++		JS_SetPropertyStr(ctx, result, "calls", JS_NewInt64(ctx, calls));
++		JS_SetPropertyStr(ctx, result, "total", ms(total));
++		if (timings.slowName.isEmpty()) {
++			JS_SetPropertyStr(ctx, result, "lastSlow", JS_NULL);
++		} else {
++			auto slow = JS_NewObject(ctx);
++			JS_SetPropertyStr(
++				ctx,
++				slow,
++				"name",
++				NewString(ctx, timings.slowName));
++			JS_SetPropertyStr(ctx, slow, "duration", ms(timings.slowDuration));
++			JS_SetPropertyStr(
++				ctx,
++				slow,
++				"at",
++				JS_NewInt64(ctx, timings.slowAt));
++			JS_SetPropertyStr(ctx, result, "lastSlow", slow);
++		}
++		return result;
++	}
+ 	}
+ 	return JS_UNDEFINED;
+ }
+@@ -8110,6 +8259,17 @@ JSValue Instance::NativeUpload(
+ 	auto &transfer = instance->_transfers[key];
+ 	transfer.upload = id;
+ 	const auto weak = base::make_weak(instance);
++	auto abortId = int32_t();
++	if (argc > 2 && JS_IsNumber(argv[2])) {
++		JS_ToInt32(ctx, &abortId, argv[2]);
++	}
++	instance->abortable(key, abortId, [=] {
++		if (const auto strong = weak.get()) {
++			if (strong->_transfers.erase(key)) {
++				strong->_session->uploader().cancel(id);
++			}
++		}
++	});
+ 	auto &uploader = session->uploader();
+ 	rpl::merge(
+ 		uploader.secondaryFileReady(),
+@@ -8230,118 +8390,7 @@ JSValue Instance::ParseText(
+ 	return result;
+ }
+ 
+-JSValue Instance::Fetch(
+-		JSContext *ctx,
+-		JSValueConst self,
+-		int argc,
+-		JSValueConst *argv) {
+-	const auto instance = From(ctx);
+-	if (!instance) {
+-		return JS_ThrowInternalError(ctx, "the script was stopped");
+-	} else if (argc < 1 || !JS_IsString(argv[0])) {
+-		return JS_ThrowTypeError(ctx, "fetch needs a url string");
+-	}
+-	const auto url = QUrl(FromStd(ToStd(ctx, argv[0])));
+-	const auto scheme = url.scheme().toLower();
+-	if (!url.isValid()
+-		|| (scheme != u"http"_q && scheme != u"https"_q)
+-		|| url.host().isEmpty()) {
+-		return JS_ThrowTypeError(ctx, "fetch only takes http and https urls");
+-	}
+-	const auto host = url.host().toLower().toStdString();
+-	if (!instance->_permissions.allows(Capability::Fetch, host)) {
+-		return ThrowNotGranted(
+-			ctx,
+-			u"fetch(%1)"_q.arg(url.toString()),
+-			GrantText(Capability::Fetch, host));
+-	}
+-	auto method = QByteArray("GET");
+-	auto headers = std::vector<std::pair<QByteArray, QByteArray>>();
+-	auto body = QByteArray();
+-	auto limits = FetchLimits();
+-	if (argc > 1 && JS_IsObject(argv[1])) {
+-		const auto init = argv[1];
+-		for (const auto &[name, target] : {
+-				std::pair{ "timeout", &limits.timeout },
+-				std::pair{ "maxSize", &limits.size },
+-			}) {
+-			auto value = JS_GetPropertyStr(ctx, init, name);
+-			auto number = double();
+-			const auto given = !JS_IsUndefined(value);
+-			const auto valid = !given
+-				|| (JS_IsNumber(value)
+-					&& !JS_ToFloat64(ctx, &number, value)
+-					&& number >= 0.
+-					&& std::isfinite(number));
+-			JS_FreeValue(ctx, value);
+-			if (!valid) {
+-				return JS_ThrowTypeError(
+-					ctx,
+-					"fetch: %s is a number of %s, 0 for no limit",
+-					name,
+-					(target == &limits.timeout) ? "milliseconds" : "bytes");
+-			} else if (given) {
+-				*target = qint64(number);
+-			}
+-		}
+-		auto abort = JS_GetPropertyStr(ctx, init, "__teleAbort");
+-		if (JS_IsNumber(abort)) {
+-			auto id = int32_t();
+-			JS_ToInt32(ctx, &id, abort);
+-			limits.abortId = id;
+-		}
+-		JS_FreeValue(ctx, abort);
+-		auto value = JS_GetPropertyStr(ctx, init, "method");
+-		if (JS_IsString(value)) {
+-			method = QByteArray::fromStdString(ToStd(ctx, value)).toUpper();
+-		}
+-		JS_FreeValue(ctx, value);
+-		value = JS_GetPropertyStr(ctx, init, "headers");
+-		if (JS_IsObject(value)) {
+-			JSPropertyEnum *properties = nullptr;
+-			auto count = std::uint32_t();
+-			if (!JS_GetOwnPropertyNames(
+-					ctx,
+-					&properties,
+-					&count,
+-					value,
+-					JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY)) {
+-				for (auto i = std::uint32_t(); i != count; ++i) {
+-					const auto name = JS_AtomToCString(
+-						ctx,
+-						properties[i].atom);
+-					auto item = JS_GetProperty(ctx, value, properties[i].atom);
+-					if (name) {
+-						headers.emplace_back(
+-							QByteArray(name),
+-							QByteArray::fromStdString(ToStd(ctx, item)));
+-						JS_FreeCString(ctx, name);
+-					}
+-					JS_FreeValue(ctx, item);
+-				}
+-				JS_FreePropertyEnum(ctx, properties, count);
+-			}
+-		}
+-		JS_FreeValue(ctx, value);
+-		value = JS_GetPropertyStr(ctx, init, "body");
+-		if (JS_IsString(value)) {
+-			body = QByteArray::fromStdString(ToStd(ctx, value));
+-		} else if (JS_GetTypedArrayType(value) == JS_TYPED_ARRAY_UINT8) {
+-			auto size = std::size_t();
+-			const auto data = JS_GetUint8Array(ctx, &size, value);
+-			body = QByteArray(reinterpret_cast<const char*>(data), int(size));
+-		} else if (!JS_IsUndefined(value) && !JS_IsNull(value)) {
+-			JS_FreeValue(ctx, value);
+-			return JS_ThrowTypeError(
+-				ctx,
+-				"fetch: body must be a string or a Uint8Array");
+-		}
+-		JS_FreeValue(ctx, value);
+-	}
+-	return instance->fetch(url, method, std::move(headers), body, limits);
+-}
+-
+-JSValue Instance::FetchAbort(
++JSValue Instance::NativeAbort(
+ 		JSContext *ctx,
+ 		JSValueConst self,
+ 		int argc,
+@@ -8354,146 +8403,15 @@ JSValue Instance::FetchAbort(
+ 		|| JS_ToInt32(ctx, &id, argv[0])) {
+ 		return JS_UNDEFINED;
+ 	}
+-	const auto i = instance->_abortable.find(id);
+-	if (i != end(instance->_abortable)) {
+-		if (const auto reply = i->second.data()) {
+-			instance->_aborted.emplace(id);
+-			reply->abort();
+-		}
++	const auto i = instance->_aborts.find(id);
++	if (i != end(instance->_aborts)) {
++		auto cancel = std::move(i->second);
++		instance->_aborts.erase(i);
++		cancel();
+ 	}
+ 	return JS_UNDEFINED;
+ }
+ 
+-JSValue Instance::fetch(
+-		QUrl url,
+-		QByteArray method,
+-		std::vector<std::pair<QByteArray, QByteArray>> headers,
+-		QByteArray body,
+-		FetchLimits limits) {
+-	if (!_network) {
+-		_network = std::make_unique<QNetworkAccessManager>();
+-	}
+-	auto request = QNetworkRequest(url);
+-	for (const auto &[name, value] : headers) {
+-		request.setRawHeader(name, value);
+-	}
+-	request.setAttribute(
+-		QNetworkRequest::RedirectPolicyAttribute,
+-		QNetworkRequest::UserVerifiedRedirectPolicy);
+-	request.setTransferTimeout(std::chrono::milliseconds(std::min(
+-		limits.timeout,
+-		qint64(std::numeric_limits<int>::max()))));
+-	auto created = newPromise();
+-	const auto key = created.first;
+-	const auto promise = created.second;
+-	if (!key) {
+-		return promise;
+-	}
+-	const auto reply = _network->sendCustomRequest(request, method, body);
+-	const auto abortId = limits.abortId;
+-	if (abortId) {
+-		_abortable[abortId] = reply;
+-	}
+-	const auto large = std::make_shared<bool>(false);
+-	const auto refused = std::make_shared<QUrl>();
+-	QObject::connect(reply, &QNetworkReply::redirected, reply, [=](
+-			const QUrl &target) {
+-		const auto host = target.host().toLower().toStdString();
+-		const auto scheme = target.scheme().toLower();
+-		if ((scheme == u"http"_q || scheme == u"https"_q)
+-			&& _permissions.allows(Capability::Fetch, host)) {
+-			Q_EMIT reply->redirectAllowed();
+-		} else {
+-			*refused = target;
+-			reply->abort();
+-		}
+-	});
+-	QObject::connect(reply, &QNetworkReply::downloadProgress, reply, [=](
+-			qint64 received,
+-			qint64 total) {
+-		if (limits.size > 0 && received > limits.size && !*large) {
+-			*large = true;
+-			reply->abort();
+-		}
+-	});
+-	QObject::connect(reply, &QNetworkReply::finished, _network.get(), [=] {
+-		reply->deleteLater();
+-		const auto aborted = abortId && _aborted.remove(abortId);
+-		if (abortId) {
+-			_abortable.remove(abortId);
+-		}
+-		if (!_engine) {
+-			return;
+-		}
+-		const auto ctx = _engine->ctx();
+-		const auto status = reply->attribute(
+-			QNetworkRequest::HttpStatusCodeAttribute).toInt();
+-		if (aborted) {
+-			settle(key, false, MakeTeleError(
+-				ctx,
+-				"network",
+-				u"fetch: aborted"_q));
+-			return;
+-		} else if (!refused->isEmpty()) {
+-			const auto host = refused->host().toLower();
+-			settle(key, false, MakeTeleError(
+-				ctx,
+-				"not-granted",
+-				u"fetch: the redirect to %1 needs the grant fetch(%2)"_q.arg(
+-					refused->toString(),
+-					host),
+-				u"fetch(%1)"_q.arg(host)));
+-			return;
+-		} else if (*large) {
+-			settle(key, false, MakeTypeError(
+-				ctx,
+-				u"fetch: the response is over %1 bytes"_q.arg(limits.size)));
+-			return;
+-		} else if (!status) {
+-			settle(key, false, MakeTypeError(
+-				ctx,
+-				u"fetch failed: "_q + reply->errorString()));
+-			return;
+-		}
+-		const auto data = reply->readAll();
+-		auto fields = JS_NewObject(ctx);
+-		for (const auto &[name, value] : reply->rawHeaderPairs()) {
+-			const auto lower = name.toLower();
+-			auto previous = JS_GetPropertyStr(ctx, fields, lower.constData());
+-			const auto joined = JS_IsString(previous)
+-				? (QByteArray::fromStdString(ToStd(ctx, previous)) + ", " + value)
+-				: value;
+-			JS_FreeValue(ctx, previous);
+-			JS_SetPropertyStr(
+-				ctx,
+-				fields,
+-				lower.constData(),
+-				JS_NewStringLen(ctx, joined.constData(), joined.size()));
+-		}
+-		JSValue args[] = {
+-			JS_NewInt32(ctx, status),
+-			NewString(ctx, reply->attribute(
+-				QNetworkRequest::HttpReasonPhraseAttribute).toString()),
+-			NewString(ctx, reply->url().toString()),
+-			fields,
+-			JS_NewUint8ArrayCopy(
+-				ctx,
+-				reinterpret_cast<const uint8_t*>(data.constData()),
+-				data.size()),
+-		};
+-		auto response = CallGlobal(ctx, "__teleResponse", args);
+-		for (auto &arg : args) {
+-			JS_FreeValue(ctx, arg);
+-		}
+-		if (JS_IsException(response)) {
+-			settle(key, false, JS_GetException(ctx));
+-		} else {
+-			settle(key, true, response);
+-		}
+-	});
+-	return promise;
+-}
+-
+ JSValue Instance::rpcError(int code, const QString &type) {
+ 	const auto ctx = _engine->ctx();
+ 	auto global = JS_GetGlobalObject(ctx);
+@@ -8571,10 +8489,15 @@ JSValue Instance::TgCall(
+ 				: MTP::ShiftedDcId(number);
+ 		}
+ 	}
++	auto abortId = int32_t();
++	if (argc > 2 && JS_IsNumber(argv[2])) {
++		JS_ToInt32(ctx, &abortId, argv[2]);
++	}
+ 	return instance->send(
+ 		std::move(encoded.bytes),
+ 		std::move(encoded.resultType),
+-		dc);
++		dc,
++		abortId);
+ }
+ 
+ JSValue Instance::send(std::string bytes, std::string resultType) {
+@@ -8584,7 +8507,8 @@ JSValue Instance::send(std::string bytes, std::string resultType) {
+ JSValue Instance::send(
+ 		std::string bytes,
+ 		std::string resultType,
+-		MTP::ShiftedDcId dc) {
++		MTP::ShiftedDcId dc,
++		int abortId) {
+ 	const auto ctx = _engine->ctx();
+ 	JSValue functions[2];
+ 	auto promise = JS_NewPromiseCapability(ctx, functions);
+@@ -8598,6 +8522,12 @@ JSValue Instance::send(
+ 		.type = std::move(resultType),
+ 		.dc = dc,
+ 	});
++	abortable(key, abortId, [=] {
++		const auto i = _calls.find(key);
++		if (i != end(_calls) && i->second.request && _api) {
++			_api->request(base::take(i->second.request)).cancel();
++		}
++	});
+ 	transmit(key, QByteArray(bytes.data(), int(bytes.size())));
+ 	return promise;
+ }
+@@ -8606,7 +8536,7 @@ void Instance::transmit(int key, QByteArray bytes) {
+ 	const auto scope = SendingFromScript();
+ 	const auto call = _calls.find(key);
+ 	const auto dc = (call != end(_calls)) ? call->second.dc : 0;
+-	_api->request(RawRequest(bytes)).toDC(dc).done([=](const RawResult &result) {
++	const auto request = _api->request(RawRequest(bytes)).toDC(dc).done([=](const RawResult &result) {
+ 		const auto i = _calls.find(key);
+ 		if (i == end(_calls) || !_engine) {
+ 			return;
+@@ -8641,6 +8571,9 @@ void Instance::transmit(int key, QByteArray bytes) {
+ 		}
+ 		settle(key, false, rpcError(error.code(), error.type()));
+ 	}).handleFloodErrors().send();
++	if (const auto i = _calls.find(key); i != end(_calls)) {
++		i->second.request = request;
++	}
+ }
+ 
+ void Instance::applyResult(const QByteArray &request, const QByteArray &result) {
+@@ -8705,6 +8638,9 @@ void Instance::settle(int key, bool ok, JSValue value) {
+ 	}
+ 	auto call = i->second;
+ 	_calls.erase(i);
++	if (call.abortId) {
++		_aborts.remove(call.abortId);
++	}
+ 	JSValueConst args[] = { value };
+ 	auto result = _engine->call(
+ 		ok ? call.resolve : call.reject,
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_instance.h b/Telegram/SourceFiles/tele/scripting/tele_script_instance.h
+index 87208032e58050958824dd6a7d2ac932a7a17018..10f3badd612d2263c6be4aab66d5a422079e3f5b 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_instance.h
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_instance.h
+@@ -33,8 +33,6 @@ class PhotoMedia;
+ namespace Window {
+ class SessionController;
+ } // namespace Window
+-class QNetworkAccessManager;
+-class QNetworkReply;
+ 
+ namespace Main {
+ class Session;
+@@ -147,12 +145,6 @@ struct NotificationData {
+ 	int kind = 0;
+ };
+ 
+-struct FetchLimits {
+-	qint64 timeout = 30 * 1000;
+-	qint64 size = 16 * 1024 * 1024;
+-	int abortId = 0;
+-};
+-
+ struct MiddlewareOutcome {
+ 	std::optional<std::string> bytes;
+ };
+@@ -193,6 +185,7 @@ public:
+ 		const QString &fromName);
+ 	[[nodiscard]] QString error() const;
+ 	[[nodiscard]] std::vector<QString> files() const;
++	[[nodiscard]] HookTimings timings() const;
+ 
+ 	[[nodiscard]] bool listens() const;
+ 	[[nodiscard]] std::vector<int> middlewares(std::string_view method) const;
+@@ -255,6 +248,7 @@ public:
+ 	[[nodiscard]] rpl::lifetime &extensionsLifetime();
+ 	[[nodiscard]] std::pair<int, JSValue> newPromise();
+ 	void settle(int key, bool ok, JSValue value);
++	void abortable(int key, int abortId, Fn<void()> cancel);
+ 	[[nodiscard]] int keep(JSValueConst function);
+ 	void callKept(int id, Fn<JSValue(JSContext*)> payload, const QString &where);
+ 	void forgetKept(int id);
+@@ -265,6 +259,8 @@ private:
+ 		JSValue reject = JS_UNDEFINED;
+ 		std::string type;
+ 		MTP::ShiftedDcId dc = 0;
++		mtpRequestId request = 0;
++		int abortId = 0;
+ 	};
+ 	enum class Kind : uchar {
+ 		Extension,
+@@ -576,12 +572,7 @@ private:
+ 		int argc,
+ 		JSValueConst *argv,
+ 		int magic);
+-	static JSValue Fetch(
+-		JSContext *ctx,
+-		JSValueConst self,
+-		int argc,
+-		JSValueConst *argv);
+-	static JSValue FetchAbort(
++	static JSValue NativeAbort(
+ 		JSContext *ctx,
+ 		JSValueConst self,
+ 		int argc,
+@@ -603,6 +594,8 @@ private:
+ 	[[nodiscard]] bool attach(not_null<Instance*> app);
+ 	[[nodiscard]] JSValue accountTg(not_null<Main::Session*> session);
+ 	void dropAccount(not_null<Main::Session*> session);
++	[[nodiscard]] std::vector<JSValue> takeRejects();
++	void rejectOrphans();
+ 	void watchAccounts();
+ 	void checkAccounts();
+ 	[[nodiscard]] AccountsSnapshot snapshotAccounts() const;
+@@ -610,12 +603,6 @@ private:
+ 	[[nodiscard]] JSValue peerInfo(not_null<PeerData*> peer);
+ 	[[nodiscard]] JSValue resolve(QString username);
+ 	void resolveRemote(int key, QString username);
+-	[[nodiscard]] JSValue fetch(
+-		QUrl url,
+-		QByteArray method,
+-		std::vector<std::pair<QByteArray, QByteArray>> headers,
+-		QByteArray body,
+-		FetchLimits limits);
+ 	[[nodiscard]] JSValue invoke(
+ 		JSValueConst function,
+ 		std::span<JSValueConst> args,
+@@ -693,7 +680,8 @@ private:
+ 	[[nodiscard]] JSValue send(
+ 		std::string bytes,
+ 		std::string resultType,
+-		MTP::ShiftedDcId dc);
++		MTP::ShiftedDcId dc,
++		int abortId = 0);
+ 	void applyResult(const QByteArray &request, const QByteArray &result);
+ 	[[nodiscard]] JSValue rpcError(int code, const QString &type);
+ 	void log(LogLevel level, QString text, QByteArray values = {});
+@@ -705,9 +693,7 @@ private:
+ 	const Fn<void()> _failed;
+ 	const not_null<ScriptStorage*> _storage;
+ 	std::unique_ptr<LocalMessages> _local;
+-	std::unique_ptr<QNetworkAccessManager> _network;
+-	base::flat_map<int, QPointer<QNetworkReply>> _abortable;
+-	base::flat_set<int> _aborted;
++	base::flat_map<int, Fn<void()>> _aborts;
+ 	std::unique_ptr<Engine> _engine;
+ 	std::optional<MTP::Sender> _api;
+ 	std::vector<AccountView> _accountViews;
+@@ -716,6 +702,7 @@ private:
+ 	rpl::lifetime _accountsLifetime;
+ 	bool _watchingAccounts = false;
+ 	bool _stopping = false;
++	std::vector<JSValue> _orphanedRejects;
+ 	JSValue _definition = JS_UNDEFINED;
+ 	JSValue _tg = JS_UNDEFINED;
+ 	JSValue _cleanup = JS_UNDEFINED;
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_manager.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_manager.cpp
+index b53a33156de76b8dc74961928ae3f6b8fba9fbea..36cd8cb06540fba398bfe66d0ef9081c813c093d 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_manager.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_manager.cpp
+@@ -800,13 +800,61 @@ void EnableScript(
+ 	return AllowedScriptLink(url) ? std::make_optional(url) : std::nullopt;
+ }
+ 
++[[nodiscard]] QStringList GrantsBeyond(
++		const QStringList &from,
++		const QStringList &to) {
++	auto error = QString();
++	const auto was = Permissions::Parse(from, error);
++	auto result = QStringList();
++	for (const auto &grant : Permissions::Parse(to, error).strings()) {
++		if (!was.covers(Permissions::Parse(QStringList{ grant }, error))) {
++			result.push_back(u"\u2022 "_q + DescribeGrant(grant));
++		}
++	}
++	return result;
++}
++
++[[nodiscard]] QStringList GrantChanges(
++		const QStringList &was,
++		const QStringList &now,
++		bool enabled) {
++	const auto added = GrantsBeyond(was, now);
++	const auto removed = GrantsBeyond(now, was);
++	auto result = QStringList();
++	if (!added.isEmpty()) {
++		result.push_back(Lower(u"New grants:"_q)
++			+ u"\n"_q
++			+ added.join('\n')
++			+ (enabled
++				? (u"\n"_q + Lower(u"It waits for your approval of "
++					"them before it runs again."_q))
++				: QString()));
++	}
++	if (!removed.isEmpty()) {
++		result.push_back(Lower(u"No longer asks for:"_q)
++			+ u"\n"_q
++			+ removed.join('\n'));
++	}
++	if (added.isEmpty() && removed.isEmpty()) {
++		result.push_back(Lower(u"It asks for the same grants."_q));
++	}
++	return result;
++}
++
+ void ConfirmReplace(
+ 		const std::shared_ptr<Manager> &manager,
+-		const QString &shown,
++		const QString &id,
++		const QString &question,
++		const QStringList &grants,
+ 		Fn<void()> write) {
++	const auto state = FindScript(manager->session, id);
++	auto paragraphs = QStringList{ question };
++	paragraphs.append(GrantChanges(
++		state ? state->declared : QStringList(),
++		grants,
++		state && state->enabled));
+ 	manager->show->show(Ui::MakeConfirmBox({
+-		.text = Lower(u"%1 is already in the scripts folder. "
+-			"Replace it?"_q).arg(shown),
++		.text = paragraphs.join(u"\n\n"_q),
+ 		.confirmed = [=](Fn<void()> close) {
+ 			write();
+ 			close();
+@@ -848,7 +896,13 @@ void InstallPackage(
+ 			: error);
+ 	};
+ 	if (QFileInfo::exists(QDir(ScriptsFolder()).absoluteFilePath(id))) {
+-		ConfirmReplace(manager, id, write);
++		ConfirmReplace(
++			manager,
++			id,
++			Lower(u"The .zip installs into the folder %1, which is already "
++				"in the scripts folder. Replace it?"_q).arg(id),
++			peek.grants,
++			write);
+ 	} else {
+ 		write();
+ 	}
+@@ -894,7 +948,12 @@ void Install(
+ 		write();
+ 		return;
+ 	}
+-	ConfirmReplace(manager, shown, write);
++	ConfirmReplace(
++		manager,
++		shown,
++		Lower(u"%1 is already in the scripts folder. Replace it?"_q).arg(shown),
++		PeekScriptContent(bytes).grants,
++		write);
+ }
+ 
+ void InstallFromFile(std::shared_ptr<Manager> manager) {
+@@ -1203,20 +1262,6 @@ void AddHeader(
+ 	}
+ }
+ 
+-[[nodiscard]] QStringList GrantsBeyond(
+-		const QStringList &from,
+-		const QStringList &to) {
+-	auto error = QString();
+-	const auto was = Permissions::Parse(from, error);
+-	auto result = QStringList();
+-	for (const auto &grant : Permissions::Parse(to, error).strings()) {
+-		if (!was.covers(Permissions::Parse(QStringList{ grant }, error))) {
+-			result.push_back(u"\u2022 "_q + DescribeGrant(grant));
+-		}
+-	}
+-	return result;
+-}
+-
+ void ReportCheck(
+ 		const std::shared_ptr<Manager> &manager,
+ 		const QString &id,
+@@ -1267,8 +1312,6 @@ void ConfirmUpdate(
+ 		Toast(manager, unmet);
+ 		return;
+ 	}
+-	const auto added = GrantsBeyond(state->declared, peek.grants);
+-	const auto removed = GrantsBeyond(peek.grants, state->declared);
+ 	auto paragraphs = QStringList();
+ 	const auto versioned = !state->version.isEmpty()
+ 		&& !peek.version.isEmpty();
+@@ -1289,23 +1332,10 @@ void ConfirmUpdate(
+ 				peek.version)
+ 		: Lower(u"Update %1? Its file is replaced and the old one goes "
+ 			"to the recycle bin."_q).arg(state->name));
+-	if (!added.isEmpty()) {
+-		paragraphs.push_back(Lower(u"New grants:"_q)
+-			+ u"\n"_q
+-			+ added.join('\n')
+-			+ (state->enabled
+-				? (u"\n"_q + Lower(u"It waits for your approval of "
+-					"them before it runs again."_q))
+-				: QString()));
+-	}
+-	if (!removed.isEmpty()) {
+-		paragraphs.push_back(Lower(u"No longer asks for:"_q)
+-			+ u"\n"_q
+-			+ removed.join('\n'));
+-	}
+-	if (added.isEmpty() && removed.isEmpty()) {
+-		paragraphs.push_back(Lower(u"It asks for the same grants."_q));
+-	}
++	paragraphs.append(GrantChanges(
++		state->declared,
++		peek.grants,
++		state->enabled));
+ 	const auto name = state->name;
+ 	const auto content = download.content;
+ 	const auto etag = download.etag;
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_package.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_package.cpp
+index 773773bcb556feecc9db4ab6e4838f178a2d2659..f7b2936dfee8ef78744a3354ef7cab79046d8065 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_package.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_package.cpp
+@@ -5,6 +5,7 @@
+ #include "tele/scripting/tele_script_hooks.h"
+ #include "tele/tele_lowercase.h"
+ 
++#include <QtCore/QDateTime>
+ #include <QtCore/QDir>
+ #include <QtCore/QDirIterator>
+ #include <QtCore/QFile>
+@@ -334,11 +335,11 @@ QString InstallScriptPackage(
+ 	}
+ 	const auto token = QString::number(base::RandomValue<uint32>(), 16);
+ 	const auto staging = folder.absoluteFilePath(u".tele-package-"_q + token);
+-	const auto backup = folder.absoluteFilePath(u".tele-replaced-"_q + token);
+-	const auto old = backup + '/' + id;
++	const auto backup = folder.absoluteFilePath(u".%1.old-%2"_q.arg(
++		id,
++		QDateTime::currentDateTime().toString(u"yyyyMMdd-HHmmss"_q)));
+ 	const auto abort = [&] {
+ 		QDir(staging).removeRecursively();
+-		QDir(backup).removeRecursively();
+ 		return failed;
+ 	};
+ 	for (const auto &file : package.files) {
+@@ -355,17 +356,14 @@ QString InstallScriptPackage(
+ 	auto trashed = QString();
+ 	if (replacing
+ 		&& !QFile::moveToTrash(target, &trashed)
+-		&& (!QDir().mkpath(backup) || !QDir().rename(target, old))) {
++		&& !QDir().rename(target, backup)) {
+ 		return abort();
+ 	} else if (!QDir().rename(staging, target)) {
+-		const auto previous = trashed.isEmpty() ? old : trashed;
+-		if (replacing && !QDir().rename(previous, target)) {
+-			QDir(staging).removeRecursively();
+-			return failed;
++		if (replacing) {
++			QDir().rename(trashed.isEmpty() ? backup : trashed, target);
+ 		}
+ 		return abort();
+ 	}
+-	QDir(backup).removeRecursively();
+ 	return QString();
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_scope.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_scope.cpp
+index 663020c9bb9801aa2f7d7ee273eeabf541a6cde3..91ddf699eb7fedcbb26662d113ef87f068b4770d 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_scope.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_scope.cpp
+@@ -22,7 +22,7 @@ constexpr auto kAppNatives = std::array<std::string_view, 45>{
+ 	"openPage",
+ 	"registerSettings",
+ 	"unregisterSettings",
+-	"fetchAbort",
++	"abort",
+ 	"openSettings",
+ 	"openFile",
+ 	"saveFile",
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_timing.h b/Telegram/SourceFiles/tele/scripting/tele_script_timing.h
+index c1254327dbabaa879f71812d42fdb71b529ff098..db82f41c44ecf7092273e454138dfada2aef857d 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_timing.h
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_timing.h
+@@ -7,7 +7,7 @@
+ namespace Tele::Scripting {
+ 
+ struct HookTiming {
+-	int calls = 0;
++	qint64 calls = 0;
+ 	crl::profile_time total = 0;
+ 	crl::profile_time max = 0;
+ };
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_typings.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_typings.cpp
+index 27f9139569d526b92d2075cbf235315e2d35edd2..19aa2b6f273962cb2ee04eff2327e5f5fc0987aa 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_typings.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_typings.cpp
+@@ -953,8 +953,23 @@ constexpr auto kModuleTg = R"ts(
+     self: boolean
+   }
+ 
++  export interface HookStats {
++    name: string
++    calls: number
++    total: number
++    max: number
++  }
++
++  export interface ScriptStats {
++    hooks: HookStats[]
++    calls: number
++    total: number
++    lastSlow: { name: string, duration: number, at: number } | null
++  }
++
+   export interface Scripts {
+     list(): ScriptListing[]
++    stats(): ScriptStats
+     emit(event: string, data?: unknown, options?: { to?: string }): number
+     on(event: string, callback: (data: unknown, from: ScriptRef) => unknown): Disposer
+     expose(name: string, handler: (request: { args: unknown[], from: ScriptRef }) => unknown): Disposer
+@@ -1086,14 +1101,15 @@ constexpr auto kModuleTg = R"ts(
+     ): Promise<void>
+     downloadMedia(
+       target: Message | tl.TypeMessageMedia | tl.TypePhoto | tl.TypeDocument,
++      options?: { signal?: AbortSignal | null },
+     ): Promise<Uint8Array>
+     downloadMedia(
+       target: Message | tl.TypeMessageMedia | tl.TypePhoto | tl.TypeDocument,
+-      options: { saveTo: 'downloads' | string },
++      options: { saveTo: 'downloads' | string, signal?: AbortSignal | null },
+     ): Promise<string>
+     uploadFile(
+       data: Uint8Array | string,
+-      options?: { fileName?: string },
++      options?: { fileName?: string, signal?: AbortSignal | null },
+     ): Promise<tl.TypeInputFile>
+     sendFile(
+       peer: InputPeerLike,
+@@ -1104,6 +1120,7 @@ constexpr auto kModuleTg = R"ts(
+         asPhoto?: boolean
+         forceDocument?: boolean
+         caption?: InputText
++        signal?: AbortSignal | null
+       },
+     ): Promise<Message>
+     interceptSendMessage(middleware: SendMiddleware): Disposer
+@@ -1176,7 +1193,10 @@ constexpr auto kModuleTg = R"ts(
+       ) => NotificationVerdict | null | void | Promise<NotificationVerdict | null | void>,
+     ): Disposer
+     onMessageDeleted(callback: (deleted: DeletedMessages) => unknown): Disposer
+-    call<R extends tl.AnyRequest>(request: R, options?: { dc?: number, download?: boolean }): Promise<tl.RpcResult<R['_']>>
++    call<R extends tl.AnyRequest>(
++      request: R,
++      options?: { dc?: number, download?: boolean, signal?: AbortSignal | null },
++    ): Promise<tl.RpcResult<R['_']>>
+     onUpdate<N extends tl.UpdateName>(
+       type: N | N[],
+       listener: Listener<N>,
+@@ -1264,6 +1284,7 @@ type TeleErrorCode =
+   | 'quota-exceeded'
+   | 'not-found'
+   | 'unsupported'
++  | 'stopped'
+   | 'timed-out'
+   | 'network'
+   | 'internal'
+@@ -1306,27 +1327,6 @@ declare function atob(data: string): string
+ declare function btoa(data: string): string
+ declare var performance: { now(): number }
+ 
+-interface FetchResponse {
+-  readonly ok: boolean
+-  readonly status: number
+-  readonly statusText: string
+-  readonly url: string
+-  readonly headers: Record<string, string>
+-  text(): Promise<string>
+-  json(): Promise<unknown>
+-  bytes(): Promise<Uint8Array>
+-}
+-
+-interface FetchInit {
+-  method?: string
+-  headers?: Record<string, string>
+-  body?: string | Uint8Array
+-  timeout?: number
+-  maxSize?: number
+-}
+-
+-declare function fetch(url: string | URL, init?: FetchInit): Promise<FetchResponse>
+-
+ type HashName = 'SHA-1' | 'SHA-256' | 'SHA-384' | 'SHA-512'
+ type HashAlgorithm = HashName | { name: HashName }
+ type BufferSource = ArrayBuffer | ArrayBufferView
+@@ -1337,10 +1337,11 @@ declare class TextEncoder {
+ }
+ 
+ declare class TextDecoder {
+-  constructor(label?: string, options?: { fatal?: boolean })
++  constructor(label?: string, options?: { fatal?: boolean, ignoreBOM?: boolean })
+   readonly encoding: 'utf-8'
+   readonly fatal: boolean
+-  decode(input?: ArrayBuffer | ArrayBufferView): string
++  readonly ignoreBOM: boolean
++  decode(input?: ArrayBuffer | ArrayBufferView, options?: { stream?: boolean }): string
+ }
+ 
+ interface Uint8Array {
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_web.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_web.cpp
+index 4a6c400cb154838a0751ce39590f87c5d0186b20..458b72d07984e89f6360d87f78266b9549e79637 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_web.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_web.cpp
+@@ -1,5 +1,21 @@
+ #include "tele/scripting/tele_script_web.h"
+ 
++#include "base/weak_ptr.h"
++#include "tele/scripting/tele_script_instance.h"
++#include "tele/scripting/tele_script_native.h"
++#include "tele/scripting/tele_script_permissions.h"
++
++#include <QtCore/QPointer>
++#include <QtNetwork/QNetworkAccessManager>
++#include <QtNetwork/QNetworkReply>
++#include <QtNetwork/QNetworkRequest>
++
++#include <chrono>
++#include <cmath>
++#include <limits>
++#include <map>
++#include <memory>
++
+ namespace Tele::Scripting {
+ namespace {
+ 
+@@ -210,14 +226,1102 @@ interface StructuredSerializeOptions {
+ declare function structuredClone<T = any>(value: T, options?: StructuredSerializeOptions): T
+ declare function reportError(error: unknown): void
+ 
+-interface FetchInit {
++type BlobPart = BufferSource | Blob | string
++
++interface BlobPropertyBag {
++  type?: string
++  endings?: 'transparent' | 'native'
++}
++
++declare class Blob {
++  constructor(blobParts?: Iterable<BlobPart>, options?: BlobPropertyBag)
++  readonly size: number
++  readonly type: string
++  slice(start?: number, end?: number, contentType?: string): Blob
++  arrayBuffer(): Promise<ArrayBuffer>
++  bytes(): Promise<Uint8Array>
++  text(): Promise<string>
++  stream(): ReadableStream<Uint8Array>
++}
++
++interface FilePropertyBag extends BlobPropertyBag {
++  lastModified?: number
++}
++
++declare class File extends Blob {
++  constructor(fileBits: Iterable<BlobPart>, fileName: string, options?: FilePropertyBag)
++  readonly name: string
++  readonly lastModified: number
++  readonly webkitRelativePath: string
++}
++
++type FormDataEntryValue = File | string
++
++declare class FormData {
++  constructor()
++  append(name: string, value: string | Blob | BufferSource, fileName?: string): void
++  delete(name: string): void
++  get(name: string): FormDataEntryValue | null
++  getAll(name: string): FormDataEntryValue[]
++  has(name: string): boolean
++  set(name: string, value: string | Blob | BufferSource, fileName?: string): void
++  forEach(callback: (value: FormDataEntryValue, key: string, parent: FormData) => void, thisArg?: unknown): void
++  entries(): IterableIterator<[string, FormDataEntryValue]>
++  keys(): IterableIterator<string>
++  values(): IterableIterator<FormDataEntryValue>
++  [Symbol.iterator](): IterableIterator<[string, FormDataEntryValue]>
++}
++
++type HeadersInit = Iterable<readonly [string, string]> | Record<string, string> | Headers
++
++declare class Headers {
++  constructor(init?: HeadersInit)
++  append(name: string, value: string): void
++  delete(name: string): void
++  get(name: string): string | null
++  getSetCookie(): string[]
++  has(name: string): boolean
++  set(name: string, value: string): void
++  forEach(callback: (value: string, key: string, parent: Headers) => void, thisArg?: unknown): void
++  entries(): IterableIterator<[string, string]>
++  keys(): IterableIterator<string>
++  values(): IterableIterator<string>
++  [Symbol.iterator](): IterableIterator<[string, string]>
++}
++
++type BodyInit = string | Blob | BufferSource | FormData | URLSearchParams | ReadableStream<Uint8Array>
++type RequestRedirect = 'follow' | 'error' | 'manual'
++
++interface RequestInit {
++  method?: string
++  headers?: HeadersInit
++  body?: BodyInit | null
+   signal?: AbortSignal | null
++  redirect?: RequestRedirect
++  timeout?: number
++  maxSize?: number
++  duplex?: 'half'
++}
++
++interface FetchInit extends RequestInit {}
++
++declare class Request {
++  constructor(input: string | URL | Request, init?: RequestInit)
++  readonly url: string
++  readonly method: string
++  readonly headers: Headers
++  readonly signal: AbortSignal
++  readonly redirect: RequestRedirect
++  readonly cache: 'default'
++  readonly credentials: 'same-origin'
++  readonly destination: ''
++  readonly integrity: string
++  readonly keepalive: boolean
++  readonly mode: 'cors'
++  readonly referrer: string
++  readonly referrerPolicy: string
++  readonly duplex: 'half'
++  readonly body: ReadableStream<Uint8Array> | null
++  readonly bodyUsed: boolean
++  clone(): Request
++  arrayBuffer(): Promise<ArrayBuffer>
++  blob(): Promise<Blob>
++  bytes(): Promise<Uint8Array>
++  formData(): Promise<FormData>
++  json(): Promise<unknown>
++  text(): Promise<string>
++}
++
++interface ResponseInit {
++  status?: number
++  statusText?: string
++  headers?: HeadersInit
++}
++
++declare class Response {
++  constructor(body?: BodyInit | null, init?: ResponseInit)
++  static error(): Response
++  static redirect(url: string | URL, status?: 301 | 302 | 303 | 307 | 308): Response
++  static json(data: unknown, init?: ResponseInit): Response
++  readonly type: 'default' | 'error'
++  readonly url: string
++  readonly redirected: boolean
++  readonly status: number
++  readonly ok: boolean
++  readonly statusText: string
++  readonly headers: Headers
++  readonly body: ReadableStream<Uint8Array> | null
++  readonly bodyUsed: boolean
++  clone(): Response
++  arrayBuffer(): Promise<ArrayBuffer>
++  blob(): Promise<Blob>
++  bytes(): Promise<Uint8Array>
++  formData(): Promise<FormData>
++  json(): Promise<unknown>
++  text(): Promise<string>
++}
++
++type FetchResponse = Response
++
++declare function fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>
++)ts" R"ts(
++interface QueuingStrategy<T = any> {
++  highWaterMark?: number
++  size?: (chunk: T) => number
++}
++
++declare class CountQueuingStrategy {
++  constructor(init: { highWaterMark: number })
++  readonly highWaterMark: number
++  readonly size: (chunk: unknown) => 1
++}
++
++declare class ByteLengthQueuingStrategy {
++  constructor(init: { highWaterMark: number })
++  readonly highWaterMark: number
++  readonly size: (chunk: ArrayBufferView) => number
++}
++
++interface UnderlyingSource<R = any> {
++  type?: 'bytes'
++  start?(controller: ReadableStreamDefaultController<R>): void | PromiseLike<void>
++  pull?(controller: ReadableStreamDefaultController<R>): void | PromiseLike<void>
++  cancel?(reason?: unknown): void | PromiseLike<void>
++}
++
++declare class ReadableStreamDefaultController<R = any> {
++  private constructor()
++  readonly desiredSize: number | null
++  readonly byobRequest: null
++  close(): void
++  enqueue(chunk: R): void
++  error(error?: unknown): void
++}
++
++type ReadableStreamReadResult<T> = { done: false, value: T } | { done: true, value: undefined }
++
++declare class ReadableStreamDefaultReader<R = any> {
++  constructor(stream: ReadableStream<R>)
++  readonly closed: Promise<void>
++  read(): Promise<ReadableStreamReadResult<R>>
++  releaseLock(): void
++  cancel(reason?: unknown): Promise<void>
++}
++
++interface StreamPipeOptions {
++  preventClose?: boolean
++  preventAbort?: boolean
++  preventCancel?: boolean
++  signal?: AbortSignal
++}
++
++interface ReadableWritablePair<R = any, W = any> {
++  readable: ReadableStream<R>
++  writable: WritableStream<W>
++}
++
++declare class ReadableStream<R = any> {
++  constructor(source?: UnderlyingSource<R>, strategy?: QueuingStrategy<R>)
++  static from<T>(iterable: Iterable<T | PromiseLike<T>> | AsyncIterable<T>): ReadableStream<T>
++  readonly locked: boolean
++  cancel(reason?: unknown): Promise<void>
++  getReader(): ReadableStreamDefaultReader<R>
++  pipeThrough<T>(transform: ReadableWritablePair<T, R>, options?: StreamPipeOptions): ReadableStream<T>
++  pipeTo(destination: WritableStream<R>, options?: StreamPipeOptions): Promise<void>
++  tee(): [ReadableStream<R>, ReadableStream<R>]
++  values(options?: { preventCancel?: boolean }): AsyncIterableIterator<R>
++  [Symbol.asyncIterator](options?: { preventCancel?: boolean }): AsyncIterableIterator<R>
++}
++
++interface UnderlyingSink<W = any> {
++  start?(controller: WritableStreamDefaultController): void | PromiseLike<void>
++  write?(chunk: W, controller: WritableStreamDefaultController): void | PromiseLike<void>
++  close?(): void | PromiseLike<void>
++  abort?(reason?: unknown): void | PromiseLike<void>
++}
++
++declare class WritableStreamDefaultController {
++  private constructor()
++  readonly signal: AbortSignal
++  error(error?: unknown): void
++}
++
++declare class WritableStreamDefaultWriter<W = any> {
++  constructor(stream: WritableStream<W>)
++  readonly closed: Promise<void>
++  readonly ready: Promise<void>
++  readonly desiredSize: number | null
++  write(chunk?: W): Promise<void>
++  close(): Promise<void>
++  abort(reason?: unknown): Promise<void>
++  releaseLock(): void
++}
++
++declare class WritableStream<W = any> {
++  constructor(sink?: UnderlyingSink<W>, strategy?: QueuingStrategy<W>)
++  readonly locked: boolean
++  abort(reason?: unknown): Promise<void>
++  close(): Promise<void>
++  getWriter(): WritableStreamDefaultWriter<W>
++}
++
++interface Transformer<I = any, O = any> {
++  start?(controller: TransformStreamDefaultController<O>): void | PromiseLike<void>
++  transform?(chunk: I, controller: TransformStreamDefaultController<O>): void | PromiseLike<void>
++  flush?(controller: TransformStreamDefaultController<O>): void | PromiseLike<void>
++  cancel?(reason?: unknown): void | PromiseLike<void>
++}
++
++declare class TransformStreamDefaultController<O = any> {
++  private constructor()
++  readonly desiredSize: number | null
++  enqueue(chunk?: O): void
++  error(reason?: unknown): void
++  terminate(): void
++}
++
++declare class TransformStream<I = any, O = any> {
++  constructor(
++    transformer?: Transformer<I, O>,
++    writableStrategy?: QueuingStrategy<I>,
++    readableStrategy?: QueuingStrategy<O>,
++  )
++  readonly readable: ReadableStream<O>
++  readonly writable: WritableStream<I>
++}
++
++declare class TextDecoderStream {
++  constructor(label?: string, options?: { fatal?: boolean, ignoreBOM?: boolean })
++  readonly encoding: 'utf-8'
++  readonly fatal: boolean
++  readonly ignoreBOM: boolean
++  readonly readable: ReadableStream<string>
++  readonly writable: WritableStream<BufferSource>
++}
++
++declare class TextEncoderStream {
++  constructor()
++  readonly encoding: 'utf-8'
++  readonly readable: ReadableStream<Uint8Array>
++  readonly writable: WritableStream<string>
+ }
+ )ts");
+ 
++constexpr auto kReadBuffer = qint64(1024 * 1024);
++constexpr auto kMaxChunk = qint64(256 * 1024);
++constexpr auto kMaxRedirects = 20;
++
++enum class FetchOp {
++	Start,
++	Read,
++	Cancel,
++};
++
++[[nodiscard]] bool RedirectStatus(int status) {
++	return (status == 301)
++		|| (status == 302)
++		|| (status == 303)
++		|| (status == 305)
++		|| (status == 307)
++		|| (status == 308);
++}
++
++[[nodiscard]] bool TransportError(QNetworkReply::NetworkError error) {
++	const auto code = int(error);
++	return code && (code < 200 || (code >= 300 && code < 400));
++}
++
++[[nodiscard]] QByteArray HeaderBytes(const QString &text) {
++	for (const auto ch : text) {
++		if (ch.unicode() > 255) {
++			return text.toUtf8();
++		}
++	}
++	return text.toLatin1();
++}
++
++[[nodiscard]] std::optional<qint64> ReadLimit(
++		JSContext *ctx,
++		JSValueConst value,
++		const char *name,
++		const char *unit) {
++	auto number = double();
++	if (!JS_IsNumber(value)
++		|| JS_ToFloat64(ctx, &number, value)
++		|| number < 0.
++		|| !std::isfinite(number)) {
++		JS_ThrowTypeError(
++			ctx,
++			"fetch: %s is a number of %s, 0 for no limit",
++			name,
++			unit);
++		return std::nullopt;
++	}
++	return qint64(std::min(number, 9007199254740991.));
++}
++
++class FetchClient final : public base::has_weak_ptr {
++public:
++	using Allows = Fn<bool(const std::string &host)>;
++
++	FetchClient(not_null<Instance*> owner, Allows allows);
++	~FetchClient();
++
++	[[nodiscard]] int start(
++		FetchRequest request,
++		Fn<void(FetchHead)> head,
++		Fn<void(FetchError)> fail);
++	void read(int id, bool all, Fn<void(FetchChunk)> done);
++	void cancel(int id);
++
++private:
++	struct Transfer {
++		QPointer<QNetworkReply> reply;
++		QString url;
++		QUrl current;
++		QByteArray method;
++		std::vector<std::pair<QByteArray, QByteArray>> headers;
++		QByteArray body;
++		int hops = 0;
++		qint64 maxSize = 0;
++		qint64 timeout = 0;
++		bool follow = true;
++		bool redirectError = false;
++		Fn<void(FetchHead)> head;
++		Fn<void(FetchError)> fail;
++		Fn<void(FetchChunk)> waiting;
++		QByteArray collected;
++		bool all = false;
++		bool headDone = false;
++		bool finished = false;
++		bool redirected = false;
++		bool large = false;
++		std::optional<FetchError> error;
++	};
++
++	[[nodiscard]] Transfer *find(int id) const;
++	void send(int id);
++	void redirect(int id);
++	void refuse(int id, FetchError error);
++	void progress(int id, qint64 received);
++	void arrived(int id);
++	void finish(int id);
++	[[nodiscard]] bool deliverHead(int id);
++	void pump(int id);
++	void erase(int id);
++	[[nodiscard]] FetchError failure(const Transfer &transfer) const;
++
++	const not_null<Instance*> _owner;
++	const Allows _allows;
++	std::unique_ptr<QNetworkAccessManager> _network;
++	std::map<int, std::unique_ptr<Transfer>> _transfers;
++	int _next = 0;
++
++};
++
++[[nodiscard]] std::map<Instance*, FetchClient*> &Clients() {
++	static auto result = std::map<Instance*, FetchClient*>();
++	return result;
++}
++
++FetchClient::FetchClient(not_null<Instance*> owner, Allows allows)
++: _owner(owner)
++, _allows(std::move(allows)) {
++}
++
++FetchClient::~FetchClient() {
++	Clients().erase(_owner.get());
++	for (const auto &[id, transfer] : _transfers) {
++		if (const auto reply = transfer->reply.data()) {
++			reply->disconnect();
++			reply->abort();
++		}
++	}
++	if (_network) {
++		_network.release()->deleteLater();
++	}
++}
++
++int FetchClient::start(
++		FetchRequest request,
++		Fn<void(FetchHead)> head,
++		Fn<void(FetchError)> fail) {
++	if (!_network) {
++		_network = std::make_unique<QNetworkAccessManager>();
++	}
++	const auto id = ++_next;
++	auto transfer = std::make_unique<Transfer>();
++	transfer->url = request.url.toString();
++	transfer->current = request.url;
++	transfer->method = request.method;
++	transfer->headers = std::move(request.headers);
++	transfer->body = std::move(request.body);
++	transfer->maxSize = request.maxSize;
++	transfer->timeout = request.timeout;
++	transfer->follow = request.follow;
++	transfer->redirectError = request.redirectError;
++	transfer->head = std::move(head);
++	transfer->fail = std::move(fail);
++	_transfers.emplace(id, std::move(transfer));
++	send(id);
++	return id;
++}
++
++void FetchClient::send(int id) {
++	const auto transfer = find(id);
++	if (!transfer) {
++		return;
++	}
++	auto prepared = QNetworkRequest(transfer->current);
++	for (const auto &[name, value] : transfer->headers) {
++		prepared.setRawHeader(name, value);
++	}
++	prepared.setAttribute(
++		QNetworkRequest::RedirectPolicyAttribute,
++		QNetworkRequest::ManualRedirectPolicy);
++	prepared.setTransferTimeout(std::chrono::milliseconds(std::min(
++		transfer->timeout,
++		qint64(std::numeric_limits<int>::max()))));
++	const auto reply = _network->sendCustomRequest(
++		prepared,
++		transfer->method,
++		transfer->body);
++	reply->setReadBufferSize(kReadBuffer);
++	transfer->reply = reply;
++	QObject::connect(reply, &QNetworkReply::metaDataChanged, reply, [=] {
++		arrived(id);
++	});
++	QObject::connect(reply, &QNetworkReply::readyRead, reply, [=] {
++		arrived(id);
++	});
++	QObject::connect(reply, &QNetworkReply::downloadProgress, reply, [=](
++			qint64 received,
++			qint64 total) {
++		progress(id, received);
++	});
++	QObject::connect(reply, &QNetworkReply::finished, reply, [=] {
++		finish(id);
++	});
++}
++
++void FetchClient::read(int id, bool all, Fn<void(FetchChunk)> done) {
++	const auto transfer = find(id);
++	if (!transfer || !transfer->headDone || transfer->waiting) {
++		crl::on_main(this, [=] {
++			done({ .error = FetchError{
++				u"fetch: the body was already read or cancelled"_q,
++			} });
++		});
++		return;
++	}
++	transfer->all = all;
++	transfer->waiting = std::move(done);
++	crl::on_main(this, [=] {
++		pump(id);
++	});
++}
++
++void FetchClient::cancel(int id) {
++	const auto i = _transfers.find(id);
++	if (i == end(_transfers)) {
++		return;
++	}
++	auto transfer = std::move(i->second);
++	_transfers.erase(i);
++	if (const auto reply = transfer->reply.data()) {
++		reply->disconnect();
++		reply->abort();
++		reply->deleteLater();
++	}
++	auto fail = std::move(transfer->fail);
++	auto waiting = std::move(transfer->waiting);
++	if (fail || waiting) {
++		crl::on_main(this, [=] {
++			const auto error = FetchError{ u"fetch: aborted"_q };
++			if (fail) {
++				fail(error);
++			}
++			if (waiting) {
++				waiting({ .error = error });
++			}
++		});
++	}
++}
++
++FetchClient::Transfer *FetchClient::find(int id) const {
++	const auto i = _transfers.find(id);
++	return (i != end(_transfers)) ? i->second.get() : nullptr;
++}
++
++void FetchClient::refuse(int id, FetchError error) {
++	const auto transfer = find(id);
++	if (!transfer) {
++		return;
++	}
++	auto fail = base::take(transfer->fail);
++	erase(id);
++	if (fail) {
++		fail(std::move(error));
++	}
++}
++
++void FetchClient::redirect(int id) {
++	const auto transfer = find(id);
++	const auto reply = transfer ? transfer->reply.data() : nullptr;
++	if (!reply) {
++		return;
++	}
++	const auto status = reply->attribute(
++		QNetworkRequest::HttpStatusCodeAttribute).toInt();
++	const auto from = reply->url();
++	const auto target = from.resolved(
++		QUrl(QString::fromLatin1(reply->rawHeader("Location"))));
++	reply->disconnect();
++	reply->abort();
++	reply->deleteLater();
++	transfer->reply = nullptr;
++	const auto scheme = target.scheme().toLower();
++	const auto host = target.host().toLower();
++	if (!target.isValid()
++		|| (scheme != u"http"_q && scheme != u"https"_q)
++		|| host.isEmpty()) {
++		refuse(id, { u"fetch: the redirect to %1 is not http or https"_q.arg(
++			target.toString()) });
++		return;
++	} else if (from.scheme().toLower() == u"https"_q && scheme == u"http"_q) {
++		refuse(id, { u"fetch: the redirect from https to %1 is refused"_q.arg(
++			target.toString()) });
++		return;
++	} else if (!_allows(host.toStdString())) {
++		refuse(id, {
++			u"fetch: the redirect to %1 needs the grant fetch(%2)"_q.arg(
++				target.toString(),
++				host),
++			u"fetch(%1)"_q.arg(host),
++		});
++		return;
++	} else if (++transfer->hops > kMaxRedirects) {
++		refuse(id, { u"fetch: %1 redirects too many times"_q.arg(
++			transfer->url) });
++		return;
++	}
++	const auto drop = [&](std::initializer_list<const char*> names) {
++		transfer->headers.erase(ranges::remove_if(
++			transfer->headers,
++			[&](const auto &pair) {
++				const auto lower = pair.first.toLower();
++				return ranges::any_of(names, [&](const char *name) {
++					return lower == name;
++				});
++			}), end(transfer->headers));
++	};
++	const auto post = (transfer->method == "POST");
++	const auto keep = (transfer->method == "GET")
++		|| (transfer->method == "HEAD");
++	if (((status == 301 || status == 302) && post)
++		|| (status == 303 && !keep)) {
++		transfer->method = "GET";
++		transfer->body = QByteArray();
++		drop({
++			"content-type",
++			"content-length",
++			"content-encoding",
++			"content-language",
++			"content-location",
++		});
++	}
++	const auto port = [](const QUrl &url) {
++		return url.port(url.scheme().toLower() == u"https"_q ? 443 : 80);
++	};
++	if (from.scheme().toLower() != scheme
++		|| from.host().toLower() != host
++		|| port(from) != port(target)) {
++		drop({ "authorization", "cookie", "proxy-authorization" });
++	}
++	transfer->current = target;
++	transfer->redirected = true;
++	send(id);
++}
++
++void FetchClient::progress(int id, qint64 received) {
++	const auto transfer = find(id);
++	const auto reply = transfer ? transfer->reply.data() : nullptr;
++	if (reply
++		&& !transfer->large
++		&& transfer->maxSize > 0
++		&& received > transfer->maxSize) {
++		transfer->large = true;
++		reply->abort();
++	}
++}
++
++void FetchClient::arrived(int id) {
++	const auto transfer = find(id);
++	const auto reply = transfer ? transfer->reply.data() : nullptr;
++	if (!reply || transfer->finished) {
++		return;
++	} else if (!transfer->headDone) {
++		const auto status = reply->attribute(
++			QNetworkRequest::HttpStatusCodeAttribute).toInt();
++		if (!status) {
++			return;
++		} else if (transfer->follow
++			&& RedirectStatus(status)
++			&& reply->hasRawHeader("Location")) {
++			redirect(id);
++			return;
++		} else if (!deliverHead(id)) {
++			return;
++		}
++	}
++	pump(id);
++}
++
++void FetchClient::finish(int id) {
++	const auto transfer = find(id);
++	const auto reply = transfer ? transfer->reply.data() : nullptr;
++	if (!reply) {
++		return;
++	}
++	const auto status = reply->attribute(
++		QNetworkRequest::HttpStatusCodeAttribute).toInt();
++	if (!transfer->headDone
++		&& transfer->follow
++		&& RedirectStatus(status)
++		&& reply->hasRawHeader("Location")
++		&& !TransportError(reply->error())) {
++		redirect(id);
++		return;
++	}
++	transfer->finished = true;
++	if (transfer->large
++		|| TransportError(reply->error())
++		|| !status) {
++		transfer->error = failure(*transfer);
++	}
++	if (!transfer->headDone) {
++		if (transfer->error) {
++			auto fail = base::take(transfer->fail);
++			const auto error = *transfer->error;
++			erase(id);
++			if (fail) {
++				fail(error);
++			}
++			return;
++		} else if (!deliverHead(id)) {
++			return;
++		}
++	}
++	if (const auto still = find(id); still && still->error) {
++		if (const auto stale = still->reply.data()) {
++			stale->disconnect();
++			stale->deleteLater();
++		}
++		still->reply = nullptr;
++		still->collected = QByteArray();
++	}
++	pump(id);
++}
++
++bool FetchClient::deliverHead(int id) {
++	const auto transfer = find(id);
++	const auto reply = transfer ? transfer->reply.data() : nullptr;
++	if (!reply) {
++		return false;
++	}
++	const auto status = reply->attribute(
++		QNetworkRequest::HttpStatusCodeAttribute).toInt();
++	if (transfer->redirectError
++		&& RedirectStatus(status)
++		&& reply->hasRawHeader("Location")) {
++		auto fail = base::take(transfer->fail);
++		const auto url = transfer->url;
++		erase(id);
++		if (fail) {
++			fail({ u"fetch: %1 redirects, and redirect is 'error'"_q.arg(url) });
++		}
++		return false;
++	} else if (transfer->maxSize > 0) {
++		auto known = false;
++		const auto length = reply->header(
++			QNetworkRequest::ContentLengthHeader).toLongLong(&known);
++		if (known && length > transfer->maxSize) {
++			transfer->large = true;
++			auto fail = base::take(transfer->fail);
++			const auto error = failure(*transfer);
++			erase(id);
++			if (fail) {
++				fail(error);
++			}
++			return false;
++		}
++	}
++	auto head = FetchHead{
++		.status = status,
++		.statusText = reply->attribute(
++			QNetworkRequest::HttpReasonPhraseAttribute).toString(),
++		.url = reply->url().toString(),
++		.redirected = transfer->redirected,
++	};
++	for (const auto &pair : reply->rawHeaderPairs()) {
++		head.headers.push_back(pair);
++	}
++	transfer->headDone = true;
++	transfer->fail = nullptr;
++	auto callback = base::take(transfer->head);
++	const auto weak = base::make_weak(this);
++	if (callback) {
++		callback(std::move(head));
++	}
++	return weak && find(id);
++}
++
++void FetchClient::pump(int id) {
++	const auto transfer = find(id);
++	if (!transfer || !transfer->headDone || !transfer->waiting) {
++		return;
++	}
++	const auto reply = transfer->reply.data();
++	auto chunk = FetchChunk();
++	if (transfer->error) {
++		chunk.error = transfer->error;
++	} else if (transfer->all) {
++		if (reply) {
++			transfer->collected += reply->readAll();
++		}
++		if (!transfer->finished) {
++			return;
++		}
++		chunk.bytes = base::take(transfer->collected);
++		chunk.done = true;
++	} else if (reply && reply->bytesAvailable() > 0) {
++		chunk.bytes = reply->read(kMaxChunk);
++	} else if (!transfer->finished) {
++		return;
++	} else {
++		chunk.done = true;
++	}
++	auto done = base::take(transfer->waiting);
++	if (chunk.done || chunk.error) {
++		erase(id);
++	}
++	done(std::move(chunk));
++}
++
++void FetchClient::erase(int id) {
++	const auto i = _transfers.find(id);
++	if (i == end(_transfers)) {
++		return;
++	}
++	if (const auto reply = i->second->reply.data()) {
++		reply->disconnect();
++		if (!reply->isFinished()) {
++			reply->abort();
++		}
++		reply->deleteLater();
++	}
++	_transfers.erase(i);
++}
++
++FetchError FetchClient::failure(const Transfer &transfer) const {
++	const auto reply = transfer.reply.data();
++	if (transfer.large) {
++		return {
++			u"fetch: the response is over %1 bytes"_q.arg(transfer.maxSize),
++		};
++	} else if (reply
++		&& reply->error() == QNetworkReply::OperationCanceledError
++		&& transfer.timeout > 0) {
++		return {
++			u"fetch: no data for %1 ms"_q.arg(transfer.timeout),
++		};
++	}
++	return {
++		u"fetch failed: "_q
++			+ (reply ? reply->errorString() : u"fetch: the request is gone"_q),
++	};
++}
++
++[[nodiscard]] FetchClient *FindClient(not_null<Instance*> instance) {
++	const auto &all = Clients();
++	const auto i = all.find(instance.get());
++	return (i != end(all)) ? i->second : nullptr;
++}
++
++[[nodiscard]] not_null<FetchClient*> ClientOf(not_null<Instance*> instance) {
++	if (const auto found = FindClient(instance)) {
++		return found;
++	}
++	const auto weak = base::make_weak(instance.get());
++	const auto result = ScriptLifetime(instance).make_state<FetchClient>(
++		instance,
++		[=](const std::string &host) {
++			const auto strong = weak.get();
++			return strong
++				&& strong->permissions().allows(Capability::Fetch, host);
++		});
++	Clients().emplace(instance.get(), result);
++	return result;
++}
++
++[[nodiscard]] std::optional<int> ReadId(
++		JSContext *ctx,
++		int argc,
++		JSValueConst *argv) {
++	auto id = int32_t();
++	if (argc < 1 || !JS_IsNumber(argv[0]) || JS_ToInt32(ctx, &id, argv[0])) {
++		JS_ThrowTypeError(ctx, "fetch: a body needs its id");
++		return std::nullopt;
++	}
++	return id;
++}
++
++JSValue NativeFetch(
++		JSContext *ctx,
++		JSValueConst self,
++		int argc,
++		JSValueConst *argv,
++		int magic) {
++	const auto instance = Instance::From(ctx);
++	if (!instance) {
++		return JS_ThrowInternalError(ctx, "the script was stopped");
++	}
++	switch (FetchOp(magic)) {
++	case FetchOp::Start: {
++		auto request = ReadFetchRequest(ctx, argc, argv);
++		if (!request) {
++			return JS_EXCEPTION;
++		} else if (const auto refusal = FetchRefusal(instance, request->url)) {
++			return ThrowTeleError(
++				ctx,
++				"not-granted",
++				refusal->message,
++				refusal->grant);
++		}
++		auto made = NewPending(ctx);
++		if (JS_IsException(made.second)) {
++			return made.second;
++		}
++		const auto pending = made.first;
++		const auto id = FetchStart(instance, std::move(*request), [=](
++				FetchHead head) {
++			Resolve(pending, [=](JSContext *ctx) {
++				return MakeFetchHead(ctx, head);
++			});
++		}, [=](FetchError error) {
++			RejectWith(pending, [=](JSContext *ctx) {
++				return MakeFetchError(ctx, error);
++			});
++		});
++		auto result = JS_NewObject(ctx);
++		JS_SetPropertyStr(ctx, result, "id", JS_NewInt32(ctx, id));
++		JS_SetPropertyStr(ctx, result, "head", made.second);
++		return result;
++	}
++	case FetchOp::Read: {
++		const auto id = ReadId(ctx, argc, argv);
++		if (!id) {
++			return JS_EXCEPTION;
++		}
++		const auto all = (argc > 1) && (JS_ToBool(ctx, argv[1]) > 0);
++		auto made = NewPending(ctx);
++		if (JS_IsException(made.second)) {
++			return made.second;
++		}
++		const auto pending = made.first;
++		FetchRead(instance, *id, all, [=](FetchChunk chunk) {
++			if (chunk.error) {
++				RejectWith(pending, [=](JSContext *ctx) {
++					return MakeFetchError(ctx, *chunk.error);
++				});
++			} else {
++				Resolve(pending, [=](JSContext *ctx) {
++					return MakeFetchChunk(ctx, chunk, all);
++				});
++			}
++		});
++		return made.second;
++	}
++	case FetchOp::Cancel: {
++		const auto id = ReadId(ctx, argc, argv);
++		if (!id) {
++			return JS_EXCEPTION;
++		}
++		FetchCancel(instance, *id);
++		return JS_UNDEFINED;
++	}
++	}
++	return JS_UNDEFINED;
++}
++
+ } // namespace
+ 
++std::optional<FetchRequest> ReadFetchRequest(
++		JSContext *ctx,
++		int argc,
++		JSValueConst *argv) {
++	const auto arg = [&](int index) -> JSValueConst {
++		return (index < argc) ? argv[index] : JS_UNDEFINED;
++	};
++	if (!JS_IsString(arg(0))) {
++		JS_ThrowTypeError(ctx, "fetch needs a url string");
++		return std::nullopt;
++	}
++	auto result = FetchRequest();
++	result.url = QUrl(FromStd(ToStd(ctx, arg(0))));
++	const auto scheme = result.url.scheme().toLower();
++	if (!result.url.isValid()
++		|| (scheme != u"http"_q && scheme != u"https"_q)
++		|| result.url.host().isEmpty()) {
++		JS_ThrowTypeError(ctx, "fetch only takes http and https urls");
++		return std::nullopt;
++	}
++	result.method = JS_IsString(arg(1))
++		? QByteArray::fromStdString(ToStd(ctx, arg(1))).toUpper()
++		: QByteArray("GET");
++	if (JS_IsArray(arg(2))) {
++		auto length = int64_t();
++		if (JS_GetLength(ctx, arg(2), &length)) {
++			return std::nullopt;
++		}
++		for (auto i = int64_t(); i != length; ++i) {
++			auto pair = JS_GetPropertyInt64(ctx, arg(2), i);
++			auto name = JS_GetPropertyUint32(ctx, pair, 0);
++			auto value = JS_GetPropertyUint32(ctx, pair, 1);
++			if (JS_IsString(name) && JS_IsString(value)) {
++				result.headers.emplace_back(
++					HeaderBytes(FromStd(ToStd(ctx, name))),
++					HeaderBytes(FromStd(ToStd(ctx, value))));
++			}
++			JS_FreeValue(ctx, value);
++			JS_FreeValue(ctx, name);
++			JS_FreeValue(ctx, pair);
++		}
++	}
++	if (!JS_IsUndefined(arg(3)) && !JS_IsNull(arg(3))) {
++		auto bytes = BytesFrom(ctx, arg(3));
++		if (!bytes) {
++			JS_ThrowTypeError(ctx, "fetch: the body must be bytes");
++			return std::nullopt;
++		}
++		result.body = std::move(*bytes);
++	}
++	const auto timeout = ReadLimit(ctx, arg(4), "timeout", "milliseconds");
++	const auto maxSize = timeout
++		? ReadLimit(ctx, arg(5), "maxSize", "bytes")
++		: std::nullopt;
++	if (!maxSize) {
++		return std::nullopt;
++	}
++	result.timeout = *timeout;
++	result.maxSize = *maxSize;
++	const auto redirect = JS_IsString(arg(6))
++		? ToStd(ctx, arg(6))
++		: std::string("follow");
++	if (redirect != "follow" && redirect != "error" && redirect != "manual") {
++		JS_ThrowTypeError(
++			ctx,
++			"fetch: redirect is 'follow', 'error' or 'manual'");
++		return std::nullopt;
++	}
++	result.follow = (redirect == "follow");
++	result.redirectError = (redirect == "error");
++	return result;
++}
++
++std::optional<FetchError> FetchRefusal(
++		not_null<Instance*> instance,
++		const QUrl &url) {
++	const auto host = url.host().toLower().toStdString();
++	if (instance->permissions().allows(Capability::Fetch, host)) {
++		return std::nullopt;
++	}
++	const auto grant = GrantText(Capability::Fetch, host);
++	return FetchError{
++		u"%1 needs the grant '%2'"_q.arg(u"fetch(%1)"_q.arg(url.toString()), grant),
++		grant,
++	};
++}
++
++JSValue MakeFetchHead(JSContext *ctx, const FetchHead &head) {
++	auto result = JS_NewObject(ctx);
++	JS_SetPropertyStr(ctx, result, "status", JS_NewInt32(ctx, head.status));
++	JS_SetPropertyStr(ctx, result, "statusText", NewString(ctx, head.statusText));
++	JS_SetPropertyStr(ctx, result, "url", NewString(ctx, head.url));
++	JS_SetPropertyStr(
++		ctx,
++		result,
++		"redirected",
++		JS_NewBool(ctx, head.redirected));
++	auto headers = JS_NewArray(ctx);
++	auto index = uint32_t();
++	for (const auto &[name, value] : head.headers) {
++		auto pair = JS_NewArray(ctx);
++		JS_SetPropertyUint32(
++			ctx,
++			pair,
++			0,
++			NewString(ctx, QString::fromLatin1(name)));
++		JS_SetPropertyUint32(
++			ctx,
++			pair,
++			1,
++			NewString(ctx, QString::fromLatin1(value)));
++		JS_SetPropertyUint32(ctx, headers, index++, pair);
++	}
++	JS_SetPropertyStr(ctx, result, "headers", headers);
++	return result;
++}
++
++JSValue MakeFetchError(JSContext *ctx, const FetchError &error) {
++	if (!error.grant.isEmpty()) {
++		return MakeTeleError(ctx, "not-granted", error.message, error.grant);
++	}
++	JS_ThrowTypeError(ctx, "%s", error.message.toUtf8().constData());
++	return JS_GetException(ctx);
++}
++
++JSValue MakeFetchChunk(JSContext *ctx, const FetchChunk &chunk, bool all) {
++	return (chunk.done && !all) ? JS_NULL : NewBytes(ctx, chunk.bytes);
++}
++
++int FetchStart(
++		not_null<Instance*> instance,
++		FetchRequest request,
++		Fn<void(FetchHead)> head,
++		Fn<void(FetchError)> fail) {
++	return ClientOf(instance)->start(
++		std::move(request),
++		std::move(head),
++		std::move(fail));
++}
++
++void FetchRead(
++		not_null<Instance*> instance,
++		int id,
++		bool all,
++		Fn<void(FetchChunk)> done) {
++	if (const auto client = FindClient(instance)) {
++		client->read(id, all, std::move(done));
++	} else {
++		crl::on_main([=] {
++			done({ .error = FetchError{ u"fetch: the script was stopped"_q } });
++		});
++	}
++}
++
++void FetchCancel(not_null<Instance*> instance, int id) {
++	if (const auto client = FindClient(instance)) {
++		client->cancel(id);
++	}
++}
++
+ void AddWebNatives(JSContext *ctx, JSValueConst natives) {
++	AddNatives(ctx, natives, {
++		{ "fetchStart", NativeFetch, 7, int(FetchOp::Start) },
++		{ "fetchRead", NativeFetch, 2, int(FetchOp::Read) },
++		{ "fetchCancel", NativeFetch, 1, int(FetchOp::Cancel) },
++	});
+ }
+ 
+ std::string_view WebTypings() {
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_web.h b/Telegram/SourceFiles/tele/scripting/tele_script_web.h
+index c93d4aa84cccc37b8e2a119626967d11b2175569..6084097339d86789feac7f480253abb056d3cfdb 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_web.h
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_web.h
+@@ -2,10 +2,73 @@
+ 
+ #include "tele/scripting/tele_script_engine.h"
+ 
++#include <QtCore/QUrl>
++
++#include <optional>
+ #include <string_view>
++#include <utility>
++#include <vector>
+ 
+ namespace Tele::Scripting {
+ 
++class Instance;
++
++struct FetchRequest {
++	QUrl url;
++	QByteArray method;
++	std::vector<std::pair<QByteArray, QByteArray>> headers;
++	QByteArray body;
++	qint64 timeout = 0;
++	qint64 maxSize = 0;
++	bool follow = true;
++	bool redirectError = false;
++};
++
++struct FetchHead {
++	int status = 0;
++	QString statusText;
++	QString url;
++	bool redirected = false;
++	std::vector<std::pair<QByteArray, QByteArray>> headers;
++};
++
++struct FetchError {
++	QString message;
++	QString grant;
++};
++
++struct FetchChunk {
++	QByteArray bytes;
++	bool done = false;
++	std::optional<FetchError> error;
++};
++
++[[nodiscard]] std::optional<FetchRequest> ReadFetchRequest(
++	JSContext *ctx,
++	int argc,
++	JSValueConst *argv);
++[[nodiscard]] std::optional<FetchError> FetchRefusal(
++	not_null<Instance*> instance,
++	const QUrl &url);
++[[nodiscard]] JSValue MakeFetchHead(JSContext *ctx, const FetchHead &head);
++[[nodiscard]] JSValue MakeFetchError(JSContext *ctx, const FetchError &error);
++[[nodiscard]] JSValue MakeFetchChunk(
++	JSContext *ctx,
++	const FetchChunk &chunk,
++	bool all);
++
++int FetchStart(
++	not_null<Instance*> instance,
++	FetchRequest request,
++	Fn<void(FetchHead)> head,
++	Fn<void(FetchError)> fail);
++void FetchRead(
++	not_null<Instance*> instance,
++	int id,
++	bool all,
++	Fn<void(FetchChunk)> done);
++void FetchCancel(not_null<Instance*> instance, int id);
++
+ void AddWebNatives(JSContext *ctx, JSValueConst natives);
+ [[nodiscard]] std::string_view WebTypings();
+ 
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_websocket.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_websocket.cpp
+index 183928b0931b5dab20546aee54031b0bec7de3c9..f7d1d902af6db4db5c629fc75a9e089c9647831c 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_websocket.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_websocket.cpp
+@@ -957,8 +957,13 @@ interface WebSocketEventMap {
+ 
+ type WebSocketBinaryType = 'arraybuffer'
+ 
++interface WebSocketOptions {
++  signal?: AbortSignal | null
++}
++
+ declare class WebSocket extends EventTarget {
+-  constructor(url: string | URL, protocols?: string | string[])
++  constructor(url: string | URL, protocols?: string | string[], options?: WebSocketOptions)
++  constructor(url: string | URL, options: WebSocketOptions & { protocols?: string | string[] })
+   static readonly CONNECTING: 0
+   static readonly OPEN: 1
+   static readonly CLOSING: 2
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_worker.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_worker.cpp
+index 49f5058e07ec6c5f9a91653a06c4df90011d2dce..cdcb0aa947876df4909b3c397b68bf7d2cd417cf 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_worker.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_worker.cpp
+@@ -4,6 +4,7 @@
+ #include "tele/scripting/tele_script_instance.h"
+ #include "tele/scripting/tele_script_intl.h"
+ #include "tele/scripting/tele_script_native.h"
++#include "tele/scripting/tele_script_web.h"
+ 
+ #include <QtCore/QDir>
+ #include <QtCore/QFile>
+@@ -92,6 +93,9 @@ struct Scope {
+ 	bool closing = false;
+ 	bool ready = false;
+ 	std::vector<QByteArray> held;
++	std::map<int, std::pair<JSValue, JSValue>> promises;
++	int nextPromise = 0;
++	int nextFetch = 0;
+ };
+ 
+ struct Located {
+@@ -135,6 +139,7 @@ public:
+ 	Host(const Host &) = delete;
+ 	Host &operator=(const Host &) = delete;
+ 
++	[[nodiscard]] int id() const;
+ 	[[nodiscard]] const void *owner() const;
+ 	[[nodiscard]] base::weak_ptr<Instance> instance() const;
+ 	[[nodiscard]] int listener() const;
+@@ -148,6 +153,12 @@ public:
+ 	void report(JSValueConst error);
+ 	void ready();
+ 
++	[[nodiscard]] std::pair<int, JSValue> newPromise(JSContext *ctx);
++	[[nodiscard]] int fetchStart(int key, FetchRequest request);
++	void fetchRead(int fetchId, int key, bool all);
++	void fetchCancel(int fetchId);
++	void settle(int key, bool ok, Fn<JSValue(JSContext*)> value);
++
+ private:
+ 	template <typename Callback>
+ 	void queue(Callback &&callback) {
+@@ -242,6 +253,31 @@ JSValue NativeScope(
+ 	return result;
+ }
+ 
++[[nodiscard]] std::map<int, std::map<int, int>> &Proxied() {
++	static auto result = std::map<int, std::map<int, int>>();
++	return result;
++}
++
++int TakeProxied(int hostId, int fetchId, bool keep) {
++	auto &all = Proxied();
++	const auto i = all.find(hostId);
++	if (i == end(all)) {
++		return 0;
++	}
++	const auto j = i->second.find(fetchId);
++	if (j == end(i->second)) {
++		return 0;
++	}
++	const auto result = j->second;
++	if (!keep) {
++		i->second.erase(j);
++		if (i->second.empty()) {
++			all.erase(i);
++		}
++	}
++	return result;
++}
++
+ [[nodiscard]] int NextId() {
+ 	static auto result = 0;
+ 	return ++result;
+@@ -265,9 +301,130 @@ void Remove(int id, bool forget) {
+ 	if (forget) {
+ 		ForgetKept(host->instance(), host->listener());
+ 	}
++	auto &proxied = Proxied();
++	if (const auto j = proxied.find(id); j != end(proxied)) {
++		const auto fetches = std::move(j->second);
++		proxied.erase(j);
++		if (const auto instance = host->instance().get()) {
++			for (const auto &[fetchId, client] : fetches) {
++				FetchCancel(instance, client);
++			}
++		}
++	}
+ 	host = nullptr;
+ }
+ 
++[[nodiscard]] Fn<JSValue(JSContext*)> ErrorValue(FetchError error) {
++	return [=](JSContext *ctx) {
++		return MakeFetchError(ctx, error);
++	};
++}
++
++void ProxyStart(int hostId, int fetchId, int key, FetchRequest request) {
++	const auto host = Find(hostId, nullptr);
++	if (!host) {
++		return;
++	}
++	const auto instance = host->instance().get();
++	if (!instance) {
++		host->settle(key, false, ErrorValue({ u"fetch: the script was stopped"_q }));
++		return;
++	} else if (const auto refusal = FetchRefusal(instance, request.url)) {
++		host->settle(key, false, ErrorValue(*refusal));
++		return;
++	}
++	const auto client = FetchStart(instance, std::move(request), [=](
++			FetchHead head) {
++		if (const auto host = Find(hostId, nullptr)) {
++			host->settle(key, true, [=](JSContext *ctx) {
++				return MakeFetchHead(ctx, head);
++			});
++		}
++	}, [=](FetchError error) {
++		TakeProxied(hostId, fetchId, false);
++		if (const auto host = Find(hostId, nullptr)) {
++			host->settle(key, false, ErrorValue(error));
++		}
++	});
++	Proxied()[hostId][fetchId] = client;
++}
++
++void ProxyRead(int hostId, int fetchId, int key, bool all) {
++	const auto host = Find(hostId, nullptr);
++	if (!host) {
++		return;
++	}
++	const auto instance = host->instance().get();
++	const auto client = TakeProxied(hostId, fetchId, true);
++	if (!instance || !client) {
++		host->settle(key, false, ErrorValue({
++			u"fetch: the body was already read or cancelled"_q,
++		}));
++		return;
++	}
++	FetchRead(instance, client, all, [=](FetchChunk chunk) {
++		if (chunk.done || chunk.error) {
++			TakeProxied(hostId, fetchId, false);
++		}
++		if (const auto host = Find(hostId, nullptr)) {
++			if (chunk.error) {
++				host->settle(key, false, ErrorValue(*chunk.error));
++			} else {
++				host->settle(key, true, [=](JSContext *ctx) {
++					return MakeFetchChunk(ctx, chunk, all);
++				});
++			}
++		}
++	});
++}
++
++void ProxyCancel(int hostId, int fetchId) {
++	const auto host = Find(hostId, nullptr);
++	const auto client = TakeProxied(hostId, fetchId, false);
++	const auto instance = host ? host->instance().get() : nullptr;
++	if (instance && client) {
++		FetchCancel(instance, client);
++	}
++}
++
++JSValue WorkerFetch(
++		JSContext *ctx,
++		JSValueConst self,
++		int argc,
++		JSValueConst *argv,
++		int magic) {
++	const auto host = Current;
++	if (!host) {
++		return JS_ThrowInternalError(ctx, "the worker is gone");
++	} else if (magic == 0) {
++		auto request = ReadFetchRequest(ctx, argc, argv);
++		if (!request) {
++			return JS_EXCEPTION;
++		}
++		auto [key, promise] = host->newPromise(ctx);
++		if (!key) {
++			return promise;
++		}
++		const auto id = host->fetchStart(key, std::move(*request));
++		auto result = JS_NewObject(ctx);
++		JS_SetPropertyStr(ctx, result, "id", JS_NewInt32(ctx, id));
++		JS_SetPropertyStr(ctx, result, "head", promise);
++		return result;
++	}
++	auto id = int32_t();
++	if (argc < 1 || !JS_IsNumber(argv[0]) || JS_ToInt32(ctx, &id, argv[0])) {
++		return JS_ThrowTypeError(ctx, "fetch: a body needs its id");
++	} else if (magic == 2) {
++		host->fetchCancel(id);
++		return JS_UNDEFINED;
++	}
++	auto [key, promise] = host->newPromise(ctx);
++	if (key) {
++		host->fetchRead(id, key, (argc > 1) && (JS_ToBool(ctx, argv[1]) > 0));
++	}
++	return promise;
++}
++
+ void Deliver(int id, Fn<JSValue(JSContext*)> packet, const QString &where) {
+ 	const auto host = Find(id, nullptr);
+ 	if (!host) {
+@@ -364,6 +521,10 @@ Host::~Host() {
+ 	_thread.wait();
+ }
+ 
++int Host::id() const {
++	return _id;
++}
++
+ const void *Host::owner() const {
+ 	return _owner;
+ }
+@@ -440,6 +601,9 @@ bool Host::setup(JSContext *ctx) {
+ 		{ "workerScopePost", NativeScope, 1, 0 },
+ 		{ "workerScopeClose", NativeScope, 0, 1 },
+ 		{ "workerScopeReport", NativeScope, 1, 2 },
++		{ "fetchStart", WorkerFetch, 7, 0 },
++		{ "fetchRead", WorkerFetch, 2, 1 },
++		{ "fetchCancel", WorkerFetch, 1, 2 },
+ 	});
+ 	JS_SetPropertyStr(ctx, natives, "workerScopeName", NewString(ctx, _name));
+ 	AddIntlNatives(ctx, natives);
+@@ -664,10 +828,81 @@ void Host::drop() {
+ 	const auto ctx = _scope->engine->ctx();
+ 	JS_FreeValue(ctx, _scope->dispatch);
+ 	JS_FreeValue(ctx, _scope->describe);
++	for (const auto &[key, functions] : base::take(_scope->promises)) {
++		JS_FreeValue(ctx, functions.first);
++		JS_FreeValue(ctx, functions.second);
++	}
+ 	_scope = nullptr;
+ 	Current = nullptr;
+ }
+ 
++std::pair<int, JSValue> Host::newPromise(JSContext *ctx) {
++	JSValue functions[2];
++	auto promise = JS_NewPromiseCapability(ctx, functions);
++	if (JS_IsException(promise)) {
++		return { 0, promise };
++	} else if (!_scope) {
++		JS_FreeValue(ctx, functions[0]);
++		JS_FreeValue(ctx, functions[1]);
++		JS_FreeValue(ctx, promise);
++		return { 0, JS_ThrowInternalError(ctx, "the worker is gone") };
++	}
++	const auto key = ++_scope->nextPromise;
++	_scope->promises.emplace(key, std::make_pair(functions[0], functions[1]));
++	return { key, promise };
++}
++
++int Host::fetchStart(int key, FetchRequest request) {
++	const auto fetchId = ++_scope->nextFetch;
++	crl::on_main([hostId = _id, fetchId, key, request] {
++		ProxyStart(hostId, fetchId, key, request);
++	});
++	return fetchId;
++}
++
++void Host::fetchRead(int fetchId, int key, bool all) {
++	crl::on_main([hostId = _id, fetchId, key, all] {
++		ProxyRead(hostId, fetchId, key, all);
++	});
++}
++
++void Host::fetchCancel(int fetchId) {
++	crl::on_main([hostId = _id, fetchId] {
++		ProxyCancel(hostId, fetchId);
++	});
++}
++
++void Host::settle(int key, bool ok, Fn<JSValue(JSContext*)> value) {
++	queue([=] {
++		if (!active()) {
++			return;
++		}
++		const auto i = _scope->promises.find(key);
++		if (i == end(_scope->promises)) {
++			return;
++		}
++		const auto functions = i->second;
++		_scope->promises.erase(i);
++		const auto engine = _scope->engine.get();
++		const auto ctx = engine->ctx();
++		JS_UpdateStackTop(JS_GetRuntime(ctx));
++		auto argument = value(ctx);
++		JSValueConst args[] = { argument };
++		JS_FreeValue(
++			ctx,
++			engine->call(
++				ok ? functions.first : functions.second,
++				JS_UNDEFINED,
++				args,
++				0,
++				u"fetch"_q));
++		JS_FreeValue(ctx, argument);
++		JS_FreeValue(ctx, functions.first);
++		JS_FreeValue(ctx, functions.second);
++		engine->drain();
++	});
++}
++
+ [[nodiscard]] Located Locate(
+ 		const QString &entry,
+ 		const QString &root,

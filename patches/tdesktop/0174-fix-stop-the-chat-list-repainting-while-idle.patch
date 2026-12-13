@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Fri, 2 Oct 2026 03:10:45 +0300
+Subject: [PATCH] fix: stop the chat list repainting while idle
+
+---
+ Telegram/SourceFiles/ui/unread_badge.cpp | 35 ++++++++++++++----------
+ 1 file changed, 20 insertions(+), 15 deletions(-)
+
+diff --git a/Telegram/SourceFiles/ui/unread_badge.cpp b/Telegram/SourceFiles/ui/unread_badge.cpp
+index 8d63d5f6b169c3757e5ee51c28108ff1b3c315dd..a63ef440fb4e70d3adefc271ddfed161fd7d80c7 100644
+--- a/Telegram/SourceFiles/ui/unread_badge.cpp
++++ b/Telegram/SourceFiles/ui/unread_badge.cpp
+@@ -47,6 +47,7 @@ private:
+ 	const int _innerSize = 0;
+ 	const int _outerSize = 0;
+ 	QImage _frame;
++	QColor _frameColor;
+ 
+ };
+ 
+@@ -68,28 +69,33 @@ QString ScaledBotVerifiedEmoji::entityData() {
+ }
+ 
+ void ScaledBotVerifiedEmoji::paint(QPainter &p, const Context &context) {
+-	if (!_wrapped->ready()) {
+-		return;
+-	}
+ 	const auto ratio = std::max(
+ 		style::DevicePixelRatio(),
+ 		Tele::ShotSharpRatio());
+-	const auto sourcePx = Data::FrameSizeFromTag(
+-		Data::CustomEmojiSizeTag::Isolated)
+-		/ style::DevicePixelRatio() * ratio;
+-	if (_frame.width() != sourcePx) {
++	if (_frame.isNull()
++		|| _frame.devicePixelRatio() != ratio
++		|| _frameColor != context.textColor) {
++		if (!_wrapped->ready()) {
++			return;
++		}
++		const auto sourcePx = Data::FrameSizeFromTag(
++			Data::CustomEmojiSizeTag::Isolated)
++			/ style::DevicePixelRatio() * ratio;
+ 		_frame = QImage(
+ 			QSize(sourcePx, sourcePx),
+ 			QImage::Format_ARGB32_Premultiplied);
+ 		_frame.setDevicePixelRatio(ratio);
++		_frame.fill(Qt::transparent);
++
++		auto painter = QPainter(&_frame);
++		painter.translate(-context.position);
++		const auto was = context.internal.forceFirstFrame;
++		context.internal.forceFirstFrame = true;
++		_wrapped->paint(painter, context);
++		context.internal.forceFirstFrame = was;
++		painter.end();
++		_frameColor = context.textColor;
+ 	}
+-	_frame.fill(Qt::transparent);
+-
+-	auto painter = QPainter(&_frame);
+-	painter.translate(-context.position);
+-	_wrapped->paint(painter, context);
+-	painter.end();
+-
+ 	const auto skip = (_outerSize - _innerSize) / 2;
+ 	auto hq = PainterHighQualityEnabler(p);
+ 	p.drawImage(
+@@ -506,7 +512,6 @@ int PeerBadge::drawVerified(
+ 			.textColor = st.color->c,
+ 			.now = crl::now(),
+ 			.position = position + st.position,
+-			.paused = On(PowerSaving::kEmojiStatus),
+ 		});
+ 		return icon->width();
+ 	}

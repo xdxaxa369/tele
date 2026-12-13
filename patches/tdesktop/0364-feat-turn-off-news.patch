@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Fri, 4 Dec 2026 16:20:47 +0300
+Subject: [PATCH] feat: turn off news
+
+---
+ Telegram/Resources/tele/translations/ru.json    |  1 +
+ Telegram/Resources/tele/translations/uk.json    |  1 +
+ Telegram/SourceFiles/api/api_news_feed.cpp      |  4 ++++
+ Telegram/SourceFiles/settings/settings_tele.cpp |  4 ++++
+ Telegram/SourceFiles/tele/tele_options.cpp      | 11 +++++++++++
+ Telegram/SourceFiles/tele/tele_options.h        |  2 ++
+ Telegram/SourceFiles/tele/tele_settings_io.cpp  |  1 +
+ 7 files changed, 24 insertions(+)
+
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index 1e7110996107de7b818a3d62118cdf34f1201e12..5fec0ecbd22fb9e5ed750f1ab9cf4724ecc104ba 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -2308,6 +2308,7 @@
+ 		"Turn off \"%1\" to see \"%2\".": "Выключите «%1», чтобы увидеть «%2».",
+ 		"Turn off AI features": "Отключить функции ИИ",
+ 		"Turn off Money": "Отключить кошелёк «Деньги»",
++		"Turn off News": "Отключить новости",
+ 		"Turn off text sending animation": "Отключить анимацию отправки текста",
+ 		"Turn off touchpad gestures": "Отключить жесты тачпада",
+ 		"Turn off widgets": "Отключить виджеты",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index cd387fbe417a170c4b168eef7d012aef0f5c5b40..b06a4ff9dbf761fee72ed1c1ea277ce18d6096b2 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -2308,6 +2308,7 @@
+ 		"Turn off \"%1\" to see \"%2\".": "Вимкніть «%1», щоб побачити «%2».",
+ 		"Turn off AI features": "Вимкнути функції ШІ",
+ 		"Turn off Money": "Вимкнути Money",
++		"Turn off News": "Вимкнути новини",
+ 		"Turn off text sending animation": "Вимкнути анімацію надсилання тексту",
+ 		"Turn off touchpad gestures": "Вимкнути жести тачпада",
+ 		"Turn off widgets": "Вимкнути віджети",
+diff --git a/Telegram/SourceFiles/api/api_news_feed.cpp b/Telegram/SourceFiles/api/api_news_feed.cpp
+index 8b64d3be6cc2f3e65fcce52101d44dffef5ad67f..35e137c1a88d40c632667251d2229553d05514c4 100644
+--- a/Telegram/SourceFiles/api/api_news_feed.cpp
++++ b/Telegram/SourceFiles/api/api_news_feed.cpp
+@@ -21,6 +21,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "main/main_app_config.h"
+ #include "main/main_session.h"
+ #include "window/window_separate_id.h"
++#include "tele/tele_options.h"
+ #include "window/window_session_controller.h"
+ 
+ namespace Api {
+@@ -235,6 +236,9 @@ constexpr auto kVisitBackgroundTimeout = 5 * 60 * crl::time(1000);
+ } // namespace
+ 
+ bool NewsAvailable(not_null<Main::Session*> session) {
++	if (Tele::NoNews()) {
++		return false;
++	}
+ 	const auto value = session->appConfig().get<QString>(
+ 		u"news_feed"_q,
+ 		u"enabled"_q);
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 3127e9738ec21cec81b8a22eb2b68131d7010c7f..bd57d3a4b7a37965477b022a4e918b8d43e9b4ce 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3137,6 +3137,10 @@ void FillChats(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionNoWidgets,
+ 		{ u"html"_q, u"widget"_q, u"bot"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionNoNews,
++		{ u"feed"_q, u"channels"_q, u"posts"_q, u"recommended"_q });
+ 	AddOptionToggle(builder, ::Tele::kOptionGroupQuickReplies);
+ 	AddOptionToggle(
+ 		builder,
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 572cbfc02957731bfd3dd89659b223023e2da50c..3418f5e2368d1135f283955d3731230021f62baa 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -82,6 +82,7 @@ const char kOptionReactionsOrder[] = "tele-reactions-order";
+ const char kOptionNoAi[] = "tele-no-ai";
+ const char kOptionNoMoney[] = "tele-no-money";
+ const char kOptionNoWidgets[] = "tele-no-widgets";
++const char kOptionNoNews[] = "tele-no-news";
+ const char kOptionMoneyHideBalances[] = "tele-money-hide-balances";
+ const char kOptionIncomingTransfersNotify[] = "tele-money-incoming-notify";
+ const char kOptionIncomingTransfersBadge[] = "tele-money-incoming-badge";
+@@ -780,6 +781,12 @@ base::options::toggle NoWidgetsOption({
+ 	.restartRequired = true,
+ });
+ 
++base::options::toggle NoNewsOption({
++	.id = kOptionNoNews,
++	.name = "Turn off News",
++	.restartRequired = true,
++});
++
+ base::options::toggle MoneyHideBalancesOption({
+ 	.id = kOptionMoneyHideBalances,
+ 	.name = "Hide other balances",
+@@ -2645,6 +2652,10 @@ bool NoWidgets() {
+ 	return NoWidgetsOption.value();
+ }
+ 
++bool NoNews() {
++	return NoNewsOption.value();
++}
++
+ rpl::producer<bool> MoneyHideBalancesValue() {
+ 	return rpl::single(
+ 		rpl::empty
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 2ac0cd2b2a4f85a79ae1db9cb12db1a7a3c4bf7c..67bccb08168d88d2dde7173fea46ae328546619b 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -77,6 +77,7 @@ extern const char kOptionReactionsOrder[];
+ extern const char kOptionNoAi[];
+ extern const char kOptionNoMoney[];
+ extern const char kOptionNoWidgets[];
++extern const char kOptionNoNews[];
+ extern const char kOptionMoneyHideBalances[];
+ extern const char kOptionIncomingTransfersNotify[];
+ extern const char kOptionIncomingTransfersBadge[];
+@@ -403,6 +404,7 @@ void SetReactionsOrder(const QString &value);
+ [[nodiscard]] bool IncomingTransfersBadge();
+ [[nodiscard]] rpl::producer<> MoneyIncomingChanges();
+ [[nodiscard]] bool NoWidgets();
++[[nodiscard]] bool NoNews();
+ [[nodiscard]] rpl::producer<bool> MoneyHideBalancesValue();
+ void SetMoneyHideBalances(bool hidden);
+ [[nodiscard]] rpl::producer<bool> MoneyBalanceRowShown(
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 2fffe4f915565aaff09af9cafe0eaa9362f31abc..bbc5af9f0ac0f3a1a41ceb84e954e6da92b28f6e 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -185,6 +185,7 @@ struct Spec {
+ 		Toggle(kOptionNoAi),
+ 		Toggle(kOptionNoMoney),
+ 		Toggle(kOptionNoWidgets),
++		Toggle(kOptionNoNews),
+ 		Toggle(kOptionMoneyHideBalances),
+ 		Toggle(kOptionIncomingTransfersNotify),
+ 		Toggle(kOptionIncomingTransfersBadge),

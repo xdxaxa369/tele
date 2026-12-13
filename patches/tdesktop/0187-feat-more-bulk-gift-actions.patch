@@ -1,0 +1,1520 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Fri, 2 Oct 2026 20:48:10 +0300
+Subject: [PATCH] feat: more bulk gift actions
+
+---
+ Telegram/SourceFiles/boxes/star_gift_box.cpp  |   36 +-
+ Telegram/SourceFiles/boxes/star_gift_box.h    |    3 +-
+ .../peer_gifts/info_peer_gifts_widget.cpp     |   11 +-
+ .../settings/settings_credits_graphics.cpp    |   25 +-
+ .../settings/settings_credits_graphics.h      |    5 +
+ Telegram/SourceFiles/tele/tele_gift_list.cpp  | 1079 ++++++++++++++---
+ Telegram/SourceFiles/tele/tele_gift_list.h    |    5 +-
+ 7 files changed, 970 insertions(+), 194 deletions(-)
+
+diff --git a/Telegram/SourceFiles/boxes/star_gift_box.cpp b/Telegram/SourceFiles/boxes/star_gift_box.cpp
+index ca2f0a906e5fa884b5b53df3bb3c412382a0f16c..4bdca017b0d68997aaa512319d6e2eb9801b94ab 100644
+--- a/Telegram/SourceFiles/boxes/star_gift_box.cpp
++++ b/Telegram/SourceFiles/boxes/star_gift_box.cpp
+@@ -3004,18 +3004,24 @@ void UpdateGiftSellPrice(
+ 		std::shared_ptr<ChatHelpers::Show> show,
+ 		std::shared_ptr<Data::UniqueGift> unique,
+ 		Data::SavedStarGiftId savedId,
+-		CreditsAmount price) {
++		CreditsAmount price,
++		Fn<void(bool)> done) {
+ 	if (unique->onchainSale) {
+ 		LOG(("Wallet Error: %1 is sold on-chain, not with %2."
+ 			).arg(unique->slug, u"payments.updateStarGiftPrice"_q));
+-		show->showToast(tr::lng_gift_buy_onchain_error(tr::now));
++		if (done) {
++			done(false);
++		} else {
++			show->showToast(tr::lng_gift_buy_onchain_error(tr::now));
++		}
+ 		return;
+ 	}
+ 	if (price
+ 			&& ::Tele::InterceptLocalPassword(
+ 				show,
+ 				::Tele::LocalPasswordAction::SellGifts,
+-				[=] { UpdateGiftSellPrice(show, unique, savedId, price); })) {
++				[=] { UpdateGiftSellPrice(show, unique, savedId, price, done); },
++				[=] { if (done) { done(false); } })) {
+ 		return;
+ 	}
+ 	const auto wasOnResale = Data::UniqueGiftOnSale(*unique);
+@@ -3027,14 +3033,16 @@ void UpdateGiftSellPrice(
+ 			: MTP_starsAmount(MTP_long(0), MTP_int(0)))
+ 	)).done([=](const MTPUpdates &result) {
+ 		session->api().applyUpdates(result);
+-		show->showToast((!price
+-			? tr::lng_gift_sell_removed
+-			: wasOnResale
+-			? tr::lng_gift_sell_updated
+-			: tr::lng_gift_sell_toast)(
+-				tr::now,
+-				lt_name,
+-				Data::UniqueGiftName(*unique)));
++		if (!done) {
++			show->showToast((!price
++				? tr::lng_gift_sell_removed
++				: wasOnResale
++				? tr::lng_gift_sell_updated
++				: tr::lng_gift_sell_toast)(
++					tr::now,
++					lt_name,
++					Data::UniqueGiftName(*unique)));
++		}
+ 		const auto setStars = [&](CreditsAmount amount) {
+ 			unique->starsForResale = amount.whole();
+ 		};
+@@ -3061,7 +3069,13 @@ void UpdateGiftSellPrice(
+ 			.action = Data::GiftUpdate::Action::ResaleChange,
+ 			.listingChanged = (wasOnResale != bool(price)),
+ 		});
++		if (done) {
++			done(true);
++		}
+ 	}).fail([=](const MTP::Error &error) {
++		if (done) {
++			done(false);
++		}
+ 		const auto earlyPrefix = u"STARGIFT_RESELL_TOO_EARLY_"_q;
+ 		const auto type = error.type();
+ 		if (type.startsWith(earlyPrefix)) {
+diff --git a/Telegram/SourceFiles/boxes/star_gift_box.h b/Telegram/SourceFiles/boxes/star_gift_box.h
+index d38b9a97c44cab9b67a055b2df87d66bf8c3f854..0d13aa211989eab40f8361c3385b9010935b9f23 100644
+--- a/Telegram/SourceFiles/boxes/star_gift_box.h
++++ b/Telegram/SourceFiles/boxes/star_gift_box.h
+@@ -122,7 +122,8 @@ void UpdateGiftSellPrice(
+ 	std::shared_ptr<ChatHelpers::Show> show,
+ 	std::shared_ptr<Data::UniqueGift> unique,
+ 	Data::SavedStarGiftId savedId,
+-	CreditsAmount price);
++	CreditsAmount price,
++	Fn<void(bool)> done = nullptr);
+ void UniqueGiftSellBox(
+ 	not_null<GenericBox*> box,
+ 	std::shared_ptr<ChatHelpers::Show> show,
+diff --git a/Telegram/SourceFiles/info/peer_gifts/info_peer_gifts_widget.cpp b/Telegram/SourceFiles/info/peer_gifts/info_peer_gifts_widget.cpp
+index 65c97e3444b7ad45ebb53a7b2d10db405efa5cc9..bd7efb827a65a5d900242f3bbaddb6d291a2a62a 100644
+--- a/Telegram/SourceFiles/info/peer_gifts/info_peer_gifts_widget.cpp
++++ b/Telegram/SourceFiles/info/peer_gifts/info_peer_gifts_widget.cpp
+@@ -369,7 +369,16 @@ InnerWidget::InnerWidget(
+ 		_addingToCollectionId ? nullptr : _scroll,
+ 		_window,
+ 		_peer,
+-		[=] { refreshButtons(); });
++		[=] { refreshButtons(); },
++		[=] { return _collections; },
++		[=](int id) {
++			loadCollections();
++			if (_descriptor.current().collectionId == id) {
++				reloadCollection(id);
++			} else {
++				_perCollection.erase(id);
++			}
++		});
+ 
+ 	if (peer->canManageGifts()) {
+ 		subscribeToUpdates();
+diff --git a/Telegram/SourceFiles/settings/settings_credits_graphics.cpp b/Telegram/SourceFiles/settings/settings_credits_graphics.cpp
+index c6a40200ac96caea4a3588e99f3bfb33029515fc..d360df1538eba27edccf3512f9dde16d5f41969e 100644
+--- a/Telegram/SourceFiles/settings/settings_credits_graphics.cpp
++++ b/Telegram/SourceFiles/settings/settings_credits_graphics.cpp
+@@ -258,11 +258,12 @@ void ConvertStarGift(
+ 		std::shared_ptr<ChatHelpers::Show> show,
+ 		Data::SavedStarGiftId savedId,
+ 		int stars,
+-		Fn<void(bool)> done) {
++		Fn<void(bool)> done,
++		bool quiet = false) {
+ 	if (::Tele::InterceptLocalPassword(
+ 			show,
+ 			::Tele::LocalPasswordAction::ConvertGifts,
+-			[=] { ConvertStarGift(show, savedId, stars, done); },
++			[=] { ConvertStarGift(show, savedId, stars, done, quiet); },
+ 			[=] { done(false); })) {
+ 		return;
+ 	}
+@@ -270,6 +271,10 @@ void ConvertStarGift(
+ 	api->request(MTPpayments_ConvertStarGift(
+ 		Api::InputSavedStarGiftId(savedId)
+ 	)).done([=] {
++		if (quiet) {
++			done(true);
++			return;
++		}
+ 		if (const auto window = show->resolveWindow()) {
+ 			if (const auto channel = savedId.chat()) {
+ 				window->showSection(Info::ChannelEarn::Make(channel));
+@@ -3978,4 +3983,20 @@ void AddUniqueCloseMoreButton(
+ 	}
+ }
+ 
++void ConvertSavedStarGift(
++		std::shared_ptr<ChatHelpers::Show> show,
++		Data::SavedStarGiftId savedId,
++		int stars,
++		Fn<void(bool)> done) {
++	ConvertStarGift(show, savedId, stars, [=](bool ok) {
++		if (ok) {
++			show->session().data().notifyGiftUpdate({
++				.id = savedId,
++				.action = Data::GiftUpdate::Action::Convert,
++			});
++		}
++		done(ok);
++	}, true);
++}
++
+ } // namespace Settings
+diff --git a/Telegram/SourceFiles/settings/settings_credits_graphics.h b/Telegram/SourceFiles/settings/settings_credits_graphics.h
+index 0ec9428c2c138150aa574641e529e44fb5afc77d..f4ebf3ebba472dccdbb1f044daaca30a497d353d 100644
+--- a/Telegram/SourceFiles/settings/settings_credits_graphics.h
++++ b/Telegram/SourceFiles/settings/settings_credits_graphics.h
+@@ -225,6 +225,11 @@ void ShowSavedStarGiftBox(
+ 	not_null<PeerData*> owner,
+ 	const Data::SavedStarGift &data,
+ 	Fn<std::vector<Data::CreditsHistoryEntry>()> pinned = nullptr);
++void ConvertSavedStarGift(
++	std::shared_ptr<ChatHelpers::Show> show,
++	Data::SavedStarGiftId savedId,
++	int stars,
++	Fn<void(bool)> done);
+ enum class SavedStarGiftMenuType {
+ 	List,
+ 	View,
+diff --git a/Telegram/SourceFiles/tele/tele_gift_list.cpp b/Telegram/SourceFiles/tele/tele_gift_list.cpp
+index fb3ba04dbe78f15a21b74cc17d400b2bf1bb304b..e8c95d59c3e6c0eda45c8683358be442c1fc4f16 100644
+--- a/Telegram/SourceFiles/tele/tele_gift_list.cpp
++++ b/Telegram/SourceFiles/tele/tele_gift_list.cpp
+@@ -12,21 +12,33 @@
+ #include "data/data_session.h"
+ #include "data/data_star_gift.h"
+ #include "data/data_user.h"
++#include "history/view/controls/history_view_suggest_options.h"
+ #include "info/peer_gifts/info_peer_gifts_common.h"
+ #include "lang/lang_keys.h"
+ #include "lang/lang_tag.h"
+ #include "main/main_app_config.h"
+ #include "main/main_session.h"
+ #include "overview/overview_checkbox.h"
++#include "settings/settings_credits_graphics.h"
++#include "tele/tele_local_password.h"
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_options.h"
+ #include "ui/boxes/confirm_box.h"
++#include "ui/controls/ton_common.h"
++#include "ui/effects/ripple_animation.h"
+ #include "ui/layers/generic_box.h"
+ #include "ui/painter.h"
++#include "ui/ui_utility.h"
++#include "ui/vertical_list.h"
+ #include "ui/widgets/buttons.h"
++#include "ui/widgets/checkbox.h"
+ #include "ui/widgets/labels.h"
+ #include "ui/widgets/menu/menu_add_action_callback.h"
++#include "ui/widgets/popup_menu.h"
+ #include "ui/widgets/scroll_area.h"
++#include "ui/widgets/shadow.h"
++#include "ui/widgets/tooltip.h"
++#include "ui/wrap/vertical_layout.h"
+ #include "window/window_session_controller.h"
+ #include "styles/style_credits.h"
+ #include "styles/style_dialogs.h"
+@@ -48,7 +60,9 @@ struct State {
+ 		not_null<Ui::ScrollArea*> scroll,
+ 		not_null<Window::SessionController*> window,
+ 		not_null<PeerData*> peer,
+-		Fn<void()> refresh);
++		Fn<void()> refresh,
++		Fn<std::vector<Data::GiftCollection>()> collections,
++		Fn<void(int)> collectionChanged);
+ 	~State();
+ 
+ 	const not_null<Ui::RpWidget*> list;
+@@ -56,6 +70,8 @@ struct State {
+ 	const not_null<Window::SessionController*> window;
+ 	const not_null<PeerData*> peer;
+ 	const Fn<void()> refresh;
++	const Fn<std::vector<Data::GiftCollection>()> collections;
++	const Fn<void(int)> collectionChanged;
+ 	std::vector<Data::SavedStarGift> selected;
+ 	rpl::event_stream<> changes;
+ 	base::unique_qptr<Ui::RpWidget> bar;
+@@ -94,12 +110,16 @@ State::State(
+ 	not_null<Ui::ScrollArea*> scroll,
+ 	not_null<Window::SessionController*> window,
+ 	not_null<PeerData*> peer,
+-	Fn<void()> refresh)
++	Fn<void()> refresh,
++	Fn<std::vector<Data::GiftCollection>()> collections,
++	Fn<void(int)> collectionChanged)
+ : list(list)
+ , scroll(scroll)
+ , window(window)
+ , peer(peer)
+-, refresh(std::move(refresh)) {
++, refresh(std::move(refresh))
++, collections(std::move(collections))
++, collectionChanged(std::move(collectionChanged)) {
+ 	Registry().emplace(list, this);
+ }
+ 
+@@ -128,18 +148,217 @@ State::~State() {
+ 		: Lower(u"%1 gifts"_q).arg(count);
+ }
+ 
+-[[nodiscard]] bool Transferable(const Data::SavedStarGift &gift) {
++enum class Action {
++	Show,
++	Hide,
++	Pin,
++	Unpin,
++	Transfer,
++	Sell,
++	Unlist,
++	Convert,
++	Collection,
++};
++
++constexpr auto kActions = std::array{
++	Action::Show,
++	Action::Hide,
++	Action::Pin,
++	Action::Unpin,
++	Action::Transfer,
++	Action::Sell,
++	Action::Unlist,
++	Action::Convert,
++	Action::Collection,
++};
++
++using Gift = Data::SavedStarGift;
++
++[[nodiscard]] QString ActionName(Action action) {
++	switch (action) {
++	case Action::Show: return Lower(u"Show"_q);
++	case Action::Hide: return Lower(u"Hide"_q);
++	case Action::Pin: return Lower(u"Pin"_q);
++	case Action::Unpin: return Lower(u"Unpin"_q);
++	case Action::Transfer: return tr::lng_gift_transfer_button(tr::now);
++	case Action::Sell: return tr::lng_gift_transfer_sell(tr::now);
++	case Action::Unlist: return Lower(u"Remove from sale"_q);
++	case Action::Convert: return Lower(u"Convert to stars"_q);
++	case Action::Collection: return tr::lng_gift_collection_add_to(tr::now);
++	}
++	Unexpected("Action in ActionName.");
++}
++
++[[nodiscard]] bool CanTransfer(const Gift &gift) {
+ 	const auto unique = gift.info.unique.get();
+-	if (!unique
+-		|| !unique->ownerId
+-		|| (unique->starsForTransfer < 0)
+-		|| (unique->canTransferAt > base::unixtime::now())) {
++	if (!unique || !unique->ownerId || (unique->starsForTransfer < 0)) {
+ 		return false;
+ 	}
+ 	const auto chat = gift.manageId.chat();
+ 	return chat ? chat->canTransferGifts() : gift.mine;
+ }
+ 
++[[nodiscard]] bool CanSell(const Gift &gift, PeerId self) {
++	const auto unique = gift.info.unique.get();
++	if (!unique || gift.manageId.chat() || !gift.mine) {
++		return false;
++	}
++	const auto host = unique->hostId ? unique->hostId : unique->ownerId;
++	return (unique->ownerId == self) && (host == self);
++}
++
++[[nodiscard]] bool OnSale(const Gift &gift) {
++	const auto unique = gift.info.unique.get();
++	return unique && (unique->starsForResale > 0);
++}
++
++[[nodiscard]] bool CanConvert(const Gift &gift) {
++	if (gift.info.unique || (gift.starsConverted <= 0) || !gift.fromId) {
++		return false;
++	}
++	const auto chat = gift.manageId.chat();
++	return chat ? chat->canTransferGifts() : gift.mine;
++}
++
++[[nodiscard]] QString Problem(
++		const std::vector<Gift> &gifts,
++		Fn<bool(const Gift&)> bad,
++		const QString &one,
++		const QString &many) {
++	const auto count = int(ranges::count_if(gifts, bad));
++	return !count
++		? QString()
++		: (count == 1)
++		? Lower(one)
++		: Lower(many).arg(count);
++}
++
++[[nodiscard]] QString Reason(not_null<State*> state, Action action) {
++	const auto &gifts = state->selected;
++	if (gifts.empty()) {
++		return Lower(u"No gifts selected"_q);
++	}
++	const auto now = base::unixtime::now();
++	const auto session = &state->peer->session();
++	const auto self = session->userPeerId();
++	const auto notUnique = [](const Gift &gift) {
++		return !gift.info.unique;
++	};
++	const auto notCollectible = [&] {
++		return Problem(
++			gifts,
++			notUnique,
++			u"1 gift isn't a collectible"_q,
++			u"%1 gifts aren't collectibles"_q);
++	};
++	auto result = QString();
++	switch (action) {
++	case Action::Show:
++		return ranges::any_of(gifts, &Gift::hidden)
++			? QString()
++			: Lower(u"Selected gifts are already shown"_q);
++	case Action::Hide:
++		return ranges::all_of(gifts, &Gift::hidden)
++			? Lower(u"Selected gifts are already hidden"_q)
++			: QString();
++	case Action::Pin:
++		result = notCollectible();
++		if (result.isEmpty()) {
++			result = Problem(
++				gifts,
++				&Gift::hidden,
++				u"1 gift is hidden"_q,
++				u"%1 gifts are hidden"_q);
++		}
++		if (result.isEmpty() && ranges::all_of(gifts, &Gift::pinned)) {
++			result = Lower(u"Selected gifts are already pinned"_q);
++		}
++		return result;
++	case Action::Unpin:
++		return ranges::any_of(gifts, &Gift::pinned)
++			? QString()
++			: Lower(u"No pinned gifts selected"_q);
++	case Action::Transfer:
++		result = notCollectible();
++		if (result.isEmpty()) {
++			result = Problem(
++				gifts,
++				[](const Gift &gift) { return !CanTransfer(gift); },
++				u"1 gift can't be transferred"_q,
++				u"%1 gifts can't be transferred"_q);
++		}
++		if (result.isEmpty()) {
++			result = Problem(
++				gifts,
++				[&](const Gift &gift) {
++					return gift.info.unique->canTransferAt > now;
++				},
++				u"1 gift can't be transferred yet"_q,
++				u"%1 gifts can't be transferred yet"_q);
++		}
++		return result;
++	case Action::Sell:
++		result = notCollectible();
++		if (result.isEmpty()) {
++			result = Problem(
++				gifts,
++				[&](const Gift &gift) { return !CanSell(gift, self); },
++				u"1 gift can't be sold"_q,
++				u"%1 gifts can't be sold"_q);
++		}
++		if (result.isEmpty()) {
++			result = Problem(
++				gifts,
++				[&](const Gift &gift) {
++					return gift.info.unique->canResellAt > now;
++				},
++				u"1 gift can't be sold yet"_q,
++				u"%1 gifts can't be sold yet"_q);
++		}
++		return result;
++	case Action::Unlist:
++		result = notCollectible();
++		if (result.isEmpty()) {
++			result = Problem(
++				gifts,
++				[](const Gift &gift) { return !OnSale(gift); },
++				u"1 gift isn't on sale"_q,
++				u"%1 gifts aren't on sale"_q);
++		}
++		return result;
++	case Action::Convert: {
++		const auto period = session->appConfig().stargiftConvertPeriodMax();
++		result = Problem(
++			gifts,
++			[](const Gift &gift) { return gift.info.unique != nullptr; },
++			u"1 gift is a collectible"_q,
++			u"%1 gifts are collectibles"_q);
++		if (result.isEmpty()) {
++			result = Problem(
++				gifts,
++				[](const Gift &gift) { return !CanConvert(gift); },
++				u"1 gift can't be converted"_q,
++				u"%1 gifts can't be converted"_q);
++		}
++		if (result.isEmpty()) {
++			result = Problem(
++				gifts,
++				[&](const Gift &gift) {
++					return int64(gift.date) + period <= int64(now);
++				},
++				u"1 gift can't be converted anymore"_q,
++				u"%1 gifts can't be converted anymore"_q);
++		}
++		return result;
++	}
++	case Action::Collection:
++		return (state->collections && !state->collections().empty())
++			? QString()
++			: Lower(u"No collections yet"_q);
++	}
++	return result;
++}
++
+ [[nodiscard]] QImage HiddenIcon() {
+ 	static auto result = st::menuIconStealth.instance(QColor(255, 255, 255));
+ 	return result;
+@@ -184,6 +403,14 @@ void Finish(not_null<State*> state) {
+ 	SetActive(state, false);
+ }
+ 
++void FinishFor(base::weak_qptr<Ui::RpWidget> weak) {
++	if (const auto strong = weak.get()) {
++		if (const auto current = Find(strong)) {
++			Finish(current);
++		}
++	}
++}
++
+ void ShowError(
+ 		std::shared_ptr<ChatHelpers::Show> show,
+ 		const MTP::Error &error) {
+@@ -192,6 +419,73 @@ void ShowError(
+ 	}
+ }
+ 
++void ShowBatchResult(
++		std::shared_ptr<ChatHelpers::Show> show,
++		int done,
++		int total,
++		const QString &success) {
++	show->showToast((done == total)
++		? success
++		: Lower(u"Stopped after %1 of %2."_q)
++			.arg(done)
++			.arg(GiftsCount(total)));
++}
++
++void RunBatch(
++		not_null<State*> state,
++		QString title,
++		int total,
++		Fn<void(int, Fn<void(bool)>)> step,
++		Fn<void(int)> finished) {
++	state->busy = true;
++	const auto weak = base::make_weak(state->list);
++	const auto progress = std::make_shared<rpl::variable<int>>(0);
++	const auto cancelled = std::make_shared<bool>(false);
++	auto progressBox = base::weak_qptr<Ui::GenericBox>();
++	if (!title.isEmpty()) {
++		auto box = Box([=](not_null<Ui::GenericBox*> box) {
++			box->setTitle(rpl::single(title));
++			box->setCloseByOutsideClick(false);
++			box->addRow(object_ptr<Ui::FlatLabel>(
++				box,
++				progress->value() | rpl::map([=](int done) {
++					return Lower(u"%1 of %2"_q).arg(done + 1).arg(total);
++				}),
++				st::boxLabel));
++			box->addButton(tr::lng_cancel(), [=] {
++				*cancelled = true;
++				box->closeBox();
++			});
++		});
++		progressBox = base::make_weak(box.data());
++		state->window->show(std::move(box));
++	}
++	const auto next = std::make_shared<Fn<void(int)>>();
++	const auto finish = [=](int done) {
++		if (const auto strong = progressBox.get()) {
++			strong->closeBox();
++		}
++		finished(done);
++		FinishFor(weak);
++		*next = nullptr;
++	};
++	*next = [=](int index) {
++		if (index == total || *cancelled) {
++			finish(index);
++			return;
++		}
++		*progress = index;
++		step(index, [=](bool ok) {
++			if (!ok) {
++				finish(index);
++			} else if (const auto onstack = *next) {
++				onstack(index + 1);
++			}
++		});
++	};
++	(*next)(0);
++}
++
+ void ToggleSaved(not_null<State*> state, bool save) {
+ 	auto list = std::vector<Data::SavedStarGiftId>();
+ 	for (const auto &gift : state->selected) {
+@@ -202,25 +496,10 @@ void ToggleSaved(not_null<State*> state, bool save) {
+ 	if (list.empty()) {
+ 		return;
+ 	}
+-	state->busy = true;
+ 	const auto show = state->window->uiShow();
+ 	const auto session = &state->window->session();
+ 	const auto total = int(list.size());
+-	const auto weak = base::make_weak(state->list);
+-	const auto step = std::make_shared<Fn<void(int)>>();
+-	*step = [=](int index) {
+-		const auto strong = weak.get();
+-		const auto current = strong ? Find(strong) : nullptr;
+-		if (index == total) {
+-			show->showToast(save
+-				? Lower(u"%1 shown"_q).arg(GiftsCount(total))
+-				: Lower(u"%1 hidden"_q).arg(GiftsCount(total)));
+-			if (current) {
+-				Finish(current);
+-			}
+-			*step = nullptr;
+-			return;
+-		}
++	RunBatch(state, QString(), total, [=](int index, Fn<void(bool)> done) {
+ 		using Flag = MTPpayments_SaveStarGift::Flag;
+ 		const auto id = list[index];
+ 		session->api().request(MTPpayments_SaveStarGift(
+@@ -232,20 +511,16 @@ void ToggleSaved(not_null<State*> state, bool save) {
+ 				.id = id,
+ 				.action = (save ? Action::Save : Action::Unsave),
+ 			});
+-			if (const auto onstack = *step) {
+-				onstack(index + 1);
+-			}
++			done(true);
+ 		}).fail([=](const MTP::Error &error) {
+ 			ShowError(show, error);
+-			if (const auto strong = weak.get()) {
+-				if (const auto current = Find(strong)) {
+-					Finish(current);
+-				}
+-			}
+-			*step = nullptr;
++			done(false);
+ 		}).send();
+-	};
+-	(*step)(0);
++	}, [=](int done) {
++		ShowBatchResult(show, done, total, save
++			? Lower(u"%1 shown"_q).arg(GiftsCount(total))
++			: Lower(u"%1 hidden"_q).arg(GiftsCount(total)));
++	});
+ }
+ 
+ void TogglePinned(not_null<State*> state, bool pin) {
+@@ -263,13 +538,6 @@ void TogglePinned(not_null<State*> state, bool pin) {
+ 	const auto session = &state->window->session();
+ 	const auto peer = state->peer;
+ 	const auto weak = base::make_weak(state->list);
+-	const auto finish = [=] {
+-		if (const auto strong = weak.get()) {
+-			if (const auto current = Find(strong)) {
+-				Finish(current);
+-			}
+-		}
+-	};
+ 	auto &recent = session->recentSharedGifts();
+ 	recent.request(peer, [=](std::vector<Data::SavedStarGift> pinned) {
+ 		auto ids = std::vector<Data::SavedStarGiftId>();
+@@ -289,7 +557,7 @@ void TogglePinned(not_null<State*> state, bool pin) {
+ 			if (int(ids.size()) > limit) {
+ 				show->showToast(
+ 					Lower(u"You can pin up to %1."_q).arg(GiftsCount(limit)));
+-				finish();
++				FinishFor(weak);
+ 				return;
+ 			}
+ 		}
+@@ -313,10 +581,10 @@ void TogglePinned(not_null<State*> state, bool pin) {
+ 			show->showToast(pin
+ 				? Lower(u"%1 pinned"_q).arg(GiftsCount(int(list.size())))
+ 				: Lower(u"%1 unpinned"_q).arg(GiftsCount(int(list.size()))));
+-			finish();
++			FinishFor(weak);
+ 		}).fail([=](const MTP::Error &error) {
+ 			ShowError(show, error);
+-			finish();
++			FinishFor(weak);
+ 		}).send();
+ 	}, true);
+ }
+@@ -367,82 +635,56 @@ void RecipientController::rowClicked(not_null<PeerListRow*> row) {
+ 	_choose(row->peer());
+ }
+ 
++void StartFor(
++		base::weak_qptr<Ui::RpWidget> weak,
++		LocalPasswordAction action,
++		Fn<void(not_null<State*>)> start) {
++	const auto strong = weak.get();
++	const auto state = strong ? Find(strong) : nullptr;
++	if (!state || state->busy) {
++		return;
++	}
++	RequireLocalPassword(state->window->uiShow(), action, [=] {
++		if (const auto strong = weak.get()) {
++			if (const auto current = Find(strong)) {
++				if (!current->busy) {
++					start(current);
++				}
++			}
++		}
++	});
++}
++
+ void RunTransfer(
+ 		not_null<State*> state,
+-		std::vector<Data::SavedStarGift> gifts,
++		std::vector<Gift> gifts,
+ 		not_null<PeerData*> to) {
+-	state->busy = true;
+ 	const auto window = state->window;
+ 	const auto show = window->uiShow();
+ 	const auto total = int(gifts.size());
+-	const auto weak = base::make_weak(state->list);
+-	const auto progress = std::make_shared<rpl::variable<int>>(0);
+-	const auto cancelled = std::make_shared<bool>(false);
+-	auto box = Box([=](not_null<Ui::GenericBox*> box) {
+-		box->setTitle(rpl::single(Lower(u"Transferring gifts"_q)));
+-		box->setCloseByOutsideClick(false);
+-		box->addRow(object_ptr<Ui::FlatLabel>(
+-			box,
+-			progress->value() | rpl::map([=](int done) {
+-				return Lower(u"%1 of %2"_q).arg(done + 1).arg(total);
+-			}),
+-			st::boxLabel));
+-		box->addButton(tr::lng_cancel(), [=] {
+-			*cancelled = true;
+-			box->closeBox();
+-		});
+-	});
+-	const auto progressBox = base::make_weak(box.data());
+-	window->show(std::move(box));
+-	const auto step = std::make_shared<Fn<void(int)>>();
+-	const auto finish = [=](int done) {
+-		if (const auto strong = progressBox.get()) {
+-			strong->closeBox();
+-		}
+-		if (done < total) {
+-			show->showToast(Lower(u"Transferred %1 of %2."_q)
+-				.arg(done)
+-				.arg(GiftsCount(total)));
+-		} else {
+-			show->showToast(Lower(u"%1 transferred to %2."_q)
+-				.arg(GiftsCount(total))
+-				.arg(to->shortName()));
+-		}
+-		if (const auto strong = weak.get()) {
+-			if (const auto current = Find(strong)) {
+-				Finish(current);
+-			}
+-		}
+-		*step = nullptr;
+-	};
+-	*step = [=](int index) {
+-		if (index == total || *cancelled) {
+-			finish(index);
+-			return;
+-		}
+-		*progress = index;
++	RunBatch(state, Lower(u"Transferring gifts"_q), total, [=](
++			int index,
++			Fn<void(bool)> done) {
+ 		const auto &gift = gifts[index];
+ 		TransferUniqueGift(
+ 			window,
+ 			to,
+ 			gift.info.unique,
+ 			gift.manageId,
+-			[=](bool ok) {
+-				if (!ok) {
+-					finish(index);
+-				} else if (const auto onstack = *step) {
+-					onstack(index + 1);
+-				}
+-			});
+-	};
+-	(*step)(0);
++			done);
++	}, [=](int done) {
++		ShowBatchResult(
++			show,
++			done,
++			total,
++			Lower(u"%1 transferred to %2."_q)
++				.arg(GiftsCount(total))
++				.arg(to->shortName()));
++	});
+ }
+ 
+ void Transfer(not_null<State*> state) {
+ 	const auto gifts = state->selected;
+-	if (gifts.empty() || !ranges::all_of(gifts, Transferable)) {
+-		return;
+-	}
+ 	const auto window = state->window;
+ 	const auto weak = base::make_weak(state->list);
+ 	const auto chooser = std::make_shared<base::weak_qptr<PeerListBox>>();
+@@ -467,13 +709,10 @@ void Transfer(not_null<State*> state) {
+ 			.text = text,
+ 			.confirmed = [=](Fn<void()> close) {
+ 				close();
+-				if (const auto strong = weak.get()) {
+-					if (const auto current = Find(strong)) {
+-						if (!current->busy) {
+-							RunTransfer(current, gifts, to);
+-						}
+-					}
+-				}
++				StartFor(weak, LocalPasswordAction::TransferGifts, [=](
++						not_null<State*> state) {
++					RunTransfer(state, gifts, to);
++				});
+ 			},
+ 			.confirmText = tr::lng_gift_transfer_button(),
+ 		}));
+@@ -491,30 +730,433 @@ void Transfer(not_null<State*> state) {
+ 	window->show(std::move(box));
+ }
+ 
++void RunSellPrice(
++		not_null<State*> state,
++		std::vector<Gift> gifts,
++		CreditsAmount price) {
++	const auto show = state->window->uiShow();
++	const auto total = int(gifts.size());
++	RunBatch(state, price
++		? Lower(u"Putting gifts on sale"_q)
++		: Lower(u"Removing gifts from sale"_q), total, [=](
++			int index,
++			Fn<void(bool)> done) {
++		const auto &gift = gifts[index];
++		Ui::UpdateGiftSellPrice(
++			show,
++			gift.info.unique,
++			gift.manageId,
++			price,
++			done);
++	}, [=](int done) {
++		ShowBatchResult(show, done, total, price
++			? Lower(u"%1 put on sale"_q).arg(GiftsCount(total))
++			: Lower(u"%1 removed from sale"_q).arg(GiftsCount(total)));
++	});
++}
++
++void SellBox(
++		not_null<Ui::GenericBox*> box,
++		not_null<Main::Session*> session,
++		int count,
++		Fn<void(CreditsAmount)> submitted) {
++	const auto &appConfig = session->appConfig();
++	const auto starsMin = appConfig.giftResaleStarsMin();
++	const auto nanoTonMin = appConfig.giftResaleNanoTonMin();
++	const auto starsThousandths = appConfig.giftResaleStarsThousandths();
++	const auto nanoTonThousandths = appConfig.giftResaleNanoTonThousandths();
++
++	struct SellState {
++		rpl::variable<bool> onlyTon;
++		Fn<std::optional<CreditsAmount>()> computePrice;
++		rpl::event_stream<> errors;
++	};
++	const auto state = box->lifetime().make_state<SellState>();
++
++	box->setTitle(rpl::conditional(
++		state->onlyTon.value(),
++		tr::lng_gift_sell_title_ton(),
++		tr::lng_gift_sell_title()));
++	box->setWidth(st::boxWideWidth);
++
++	const auto container = box->verticalLayout();
++	auto priceInput = HistoryView::AddStarsTonPriceInput(container, {
++		.session = session,
++		.showTon = state->onlyTon.value(),
++		.price = CreditsAmount(starsMin),
++		.starsMin = starsMin,
++		.starsMax = appConfig.giftResaleStarsMax(),
++		.nanoTonMin = nanoTonMin,
++		.nanoTonMax = appConfig.giftResaleNanoTonMax(),
++		.allowEmpty = true,
++	});
++	state->computePrice = std::move(priceInput.computeResult);
++	box->setFocusCallback(std::move(priceInput.focusCallback));
++
++	auto goods = rpl::merge(
++		rpl::single(rpl::empty) | rpl::map_to(true),
++		std::move(priceInput.updates) | rpl::map_to(true),
++		state->errors.events() | rpl::map_to(false)
++	) | rpl::start_spawning(box->lifetime());
++	auto text = rpl::duplicate(goods) | rpl::map([=](bool good) {
++		const auto value = state->computePrice();
++		const auto amount = value ? value->value() : 0.;
++		const auto tonMin = nanoTonMin / float64(Ui::kNanosInOne);
++		const auto enough = value
++			&& (amount >= (value->ton() ? tonMin : starsMin));
++		const auto receive = !value
++			? 0
++			: value->ton()
++			? ((amount * nanoTonThousandths) / 1000.)
++			: ((int64(amount) * starsThousandths) / 1000);
++		const auto thousandths = state->onlyTon.current()
++			? nanoTonThousandths
++			: starsThousandths;
++		return (!good || !value)
++			? (state->onlyTon.current()
++				? tr::lng_gift_sell_min_price_ton(
++					tr::now,
++					lt_count,
++					nanoTonMin / float64(Ui::kNanosInOne),
++					tr::rich)
++				: tr::lng_gift_sell_min_price(
++					tr::now,
++					lt_count,
++					starsMin,
++					tr::rich))
++			: enough
++			? (value->ton()
++				? tr::lng_gift_sell_amount_ton(
++					tr::now,
++					lt_count,
++					receive,
++					tr::rich)
++				: tr::lng_gift_sell_amount(
++					tr::now,
++					lt_count,
++					receive,
++					tr::rich))
++			: tr::lng_gift_sell_about(
++				tr::now,
++				lt_percent,
++				TextWithEntities{ u"%1%"_q.arg(thousandths / 10.) },
++				tr::rich);
++	});
++	const auto details = box->addRow(object_ptr<Ui::FlatLabel>(
++		box,
++		std::move(text) | rpl::after_next([=] {
++			box->verticalLayout()->resizeToWidth(box->width());
++		}),
++		st::boxLabel));
++	Ui::AddSkip(container);
++	box->addRow(object_ptr<Ui::FlatLabel>(
++		box,
++		Lower(u"The price is set for each of %1."_q).arg(GiftsCount(count)),
++		st::boxDividerLabel));
++
++	Ui::AddSkip(container);
++	Ui::AddSkip(container);
++	box->addRow(object_ptr<Ui::PlainShadow>(box));
++	Ui::AddSkip(container);
++	Ui::AddSkip(container);
++
++	const auto onlyTon = box->addRow(
++		object_ptr<Ui::Checkbox>(
++			box,
++			tr::lng_gift_sell_only_ton(tr::now),
++			false,
++			st::defaultCheckbox));
++	state->onlyTon = onlyTon->checkedValue();
++
++	Ui::AddSkip(container);
++	box->addRow(
++		object_ptr<Ui::FlatLabel>(
++			container,
++			tr::lng_gift_sell_only_ton_about(tr::rich),
++			st::boxDividerLabel));
++	Ui::AddSkip(container);
++
++	rpl::duplicate(goods) | rpl::on_next([=](bool good) {
++		details->setTextColorOverride(
++			good ? st::windowSubTextFg->c : st::boxTextFgError->c);
++	}, details->lifetime());
++
++	const auto submit = [=] {
++		const auto value = state->computePrice();
++		if (!value || !*value) {
++			state->errors.fire({});
++			return;
++		}
++		box->closeBox();
++		submitted(*value);
++	};
++	std::move(
++		priceInput.submits
++	) | rpl::on_next(submit, details->lifetime());
++	box->addButton(tr::lng_gift_sell_put(), submit);
++	box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
++}
++
++void Sell(not_null<State*> state) {
++	const auto gifts = state->selected;
++	const auto weak = base::make_weak(state->list);
++	state->window->show(Box(
++		SellBox,
++		&state->window->session(),
++		int(gifts.size()),
++		[=](CreditsAmount price) {
++			StartFor(weak, LocalPasswordAction::SellGifts, [=](
++					not_null<State*> state) {
++				RunSellPrice(state, gifts, price);
++			});
++		}));
++}
++
++void Unlist(not_null<State*> state) {
++	const auto gifts = state->selected;
++	const auto weak = base::make_weak(state->list);
++	state->window->show(Ui::MakeConfirmBox({
++		.text = Lower(u"Remove %1 from sale?"_q)
++			.arg(GiftsCount(int(gifts.size()))),
++		.confirmed = [=](Fn<void()> close) {
++			close();
++			const auto strong = weak.get();
++			const auto current = strong ? Find(strong) : nullptr;
++			if (current && !current->busy) {
++				RunSellPrice(current, gifts, CreditsAmount());
++			}
++		},
++		.confirmText = tr::lng_gift_transfer_unlist(),
++	}));
++}
++
++void Convert(not_null<State*> state) {
++	const auto gifts = state->selected;
++	const auto weak = base::make_weak(state->list);
++	const auto show = state->window->uiShow();
++	auto stars = int64();
++	for (const auto &gift : gifts) {
++		stars += gift.starsConverted;
++	}
++	const auto total = int(gifts.size());
++	state->window->show(Ui::MakeConfirmBox({
++		.text = Lower(u"Convert %1 to %2 stars? This can't be undone."_q)
++			.arg(GiftsCount(total))
++			.arg(Lang::FormatCountDecimal(stars)),
++		.confirmed = [=](Fn<void()> close) {
++			close();
++			StartFor(weak, LocalPasswordAction::ConvertGifts, [=](
++					not_null<State*> state) {
++				RunBatch(state, Lower(u"Converting gifts"_q), total, [=](
++						int index,
++						Fn<void(bool)> done) {
++					const auto &gift = gifts[index];
++					Settings::ConvertSavedStarGift(
++						show,
++						gift.manageId,
++						int(gift.starsConverted),
++						done);
++				}, [=](int done) {
++					ShowBatchResult(
++						show,
++						done,
++						total,
++						Lower(u"%1 converted to %2 stars"_q)
++							.arg(GiftsCount(total))
++							.arg(Lang::FormatCountDecimal(stars)));
++				});
++			});
++		},
++		.confirmText = tr::lng_gift_convert_sure(),
++		.title = Lower(u"Convert to stars"_q),
++	}));
++}
++
++void AddToCollection(
++		not_null<State*> state,
++		int collectionId,
++		QString title) {
++	auto ids = std::vector<Data::SavedStarGiftId>();
++	for (const auto &gift : state->selected) {
++		if (!ranges::contains(gift.collectionIds, collectionId)) {
++			ids.push_back(gift.manageId);
++		}
++	}
++	if (ids.empty()) {
++		return;
++	}
++	state->busy = true;
++	const auto show = state->window->uiShow();
++	const auto session = &state->window->session();
++	const auto peer = state->peer;
++	const auto weak = base::make_weak(state->list);
++	const auto changed = state->collectionChanged;
++	auto inputs = QVector<MTPInputSavedStarGift>();
++	inputs.reserve(ids.size());
++	for (const auto &id : ids) {
++		inputs.push_back(Api::InputSavedStarGiftId(id));
++	}
++	using Flag = MTPpayments_UpdateStarGiftCollection::Flag;
++	session->api().request(MTPpayments_UpdateStarGiftCollection(
++		MTP_flags(Flag::f_add_stargift),
++		peer->input(),
++		MTP_int(collectionId),
++		MTPstring(),
++		MTPVector<MTPInputSavedStarGift>(),
++		MTP_vector<MTPInputSavedStarGift>(std::move(inputs)),
++		MTPVector<MTPInputSavedStarGift>()
++	)).done([=] {
++		session->data().notifyGiftsUpdate({
++			.peer = peer,
++			.collectionId = collectionId,
++			.added = ids,
++		});
++		show->showToast(Lower(u"%1 added to %2"_q)
++			.arg(GiftsCount(int(ids.size())))
++			.arg(title));
++		FinishFor(weak);
++		if (weak.get() && changed) {
++			changed(collectionId);
++		}
++	}).fail([=](const MTP::Error &error) {
++		ShowError(show, error);
++		FinishFor(weak);
++	}).send();
++}
++
++class ActionButton final
++	: public Ui::RippleButton
++	, public Ui::AbstractTooltipShower {
++public:
++	ActionButton(QWidget *parent, QString text);
++
++	void setReason(QString reason);
++	[[nodiscard]] const QString &reason() const;
++	[[nodiscard]] int naturalWidth() const;
++
++	QString tooltipText() const override;
++	QPoint tooltipPos() const override;
++	bool tooltipWindowActive() const override;
++
++protected:
++	void paintEvent(QPaintEvent *e) override;
++	void onStateChanged(State was, StateChangeSource source) override;
++	QImage prepareRippleMask() const override;
++	QPoint prepareRippleStartPosition() const override;
++
++private:
++	const QString _text;
++	QString _reason;
++
++};
++
++ActionButton::ActionButton(QWidget *parent, QString text)
++: RippleButton(parent, st::defaultLightButton.ripple)
++, _text(std::move(text)) {
++	resize(naturalWidth(), st::defaultLightButton.height);
++}
++
++void ActionButton::setReason(QString reason) {
++	if (_reason == reason) {
++		return;
++	}
++	_reason = std::move(reason);
++	setPointerCursor(_reason.isEmpty());
++	if (!_reason.isEmpty()) {
++		finishAnimating();
++	}
++	update();
++}
++
++const QString &ActionButton::reason() const {
++	return _reason;
++}
++
++int ActionButton::naturalWidth() const {
++	return st::semiboldFont->width(_text) + 2 * st::boxPadding.left();
++}
++
++QString ActionButton::tooltipText() const {
++	return _reason;
++}
++
++QPoint ActionButton::tooltipPos() const {
++	return QCursor::pos();
++}
++
++bool ActionButton::tooltipWindowActive() const {
++	return Ui::AppInFocus() && Ui::InFocusChain(window());
++}
++
++void ActionButton::paintEvent(QPaintEvent *e) {
++	auto p = QPainter(this);
++	const auto enabled = _reason.isEmpty();
++	if (enabled) {
++		if (isOver() || isDown()) {
++			auto hq = PainterHighQualityEnabler(p);
++			p.setPen(Qt::NoPen);
++			p.setBrush(st::lightButtonBgOver);
++			p.drawRoundedRect(rect(), st::buttonRadius, st::buttonRadius);
++		}
++		paintRipple(p, 0, 0);
++	}
++	p.setFont(st::semiboldFont);
++	p.setPen(enabled ? st::lightButtonFg : st::windowSubTextFg);
++	p.drawText(
++		rect(),
++		st::semiboldFont->elided(_text, width()),
++		style::al_center);
++}
++
++void ActionButton::onStateChanged(State was, StateChangeSource source) {
++	RippleButton::onStateChanged(was, source);
++	const auto wasOver = static_cast<bool>(was & StateFlag::Over);
++	if (wasOver == isOver()) {
++		return;
++	} else if (isOver() && !_reason.isEmpty()) {
++		Ui::Tooltip::Show(300, this);
++	} else if (!isOver()) {
++		Ui::Tooltip::Hide();
++	}
++}
++
++QImage ActionButton::prepareRippleMask() const {
++	return Ui::RippleAnimation::RoundRectMask(size(), st::buttonRadius);
++}
++
++QPoint ActionButton::prepareRippleStartPosition() const {
++	return _reason.isEmpty()
++		? mapFromGlobal(QCursor::pos())
++		: DisabledRippleStartPosition();
++}
++
+ class Bar final : public Ui::RpWidget {
+ public:
+-	Bar(not_null<State*> state);
++	explicit Bar(not_null<State*> state);
+ 
+ 	[[nodiscard]] static int FullHeight();
+ 
+ private:
++	struct Entry {
++		Action action = Action::Show;
++		not_null<ActionButton*> button;
++	};
++
+ 	void paintEvent(QPaintEvent *e) override;
+ 
+-	not_null<Ui::RoundButton*> addAction(
+-		const QString &text,
+-		Fn<void()> callback);
+ 	void refresh();
+ 	void updateControlsGeometry();
+ 	void toggleEscape(bool enabled);
++	void run(Action action, QPoint global);
++	void showOverflow();
++	void showCollections(QPoint global);
+ 
+ 	const not_null<State*> _state;
+ 	object_ptr<Ui::IconButton> _cancel;
+-	std::vector<not_null<Ui::RoundButton*>> _actions;
+-	Ui::RoundButton *_show = nullptr;
+-	Ui::RoundButton *_hide = nullptr;
+-	Ui::RoundButton *_transfer = nullptr;
+-	Ui::RoundButton *_pin = nullptr;
+-	Ui::RoundButton *_unpin = nullptr;
++	std::vector<Entry> _entries;
++	object_ptr<ActionButton> _more;
++	std::vector<Action> _overflow;
++	base::unique_qptr<Ui::PopupMenu> _menu;
+ 	rpl::lifetime _escape;
+ 	QString _text;
+ 
+@@ -523,21 +1165,23 @@ private:
+ Bar::Bar(not_null<State*> state)
+ : RpWidget(state->scroll->parentWidget())
+ , _state(state)
+-, _cancel(this, st::dialogsMenuToggle) {
++, _cancel(this, st::dialogsMenuToggle)
++, _more(this, QString::fromUtf8("\xe2\x8b\xaf")) {
+ 	_cancel->setIconOverride(
+ 		&st::boxTitleCloseIcon,
+ 		&st::boxTitleCloseIconOver);
+ 	_cancel->setAccessibleName(tr::lng_cancel(tr::now));
+ 	_cancel->setClickedCallback([=] { SetActive(_state, false); });
+-	_show = addAction(Lower(u"Show"_q), [=] { ToggleSaved(_state, true); });
+-	_hide = addAction(Lower(u"Hide"_q), [=] { ToggleSaved(_state, false); });
+-	_transfer = addAction(tr::lng_gift_transfer_button(tr::now), [=] {
+-		Transfer(_state);
+-	});
+-	_pin = addAction(Lower(u"Pin"_q), [=] { TogglePinned(_state, true); });
+-	_unpin = addAction(Lower(u"Unpin"_q), [=] {
+-		TogglePinned(_state, false);
+-	});
++	for (const auto action : kActions) {
++		const auto button = Ui::CreateChild<ActionButton>(
++			this,
++			ActionName(action));
++		button->setClickedCallback([=] {
++			run(action, button->mapToGlobal(QPoint()));
++		});
++		_entries.push_back({ action, button });
++	}
++	_more->setClickedCallback([=] { showOverflow(); });
+ 
+ 	_state->scroll->geometryValue() | rpl::on_next([=](QRect geometry) {
+ 		const auto height = FullHeight();
+@@ -567,42 +1211,88 @@ int Bar::FullHeight() {
+ 		+ 2 * skip.y();
+ }
+ 
+-not_null<Ui::RoundButton*> Bar::addAction(
+-		const QString &text,
+-		Fn<void()> callback) {
+-	const auto button = Ui::CreateChild<Ui::RoundButton>(
++void Bar::run(Action action, QPoint global) {
++	if (_state->busy || !Reason(_state, action).isEmpty()) {
++		return;
++	}
++	switch (action) {
++	case Action::Show: ToggleSaved(_state, true); break;
++	case Action::Hide: ToggleSaved(_state, false); break;
++	case Action::Pin: TogglePinned(_state, true); break;
++	case Action::Unpin: TogglePinned(_state, false); break;
++	case Action::Transfer: Transfer(_state); break;
++	case Action::Sell: Sell(_state); break;
++	case Action::Unlist: Unlist(_state); break;
++	case Action::Convert: Convert(_state); break;
++	case Action::Collection: showCollections(global); break;
++	}
++}
++
++void Bar::showOverflow() {
++	if (_overflow.empty()) {
++		return;
++	}
++	_menu = base::make_unique_q<Ui::PopupMenu>(
+ 		this,
+-		rpl::single(text),
+-		st::defaultLightButton);
+-	button->setTextTransform(Ui::RoundButtonTextTransform::NoTransform);
+-	button->setClickedCallback([=] {
+-		if (!_state->busy) {
+-			callback();
++		st::popupMenuWithIcons);
++	for (const auto action : _overflow) {
++		const auto reason = Reason(_state, action);
++		const auto text = reason.isEmpty()
++			? ActionName(action)
++			: (ActionName(action) + u" ("_q + reason + ')');
++		const auto item = _menu->addAction(text, [=] {
++			crl::on_main(this, [=] {
++				run(action, QCursor::pos());
++			});
++		});
++		if (!reason.isEmpty()) {
++			item->setEnabled(false);
+ 		}
+-	});
+-	_actions.push_back(button);
+-	return button;
++	}
++	_menu->popup(_more->mapToGlobal(QPoint()));
++}
++
++void Bar::showCollections(QPoint global) {
++	if (!_state->collections) {
++		return;
++	}
++	const auto collections = _state->collections();
++	if (collections.empty()) {
++		return;
++	}
++	_menu = base::make_unique_q<Ui::PopupMenu>(
++		this,
++		st::popupMenuWithIcons);
++	for (const auto &collection : collections) {
++		const auto id = collection.id;
++		const auto title = collection.title;
++		const auto inside = ranges::all_of(
++			_state->selected,
++			[&](const Gift &gift) {
++				return ranges::contains(gift.collectionIds, id);
++			});
++		const auto item = _menu->addAction(
++			inside
++				? (title + u" ("_q + Lower(u"already there"_q) + ')')
++				: title,
++			[=] {
++				if (!_state->busy) {
++					AddToCollection(_state, id, title);
++				}
++			});
++		if (inside) {
++			item->setEnabled(false);
++		}
++	}
++	_menu->popup(global);
+ }
+ 
+ void Bar::refresh() {
+-	const auto &selected = _state->selected;
+-	const auto count = int(selected.size());
++	const auto count = int(_state->selected.size());
+ 	_text = Lower(u"%1 selected"_q).arg(count);
+-	const auto any = (count > 0);
+-	const auto allPinned = any
+-		&& ranges::all_of(selected, &Data::SavedStarGift::pinned);
+-	const auto pinnable = any
+-		&& !allPinned
+-		&& ranges::all_of(selected, [](const Data::SavedStarGift &gift) {
+-			return gift.info.unique && !gift.hidden;
+-		});
+-	_show->setVisible(ranges::any_of(selected, &Data::SavedStarGift::hidden));
+-	_hide->setVisible(ranges::any_of(selected, [](const auto &gift) {
+-		return !gift.hidden;
+-	}));
+-	_transfer->setVisible(any && ranges::all_of(selected, Transferable));
+-	_pin->setVisible(pinnable);
+-	_unpin->setVisible(allPinned);
++	for (const auto &entry : _entries) {
++		entry.button->setReason(Reason(_state, entry.action));
++	}
+ 	updateControlsGeometry();
+ 	raise();
+ }
+@@ -610,23 +1300,51 @@ void Bar::refresh() {
+ void Bar::updateControlsGeometry() {
+ 	const auto skip = st::dialogsFilterPadding;
+ 	_cancel->moveToRight(skip.x(), skip.y());
+-	auto visible = std::vector<not_null<Ui::RoundButton*>>();
+-	for (const auto &button : _actions) {
+-		if (!button->isHidden()) {
+-			visible.push_back(button);
+-		}
++	const auto top = skip.y() + _cancel->height() + skip.y();
++	const auto available = width() - 2 * skip.x();
++	const auto gap = skip.x();
++	const auto height = st::defaultLightButton.height;
++	auto total = -gap;
++	for (const auto &entry : _entries) {
++		total += entry.button->naturalWidth() + gap;
+ 	}
+-	if (!visible.empty()) {
+-		const auto count = int(visible.size());
+-		const auto available = width() - (count + 1) * skip.x();
+-		const auto single = std::max(available / count, 1);
++	_overflow.clear();
++	if (total <= available) {
++		const auto count = int(_entries.size());
++		const auto extra = (available - total) / count;
+ 		auto left = skip.x();
+-		const auto top = skip.y() + _cancel->height() + skip.y();
+-		for (const auto &button : visible) {
+-			button->setFullWidth(single);
+-			button->moveToLeft(left, top);
+-			left += single + skip.x();
++		for (const auto &entry : _entries) {
++			const auto width = entry.button->naturalWidth() + extra;
++			entry.button->setGeometry(left, top, width, height);
++			entry.button->show();
++			left += width + gap;
+ 		}
++		_more->hide();
++	} else {
++		const auto more = _more->naturalWidth();
++		const auto limit = available - more - gap;
++		auto left = 0;
++		for (const auto &entry : _entries) {
++			const auto width = entry.button->naturalWidth();
++			if (_overflow.empty() && (left + width <= limit)) {
++				entry.button->setGeometry(
++					skip.x() + left,
++					top,
++					width,
++					height);
++				entry.button->show();
++				left += width + gap;
++			} else {
++				entry.button->hide();
++				_overflow.push_back(entry.action);
++			}
++		}
++		_more->setGeometry(
++			skip.x() + available - more,
++			top,
++			more,
++			height);
++		_more->show();
+ 	}
+ 	update();
+ }
+@@ -752,7 +1470,9 @@ void SetupGiftSelection(
+ 		Ui::ScrollArea *scroll,
+ 		not_null<Window::SessionController*> window,
+ 		not_null<PeerData*> peer,
+-		Fn<void()> refresh) {
++		Fn<void()> refresh,
++		Fn<std::vector<Data::GiftCollection>()> collections,
++		Fn<void(int)> collectionChanged) {
+ 	if (!scroll || !GiftSelect() || !peer->canManageGifts()) {
+ 		return;
+ 	}
+@@ -761,7 +1481,9 @@ void SetupGiftSelection(
+ 		scroll,
+ 		window,
+ 		peer,
+-		std::move(refresh));
++		std::move(refresh),
++		std::move(collections),
++		std::move(collectionChanged));
+ 	peer->owner().giftUpdates(
+ 	) | rpl::on_next([=](const Data::GiftUpdate &update) {
+ 		using Action = Data::GiftUpdate::Action;
+@@ -782,6 +1504,7 @@ void SetupGiftSelection(
+ 		case Action::Convert:
+ 		case Action::Transfer:
+ 		case Action::Delete: selected.erase(i); break;
++		case Action::ResaleChange: break;
+ 		default: return;
+ 		}
+ 		state->changes.fire({});
+diff --git a/Telegram/SourceFiles/tele/tele_gift_list.h b/Telegram/SourceFiles/tele/tele_gift_list.h
+index 674a81b9a09f7450dc279949bc2290f9b7df7093..5ef1563ce0c9241df924c3fe4868c02d7aca5a0d 100644
+--- a/Telegram/SourceFiles/tele/tele_gift_list.h
++++ b/Telegram/SourceFiles/tele/tele_gift_list.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ namespace Data {
++struct GiftCollection;
+ struct SavedStarGift;
+ class SavedStarGiftId;
+ } // namespace Data
+@@ -36,7 +37,9 @@ void SetupGiftSelection(
+ 	Ui::ScrollArea *scroll,
+ 	not_null<Window::SessionController*> window,
+ 	not_null<PeerData*> peer,
+-	Fn<void()> refresh);
++	Fn<void()> refresh,
++	Fn<std::vector<Data::GiftCollection>()> collections,
++	Fn<void(int)> collectionChanged);
+ void FillGiftSelectionMenu(
+ 	not_null<Ui::RpWidget*> list,
+ 	const Ui::Menu::MenuCallback &addAction);

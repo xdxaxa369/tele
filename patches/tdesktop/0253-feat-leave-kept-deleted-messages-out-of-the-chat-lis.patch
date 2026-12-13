@@ -1,0 +1,338 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 7 Oct 2026 18:12:36 +0300
+Subject: [PATCH] feat: leave kept deleted messages out of the chat list
+
+---
+ Telegram/SourceFiles/history/history.cpp      |  14 ++-
+ .../SourceFiles/settings/settings_tele.cpp    |   5 +
+ Telegram/SourceFiles/tele/tele_deleted.cpp    | 114 ++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_deleted.h      |   3 +
+ Telegram/SourceFiles/tele/tele_options.cpp    |  22 ++++
+ Telegram/SourceFiles/tele/tele_options.h      |   3 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |   1 +
+ 7 files changed, 158 insertions(+), 4 deletions(-)
+
+diff --git a/Telegram/SourceFiles/history/history.cpp b/Telegram/SourceFiles/history/history.cpp
+index 6522f7165e483213ea12f4a5005ac05b1f5bb9ef..e29da3745594bc66c9a5f81f33b8606dfd4f6a9b 100644
+--- a/Telegram/SourceFiles/history/history.cpp
++++ b/Telegram/SourceFiles/history/history.cpp
+@@ -283,7 +283,8 @@ void History::itemVanished(not_null<HistoryItem*> item) {
+ 	}
+ 	if ((!item->out() || item->isPost())
+ 		&& item->unread(this)
+-		&& unreadCount() > 0) {
++		&& unreadCount() > 0
++		&& !Tele::LeftOutOfLists(item)) {
+ 		setUnreadCount(unreadCount() - 1);
+ 	}
+ 	if (const auto media = item->media()) {
+@@ -2234,7 +2235,8 @@ std::optional<int> History::countStillUnreadLocal(MsgId readTillId) const {
+ 				for (const auto &message : block->messages) {
+ 					const auto item = message->data();
+ 					if (!item->isRegular()
+-						|| (item->out() && !item->isFromScheduled())) {
++						|| (item->out() && !item->isFromScheduled())
++						|| Tele::LeftOutOfLists(item)) {
+ 						continue;
+ 					} else if (item->id > readTillId) {
+ 						break;
+@@ -2268,7 +2270,7 @@ std::optional<int> History::countStillUnreadLocal(MsgId readTillId) const {
+ 			if (item->isRegular()) {
+ 				if (item->id <= readTillId) {
+ 					return result;
+-				} else if (!item->out()) {
++				} else if (!item->out() && !Tele::LeftOutOfLists(item)) {
+ 					++result;
+ 				}
+ 			}
+@@ -2289,7 +2291,8 @@ std::optional<int> History::countStillUnreadLocalFromMessages(
+ 		const auto item = owner().message(peer->id, id);
+ 		return item
+ 			&& item->isRegular()
+-			&& !item->out();
++			&& !item->out()
++			&& !Tele::LeftOutOfLists(item);
+ 	});
+ }
+ 
+@@ -2378,6 +2381,9 @@ MsgId History::outboxReadTillId() const {
+ }
+ 
+ HistoryItem *History::lastAvailableMessage() const {
++	if (const auto listed = Tele::LastListedMessage(this)) {
++		return *listed;
++	}
+ 	return isEmpty() ? nullptr : blocks.back()->messages.back()->data().get();
+ }
+ 
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index a6769076719df3d43e6be7d4bb92236b24ea4c0b..262cd766298e41569442795ccd034aefe30f6ea9 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3037,6 +3037,11 @@ void FillMessages(SectionBuilder &builder) {
+ 				::Tele::kOptionDeletedIcon,
+ 				{},
+ 				::Tele::kOptionKeepDeleted);
++			AddOptionToggle(
++				builder,
++				::Tele::kOptionDeletedOutOfLists,
++				{ u"unread"_q, u"counter"_q, u"chats list"_q, u"preview"_q },
++				::Tele::kOptionKeepDeleted);
+ 			AddButtonChoice(
+ 				builder,
+ 				::Tele::kOptionDeletedReply,
+diff --git a/Telegram/SourceFiles/tele/tele_deleted.cpp b/Telegram/SourceFiles/tele/tele_deleted.cpp
+index 1f85a817c37718e0097a6a8e1bedaa0d9e224913..30f16b11fef497c1c197dad813a2257ab40b4b53 100644
+--- a/Telegram/SourceFiles/tele/tele_deleted.cpp
++++ b/Telegram/SourceFiles/tele/tele_deleted.cpp
+@@ -1,15 +1,22 @@
+ #include "tele/tele_deleted.h"
+ 
++#include "core/application.h"
+ #include "data/data_histories.h"
++#include "data/data_forum.h"
++#include "data/data_forum_topic.h"
+ #include "data/data_media_types.h"
+ #include "data/data_session.h"
+ #include "data/data_user.h"
++#include "data/data_saved_sublist.h"
+ #include "history/history.h"
+ #include "history/history_item.h"
++#include "history/history_item_helpers.h"
+ #include "history/view/history_view_element.h"
++#include "history/history_unread_things.h"
+ #include "ui/chat/chat_style.h"
+ #include "ui/painter.h"
+ #include "main/main_session.h"
++#include "window/notifications_manager.h"
+ #include "tele/tele_drafts_section.h"
+ #include "tele/tele_kept_store.h"
+ #include "tele/tele_options.h"
+@@ -56,11 +63,90 @@ void RefreshAll() {
+ 	}
+ }
+ 
++void LeaveLists(not_null<HistoryItem*> item) {
++	if (const auto thread = item->maybeNotificationThread()) {
++		thread->removeNotification(item);
++	}
++	if (CanHoldItemNotification(item)) {
++		Core::App().notifications().clearFromItem(item);
++	}
++	const auto history = item->history();
++	const auto topic = item->topic();
++	if (item->isUnreadMention()) {
++		history->unreadMentions().erase(item->id);
++		if (topic) {
++			topic->unreadMentions().erase(item->id);
++		}
++	}
++	if (item->hasUnreadReaction()) {
++		history->unreadReactions().erase(item->id);
++		if (topic) {
++			topic->unreadReactions().erase(item->id);
++		} else if (const auto sublist = item->savedSublist()) {
++			sublist->unreadReactions().erase(item->id);
++		}
++	}
++	if (item->hasUnreadPollVote()) {
++		history->unreadPollVotes().erase(item->id);
++		if (topic) {
++			topic->unreadPollVotes().erase(item->id);
++		}
++	}
++	if (topic) {
++		topic->applyItemRemoved(item->id);
++	}
++	if (const auto sublist = item->savedSublist()) {
++		sublist->applyItemRemoved(item->id);
++	}
++}
++
++void LeaveLists(const std::vector<not_null<HistoryItem*>> &items) {
++	auto histories = base::flat_set<not_null<History*>>();
++	auto topics = base::flat_set<not_null<Data::ForumTopic*>>();
++	for (const auto &item : items) {
++		const auto history = item->history();
++		const auto unread = !item->out() && item->unread(history);
++		if (unread
++			|| history->lastMessage() == item
++			|| history->chatListMessage() == item) {
++			histories.emplace(history);
++		}
++		if (const auto topic = item->topic(); topic && unread) {
++			topics.emplace(topic);
++		}
++		LeaveLists(item);
++	}
++	for (const auto &history : histories) {
++		history->owner().histories().requestDialogEntry(history);
++	}
++	for (const auto &topic : topics) {
++		topic->forum()->requestTopic(topic->rootId());
++	}
++}
++
++void LeaveAllLists() {
++	auto items = std::vector<not_null<HistoryItem*>>();
++	for (const auto &[session, histories] : Get().sessions) {
++		for (const auto &[history, kept] : histories) {
++			for (const auto &[id, item] : kept) {
++				items.push_back(item);
++			}
++		}
++	}
++	LeaveLists(items);
++}
++
+ State::State() {
+ 	DeletedTrashIconValue(
+ 	) | rpl::skip(1) | rpl::on_next([] {
+ 		RefreshAll();
+ 	}, lifetime);
++	DeletedOutOfListsValue(
++	) | rpl::skip(1) | rpl::filter(
++		rpl::mappers::_1
++	) | rpl::on_next([] {
++		LeaveAllLists();
++	}, lifetime);
+ }
+ 
+ void Forget(
+@@ -196,6 +282,9 @@ void Keep(std::vector<not_null<HistoryItem*>> &items, bool own) {
+ 	for (const auto &history : histories) {
+ 		Get().changes.fire_copy(history);
+ 	}
++	if (DeletedOutOfLists()) {
++		LeaveLists(kept);
++	}
+ }
+ 
+ void Restore(not_null<History*> history) {
+@@ -243,6 +332,31 @@ bool IsKeptDeleted(not_null<const HistoryItem*> item) {
+ 	return (i != end(*items)) && (i->second.get() == item.get());
+ }
+ 
++bool LeftOutOfLists(not_null<const HistoryItem*> item) {
++	return DeletedOutOfLists() && IsKeptDeleted(item);
++}
++
++std::optional<HistoryItem*> LastListedMessage(
++		not_null<const History*> history) {
++	if (!DeletedOutOfLists() || Get().sessions.empty()) {
++		return std::nullopt;
++	}
++	const auto kept = Find(const_cast<History*>(history.get()));
++	if (!kept || kept->empty()) {
++		return std::nullopt;
++	}
++	for (const auto &block : ranges::views::reverse(history->blocks)) {
++		for (const auto &view : ranges::views::reverse(block->messages)) {
++			const auto item = view->data();
++			const auto i = kept->find(item->id);
++			if (i == end(*kept) || i->second.get() != item.get()) {
++				return item.get();
++			}
++		}
++	}
++	return nullptr;
++}
++
+ bool DeletedIconShown(not_null<const HistoryItem*> item) {
+ 	return DeletedTrashIcon() && IsKeptDeleted(item);
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_deleted.h b/Telegram/SourceFiles/tele/tele_deleted.h
+index 90f6cb74c6370486ab7cef787ba6fd1410af4c31..8701794e5529bf2de9bc90f0b139521b6319265c 100644
+--- a/Telegram/SourceFiles/tele/tele_deleted.h
++++ b/Telegram/SourceFiles/tele/tele_deleted.h
+@@ -17,6 +17,9 @@ void KeepDeleted(std::vector<not_null<HistoryItem*>> &items);
+ void KeepOwnDeleted(std::vector<not_null<HistoryItem*>> &items);
+ void UnkeepDeleted(not_null<HistoryItem*> item);
+ [[nodiscard]] bool IsKeptDeleted(not_null<const HistoryItem*> item);
++[[nodiscard]] bool LeftOutOfLists(not_null<const HistoryItem*> item);
++[[nodiscard]] std::optional<HistoryItem*> LastListedMessage(
++	not_null<const History*> history);
+ [[nodiscard]] bool DeletedIconShown(not_null<const HistoryItem*> item);
+ [[nodiscard]] int DeletedIconWidth();
+ int PaintDeletedIcon(QPainter &p, int right, int top);
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index b5ab59831bcd45c3dafa1a8770f871d8d8f8110b..fd54fb4c6d7739f7479a858539287bf11bf375d7 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -96,6 +96,7 @@ const char kOptionKeepDeletedSaved[] = "tele-keep-deleted-saved";
+ const char kOptionKeepDeletedOwn[] = "tele-keep-deleted-own";
+ const char kOptionKeepDeletedPersist[] = "tele-keep-deleted-persist";
+ const char kOptionDeletedIcon[] = "tele-deleted-icon";
++const char kOptionDeletedOutOfLists[] = "tele-deleted-out-of-lists";
+ const char kOptionDeletedReply[] = "tele-deleted-reply";
+ const char kOptionDeletedQuoteName[] = "tele-deleted-quote-name";
+ const char kOptionSavedHistoryPeriod[] = "tele-saved-history-period";
+@@ -775,6 +776,12 @@ base::options::toggle DeletedIconOption({
+ 	.name = "Mark with a trash icon instead of fading",
+ });
+ 
++base::options::toggle DeletedOutOfListsOption({
++	.id = kOptionDeletedOutOfLists,
++	.name = "Leave them out of the chat list and unread counts",
++	.description = "They stay in the chat itself.",
++});
++
+ base::options::option<QString> DeletedReplyOption({
+ 	.id = kOptionDeletedReply,
+ 	.name = "Replies to deleted messages",
+@@ -2259,6 +2266,21 @@ rpl::producer<bool> DeletedTrashIconValue() {
+ 	}) | rpl::distinct_until_changed();
+ }
+ 
++bool DeletedOutOfLists() {
++	return KeepDeletedOption.value() && DeletedOutOfListsOption.value();
++}
++
++rpl::producer<bool> DeletedOutOfListsValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(rpl::merge(
++		KeepDeletedOption.changes(),
++		DeletedOutOfListsOption.changes()
++	)) | rpl::map([] {
++		return DeletedOutOfLists();
++	}) | rpl::distinct_until_changed();
++}
++
+ QString DeletedReply() {
+ 	return DeletedReplyOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index e9bd509847f8dd701c8fc654e2a301a56ff5fb0e..b8135d9ead9b94a391a75771cb3a403bb42ff59a 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -91,6 +91,7 @@ extern const char kOptionKeepDeletedSaved[];
+ extern const char kOptionKeepDeletedOwn[];
+ extern const char kOptionKeepDeletedPersist[];
+ extern const char kOptionDeletedIcon[];
++extern const char kOptionDeletedOutOfLists[];
+ extern const char kOptionDeletedReply[];
+ extern const char kOptionDeletedQuoteName[];
+ extern const char kOptionSavedHistoryPeriod[];
+@@ -352,6 +353,8 @@ void SetHiddenWords(const QString &value);
+ [[nodiscard]] rpl::producer<bool> KeepDeletedPersistValue();
+ [[nodiscard]] bool DeletedTrashIcon();
+ [[nodiscard]] rpl::producer<bool> DeletedTrashIconValue();
++[[nodiscard]] bool DeletedOutOfLists();
++[[nodiscard]] rpl::producer<bool> DeletedOutOfListsValue();
+ [[nodiscard]] QString DeletedReply();
+ void SetDeletedReply(const QString &value);
+ [[nodiscard]] rpl::producer<QString> DeletedReplyValue();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 80aeb5e5be37b889d2782f9607c0c8d52f1c8b82..828a3399c0b6fadcec813f021c3d65883c8478b2 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -182,6 +182,7 @@ struct Spec {
+ 		Toggle(kOptionKeepDeletedOwn),
+ 		Toggle(kOptionKeepDeletedPersist),
+ 		Toggle(kOptionDeletedIcon),
++		Toggle(kOptionDeletedOutOfLists),
+ 		Toggle(kOptionRevealSpoilers),
+ 		Toggle(kOptionCodeLineNumbers),
+ 		Toggle(kOptionCopyProtected),

@@ -1,0 +1,167 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sat, 3 Oct 2026 08:09:28 +0300
+Subject: [PATCH] fix: show oversized stickers as files like the server does
+
+---
+ Telegram/CMakeLists.txt                       |  2 +
+ Telegram/SourceFiles/data/data_document.cpp   |  5 ++
+ .../SourceFiles/data/data_media_types.cpp     |  3 +-
+ .../SourceFiles/storage/localimageloader.cpp  |  7 ++-
+ .../SourceFiles/tele/tele_sticker_truth.cpp   | 48 +++++++++++++++++++
+ .../SourceFiles/tele/tele_sticker_truth.h     | 12 +++++
+ 6 files changed, 74 insertions(+), 3 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_sticker_truth.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_sticker_truth.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 93f85dfada10a45207e304a47d640ea290b69a36..8e88f9641f3ad56d39a0c66361d25fe44a3fe550 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3204,6 +3204,8 @@ PRIVATE
+     tele/tele_stars_tools.h
+     tele/tele_sticker_captions.cpp
+     tele/tele_sticker_captions.h
++    tele/tele_sticker_truth.cpp
++    tele/tele_sticker_truth.h
+     tele/tele_streamer_mode.cpp
+     tele/tele_streamer_mode.h
+     tele/tele_streaming_audio.cpp
+diff --git a/Telegram/SourceFiles/data/data_document.cpp b/Telegram/SourceFiles/data/data_document.cpp
+index 8c50335cef766f06acebbed04fa6e5ae8f04fe18..270bfa64826a3429e02682ef3b36c08058b36442 100644
+--- a/Telegram/SourceFiles/data/data_document.cpp
++++ b/Telegram/SourceFiles/data/data_document.cpp
+@@ -43,6 +43,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "window/window_session_controller.h"
+ #include "tele/tele_download_folders.h"
+ #include "tele/tele_download_paths.h"
++#include "tele/tele_sticker_truth.h"
+ 
+ #include <QtCore/QBuffer>
+ #include <QtCore/QMimeType>
+@@ -367,6 +368,10 @@ void DocumentData::setattributes(
+ 		| kStreamingSupportedMask);
+ 	_flags |= kStreamingSupportedUnknown;
+ 
++	if (type == StickerDocument && Tele::LacksStickerAttribute(attributes)) {
++		type = FileDocument;
++		_additional = nullptr;
++	}
+ 	validateLottieSticker();
+ 
+ 	auto wasVideoData = isVideoFile() ? std::move(_additional) : nullptr;
+diff --git a/Telegram/SourceFiles/data/data_media_types.cpp b/Telegram/SourceFiles/data/data_media_types.cpp
+index eac7a61f4c22b769395cadd03e4b9e8071029c40..b06ee5e57b17878ddc1b90160a215ab144063a4c 100644
+--- a/Telegram/SourceFiles/data/data_media_types.cpp
++++ b/Telegram/SourceFiles/data/data_media_types.cpp
+@@ -1483,11 +1483,12 @@ bool MediaFile::updateSentMedia(const MTPMessageMedia &media) {
+ 		return false;
+ 	}
+ 	const auto owner = &parent()->history()->owner();
++	const auto sticker = (_document->sticker() != nullptr);
+ 	owner->documentConvert(_document, *content);
+ 	if (const auto cover = _videoCover ? data.vvideo_cover() : nullptr) {
+ 		owner->photoConvert(_videoCover, *cover);
+ 	}
+-	return true;
++	return (_document->sticker() != nullptr) == sticker;
+ }
+ 
+ std::unique_ptr<HistoryView::Media> MediaFile::createView(
+diff --git a/Telegram/SourceFiles/storage/localimageloader.cpp b/Telegram/SourceFiles/storage/localimageloader.cpp
+index 960bc9e74ee18430d3223a5280daa339ebf281c5..6885d9405829f95599be4d9005e9f9bae880afe8 100644
+--- a/Telegram/SourceFiles/storage/localimageloader.cpp
++++ b/Telegram/SourceFiles/storage/localimageloader.cpp
+@@ -41,6 +41,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/image/image_prepare.h"
+ #include "window/themes/window_theme_preview.h"
+ #include "tele/tele_gif_video.h"
++#include "tele/tele_sticker_truth.h"
+ 
+ #include <QtCore/QBuffer>
+ #include <QtGui/QImageWriter>
+@@ -673,8 +674,10 @@ bool FileLoadTask::CheckForImage(
+ 		std::unique_ptr<Ui::PreparedFileInformation> &result) {
+ 	auto read = [&] {
+ 		if (filepath.endsWith(u".tgs"_q, Qt::CaseInsensitive)) {
+-			auto image = Lottie::ReadThumbnail(
+-				Lottie::ReadContent(content, filepath));
++			auto image = Tele::ReadStickerThumbnail(
++				content,
++				filepath,
++				result->filemime);
+ 			const auto success = !image.isNull();
+ 			if (success) {
+ 				result->filemime = u"application/x-tgsticker"_q;
+diff --git a/Telegram/SourceFiles/tele/tele_sticker_truth.cpp b/Telegram/SourceFiles/tele/tele_sticker_truth.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..58be572a74c4d1faa2ea46ac781ef0ab7db2805f
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sticker_truth.cpp
+@@ -0,0 +1,48 @@
++#include "tele/tele_sticker_truth.h"
++
++#include "lottie/lottie_animation.h"
++#include "lottie/lottie_common.h"
++
++#include <QtCore/QMimeDatabase>
++
++namespace Tele {
++namespace {
++
++constexpr auto kMaxTgsBytes = 64 * 1024;
++
++[[nodiscard]] QString FileMime(
++		const QByteArray &bytes,
++		const QString &filepath) {
++	const auto database = QMimeDatabase();
++	return (bytes.isEmpty() && !filepath.isEmpty())
++		? database.mimeTypeForFile(
++			filepath,
++			QMimeDatabase::MatchContent).name()
++		: database.mimeTypeForData(bytes).name();
++}
++
++} // namespace
++
++QImage ReadStickerThumbnail(
++		const QByteArray &content,
++		const QString &filepath,
++		QString &filemime) {
++	const auto bytes = Lottie::ReadContent(content, filepath);
++	auto result = (!bytes.isEmpty() && bytes.size() <= kMaxTgsBytes)
++		? Lottie::ReadThumbnail(bytes)
++		: QImage();
++	if (result.isNull()) {
++		filemime = FileMime(bytes, filepath);
++	}
++	return result;
++}
++
++bool LacksStickerAttribute(
++		const QVector<MTPDocumentAttribute> &attributes) {
++	return ranges::none_of(attributes, [](const MTPDocumentAttribute &a) {
++		return (a.type() == mtpc_documentAttributeSticker)
++			|| (a.type() == mtpc_documentAttributeCustomEmoji);
++	});
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_sticker_truth.h b/Telegram/SourceFiles/tele/tele_sticker_truth.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..c39a05a6c01e12fb319750166711f62365145f0b
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sticker_truth.h
+@@ -0,0 +1,12 @@
++#pragma once
++
++namespace Tele {
++
++[[nodiscard]] QImage ReadStickerThumbnail(
++	const QByteArray &content,
++	const QString &filepath,
++	QString &filemime);
++[[nodiscard]] bool LacksStickerAttribute(
++	const QVector<MTPDocumentAttribute> &attributes);
++
++} // namespace Tele

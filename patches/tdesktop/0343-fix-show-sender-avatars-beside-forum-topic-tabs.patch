@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 18 Nov 2026 02:40:04 +0300
+Subject: [PATCH] fix: show sender avatars beside forum topic tabs
+
+---
+ Telegram/SourceFiles/history/history_widget.cpp  |  8 ++++++--
+ .../history/view/history_view_chat_section.cpp   | 16 ++++++++++------
+ 2 files changed, 16 insertions(+), 8 deletions(-)
+
+diff --git a/Telegram/SourceFiles/history/history_widget.cpp b/Telegram/SourceFiles/history/history_widget.cpp
+index 6b9969454544b393441877cc44be130d36f681be..3c670f0c191a72659411a9fd16f2745ef4b76db7 100644
+--- a/Telegram/SourceFiles/history/history_widget.cpp
++++ b/Telegram/SourceFiles/history/history_widget.cpp
+@@ -11097,12 +11097,16 @@ void HistoryWidget::validateSubsectionTabs() {
+ 		_subsectionTabs = nullptr;
+ 		updateControlsGeometry();
+ 	}, _subsectionTabsLifetime);
++	const auto hideUserpics = [=] {
++		return (_subsectionTabs->leftSkip() > 0)
++			&& !(_history->peer->isMegagroup() && _history->peer->forum());
++	};
+ 	_subsectionTabs->layoutRequests() | rpl::on_next([=] {
+-		_list->toggleRemoveFromUserpics(_subsectionTabs->leftSkip() > 0);
++		_list->toggleRemoveFromUserpics(hideUserpics());
+ 		updateControlsGeometry();
+ 		orderWidgets();
+ 	}, _subsectionTabsLifetime);
+-	_list->toggleRemoveFromUserpics(_subsectionTabs->leftSkip() > 0);
++	_list->toggleRemoveFromUserpics(hideUserpics());
+ 	updateControlsGeometry();
+ 	orderWidgets();
+ }
+diff --git a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp b/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
+index 90bafbd27acfa986819ffae931d2d3d13c54b7b3..67f5d7dfb149ab1b75704c2aeb1231275e3bfa4c 100644
+--- a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
+@@ -3147,17 +3147,21 @@ void ChatWidget::validateSubsectionTabs() {
+ 		_subsectionTabs = nullptr;
+ 		updateControlsGeometry();
+ 	}, _subsectionTabsLifetime);
++	const auto sidebarMode = [=]() -> std::optional<ElementChatMode> {
++		if (!_subsectionTabs->leftSkip()) {
++			return std::nullopt;
++		}
++		return (_peer->isMegagroup() && _peer->forum())
++			? ElementChatMode::Default
++			: ElementChatMode::Narrow;
++	};
+ 	_subsectionTabs->layoutRequests() | rpl::on_next([=] {
+-		_inner->overrideChatMode((_subsectionTabs->leftSkip() > 0)
+-			? ElementChatMode::Narrow
+-			: std::optional<ElementChatMode>());
++		_inner->overrideChatMode(sidebarMode());
+ 		updateControlsGeometry();
+ 		updateSubsectionTabsGeometry();
+ 		orderWidgets();
+ 	}, _subsectionTabsLifetime);
+-	_inner->overrideChatMode((_subsectionTabs->leftSkip() > 0)
+-		? ElementChatMode::Narrow
+-		: std::optional<ElementChatMode>());
++	_inner->overrideChatMode(sidebarMode());
+ 	updateControlsGeometry();
+ 	updateSubsectionTabsGeometry();
+ 	orderWidgets();

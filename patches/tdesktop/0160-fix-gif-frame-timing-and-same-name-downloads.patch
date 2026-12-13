@@ -1,0 +1,177 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 30 Sep 2026 07:53:12 +0300
+Subject: [PATCH] fix: gif frame timing and same-name downloads
+
+---
+ Telegram/CMakeLists.txt                       |  2 ++
+ Telegram/SourceFiles/core/file_utilities.cpp  |  3 +-
+ Telegram/SourceFiles/data/data_document.cpp   |  3 +-
+ .../streaming/media_streaming_video_track.cpp |  7 ++--
+ .../SourceFiles/storage/file_download.cpp     |  4 +++
+ .../SourceFiles/tele/tele_download_paths.cpp  | 34 +++++++++++++++++++
+ .../SourceFiles/tele/tele_download_paths.h    |  8 +++++
+ 7 files changed, 57 insertions(+), 4 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_download_paths.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_download_paths.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 8beb15ae3cf1ea5c14b68455ad00b4b2d160d72b..c7afc87dd09955b64055943ffdcdd5e0cf1e6b34 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3034,6 +3034,8 @@ PRIVATE
+     tele/tele_docked_media.h
+     tele/tele_download_folders.cpp
+     tele/tele_download_folders.h
++    tele/tele_download_paths.cpp
++    tele/tele_download_paths.h
+     tele/tele_drafts.cpp
+     tele/tele_drafts.h
+     tele/tele_drafts_box.cpp
+diff --git a/Telegram/SourceFiles/core/file_utilities.cpp b/Telegram/SourceFiles/core/file_utilities.cpp
+index af33e8e1dcec494db5a3f42e1f470bb89b2d0915..5c7e8cf32d9d37adcdd70cb98a34621a66d1c15b 100644
+--- a/Telegram/SourceFiles/core/file_utilities.cpp
++++ b/Telegram/SourceFiles/core/file_utilities.cpp
+@@ -26,6 +26,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/toast/toast.h"
+ #include "ui/delayed_activation.h"
+ #include "mainwindow.h"
++#include "tele/tele_download_paths.h"
+ 
+ #include <QtCore/QCoreApplication>
+ #include <QtCore/QStandardPaths>
+@@ -105,7 +106,7 @@ QString filedialogDefaultName(
+ 		const auto nameBase = (dir.endsWith('/') ? dir : (dir + '/'))
+ 			+ base;
+ 		name = nameBase + extension;
+-		for (int i = 0; QFileInfo::exists(name); ++i) {
++		for (int i = 0; Tele::DownloadPathTaken(name); ++i) {
+ 			name = nameBase + u" (%1)"_q.arg(i + 2) + extension;
+ 		}
+ 	}
+diff --git a/Telegram/SourceFiles/data/data_document.cpp b/Telegram/SourceFiles/data/data_document.cpp
+index b7637118910599f526fd680acb1e1a9852b25ff8..8c50335cef766f06acebbed04fa6e5ae8f04fe18 100644
+--- a/Telegram/SourceFiles/data/data_document.cpp
++++ b/Telegram/SourceFiles/data/data_document.cpp
+@@ -42,6 +42,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/boxes/confirm_box.h"
+ #include "window/window_session_controller.h"
+ #include "tele/tele_download_folders.h"
++#include "tele/tele_download_paths.h"
+ 
+ #include <QtCore/QBuffer>
+ #include <QtCore/QMimeType>
+@@ -205,7 +206,7 @@ QString FileNameUnsafe(
+ 	}
+ 	QString nameBase = path + nameStart;
+ 	name = nameBase + extension;
+-	for (int i = 0; QFileInfo::exists(name); ++i) {
++	for (int i = 0; Tele::DownloadPathTaken(name); ++i) {
+ 		name = nameBase + u" (%1)"_q.arg(i + 2) + extension;
+ 	}
+ 
+diff --git a/Telegram/SourceFiles/media/streaming/media_streaming_video_track.cpp b/Telegram/SourceFiles/media/streaming/media_streaming_video_track.cpp
+index 01f761497f5368300b55ed6acde622b81ebc40f9..a9a5a6b6e57f4c2c9949d0c6a0285419dae1d08a 100644
+--- a/Telegram/SourceFiles/media/streaming/media_streaming_video_track.cpp
++++ b/Telegram/SourceFiles/media/streaming/media_streaming_video_track.cpp
+@@ -1162,8 +1162,11 @@ not_null<VideoTrack::Frame*> VideoTrack::Shared::frameForPaint() {
+ }
+ 
+ VideoTrack::FrameWithIndex VideoTrack::Shared::frameForPaintWithIndex() {
+-	const auto index = counter() / 2;
+-	const auto frame = getFrame(index);
++	const auto value = counter();
++	const auto next = getFrame(((value + 1) % (2 * kFramesCount)) / 2);
++	const auto frame = ((value % 2) && next->displayed != kTimeUnknown)
++		? next
++		: getFrame(value / 2);
+ 	Assert(frame->format != FrameFormat::None);
+ 	Assert(frame->position != kTimeUnknown);
+ 	Assert(frame->displayed != kTimeUnknown);
+diff --git a/Telegram/SourceFiles/storage/file_download.cpp b/Telegram/SourceFiles/storage/file_download.cpp
+index 3bff58c0eba9070d6296426986c7104a69f91f9c..d1a2042a8541af04a76a0ef174d9d9df18ca1f99 100644
+--- a/Telegram/SourceFiles/storage/file_download.cpp
++++ b/Telegram/SourceFiles/storage/file_download.cpp
+@@ -20,6 +20,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "storage/file_download_mtproto.h"
+ #include "storage/file_download_web.h"
+ #include "storage/storage_account.h"
++#include "tele/tele_download_paths.h"
+ 
+ namespace {
+ 
+@@ -133,10 +134,12 @@ FileLoader::FileLoader(
+ , _locationType(locationType) {
+ 	Expects(_loadSize <= _fullSize);
+ 	Expects(!_filename.isEmpty() || (_fullSize <= Storage::kMaxFileInMemory));
++	Tele::SetDownloadPath(this, _filename);
+ }
+ 
+ FileLoader::~FileLoader() {
+ 	Expects(_finished);
++	Tele::SetDownloadPath(this, QString());
+ }
+ 
+ Main::Session &FileLoader::session() const {
+@@ -209,6 +212,7 @@ bool FileLoader::setFileName(const QString &fileName) {
+ 	}
+ 	_filename = fileName;
+ 	_file.setFileName(_filename);
++	Tele::SetDownloadPath(this, _filename);
+ 	return true;
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_download_paths.cpp b/Telegram/SourceFiles/tele/tele_download_paths.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..689ee34b7545973f54ba46d28f7b4ddea208ed15
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_download_paths.cpp
+@@ -0,0 +1,34 @@
++#include "tele/tele_download_paths.h"
++
++namespace Tele {
++namespace {
++
++[[nodiscard]] base::flat_map<const void*, QString> &Paths() {
++	static auto result = base::flat_map<const void*, QString>();
++	return result;
++}
++
++} // namespace
++
++void SetDownloadPath(const void *loader, const QString &path) {
++	if (path.isEmpty()) {
++		Paths().remove(loader);
++	} else {
++		Paths()[loader] = QDir::cleanPath(path);
++	}
++}
++
++bool DownloadPathTaken(const QString &path) {
++	if (QFileInfo::exists(path)) {
++		return true;
++	}
++	const auto clean = QDir::cleanPath(path);
++	for (const auto &[loader, taken] : Paths()) {
++		if (!taken.compare(clean, Qt::CaseInsensitive)) {
++			return true;
++		}
++	}
++	return false;
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_download_paths.h b/Telegram/SourceFiles/tele/tele_download_paths.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..2dab6b965daa5ff3adcdaa5b7c7ce7e7738b54df
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_download_paths.h
+@@ -0,0 +1,8 @@
++#pragma once
++
++namespace Tele {
++
++void SetDownloadPath(const void *loader, const QString &path);
++[[nodiscard]] bool DownloadPathTaken(const QString &path);
++
++} // namespace Tele

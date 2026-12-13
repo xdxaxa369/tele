@@ -1,0 +1,170 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Tue, 13 Oct 2026 20:55:13 +0300
+Subject: [PATCH] feat: hide the other balances above the money card
+
+---
+ .../SourceFiles/settings/settings_tele.cpp    |  5 ++++
+ Telegram/SourceFiles/tele/tele_options.cpp    | 30 +++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_options.h      |  5 ++++
+ .../SourceFiles/tele/tele_settings_io.cpp     |  1 +
+ .../SourceFiles/wallet/wallet_content.cpp     | 22 +++++++-------
+ 5 files changed, 53 insertions(+), 10 deletions(-)
+
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 85cedfe834fc1b8be1928f717396f03e1b3a3633..699dd4a0f3f4740d75618bf0a0cb7d5059929b71 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -2932,6 +2932,11 @@ void FillChats(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionNoMoney,
+ 		{ u"wallet"_q, u"ton"_q, u"gram"_q, u"crypto"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionMoneyHideBalances,
++		{ u"wallet"_q, u"balance"_q, u"earnings"_q, u"walt"_q },
++		{ Off(::Tele::kOptionNoMoney) });
+ 	AddOptionToggle(builder, ::Tele::kOptionGroupQuickReplies);
+ 	AddOptionToggle(
+ 		builder,
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index b2822dfd0483f20303c56b5583aca3e241820e1a..5db52e3344502afe56e4c793546a429f09d0a8d0 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -74,6 +74,7 @@ const char kOptionReactionsStripCount[] = "tele-reactions-strip-count";
+ const char kOptionReactionsOrder[] = "tele-reactions-order";
+ const char kOptionNoAi[] = "tele-no-ai";
+ const char kOptionNoMoney[] = "tele-no-money";
++const char kOptionMoneyHideBalances[] = "tele-money-hide-balances";
+ const char kOptionEmojiPanelClick[] = "tele-emoji-panel-click";
+ const char kOptionAttachMenuClick[] = "tele-attach-menu-click";
+ const char kOptionPinSets[] = "tele-pin-sets";
+@@ -687,6 +688,12 @@ base::options::toggle NoMoneyOption({
+ 	.restartRequired = true,
+ });
+ 
++base::options::toggle MoneyHideBalancesOption({
++	.id = kOptionMoneyHideBalances,
++	.name = "Hide other balances",
++	.description = "Hides the \"You also have\" rows above the Money card.",
++});
++
+ base::options::toggle EmojiPanelClickOption({
+ 	.id = kOptionEmojiPanelClick,
+ 	.name = "Open the emoji panel by click only",
+@@ -2359,6 +2366,29 @@ bool NoMoney() {
+ 	return NoMoneyOption.value();
+ }
+ 
++rpl::producer<bool> MoneyHideBalancesValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(
++		MoneyHideBalancesOption.changes()
++	) | rpl::map([] {
++		return MoneyHideBalancesOption.value();
++	});
++}
++
++void SetMoneyHideBalances(bool hidden) {
++	MoneyHideBalancesOption.set(hidden);
++}
++
++rpl::producer<bool> MoneyBalanceRowShown(rpl::producer<bool> shown) {
++	return rpl::combine(
++		std::move(shown),
++		MoneyHideBalancesValue()
++	) | rpl::map([](bool shown, bool hidden) {
++		return shown && !hidden;
++	});
++}
++
+ rpl::producer<> NoAiChanges() {
+ 	return NoAiOption.changes();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 45f33b9b76637c98bf38cf11f4a90bcfd0ee2a6e..a168cd8b064f4f522967657ee116c9439e80193d 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -69,6 +69,7 @@ extern const char kOptionReactionsStripCount[];
+ extern const char kOptionReactionsOrder[];
+ extern const char kOptionNoAi[];
+ extern const char kOptionNoMoney[];
++extern const char kOptionMoneyHideBalances[];
+ extern const char kOptionEmojiPanelClick[];
+ extern const char kOptionAttachMenuClick[];
+ extern const char kOptionPinSets[];
+@@ -357,6 +358,10 @@ void SetReactionsOrder(const QString &value);
+ [[nodiscard]] rpl::producer<QString> ReactionsOrderValue();
+ [[nodiscard]] bool NoAi();
+ [[nodiscard]] bool NoMoney();
++[[nodiscard]] rpl::producer<bool> MoneyHideBalancesValue();
++void SetMoneyHideBalances(bool hidden);
++[[nodiscard]] rpl::producer<bool> MoneyBalanceRowShown(
++	rpl::producer<bool> shown);
+ [[nodiscard]] rpl::producer<> NoAiChanges();
+ [[nodiscard]] bool EmojiPanelClick();
+ [[nodiscard]] bool AttachMenuClick();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 04bff2c4c1c85a881a34a1fea32118a6cd538e0d..140a70dc9bd2b1e9a8790fb49e3104b1ee7643a0 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -162,6 +162,7 @@ struct Spec {
+ 		Toggle(kOptionHideReactionsButton),
+ 		Toggle(kOptionNoAi),
+ 		Toggle(kOptionNoMoney),
++		Toggle(kOptionMoneyHideBalances),
+ 		Toggle(kOptionEmojiPanelClick),
+ 		Toggle(kOptionAttachMenuClick),
+ 		Toggle(kOptionPinSets),
+diff --git a/Telegram/SourceFiles/wallet/wallet_content.cpp b/Telegram/SourceFiles/wallet/wallet_content.cpp
+index cdb1b2e6d4bc2c8340084e44e2c81476fbc4bd10..694580f7844d92e5fc56c4037b532c8db9c2a600 100644
+--- a/Telegram/SourceFiles/wallet/wallet_content.cpp
++++ b/Telegram/SourceFiles/wallet/wallet_content.cpp
+@@ -15327,10 +15327,11 @@ void Content::setupWaltEntry(not_null<InfoIsland*> island) {
+ 			OpenWalletUrl(session, _show, url);
+ 		}
+ 	});
+-	wrap->toggleOn(session->wallet().existingWaltBalanceUrlValue(
+-	) | rpl::map([](const QString &url) {
+-		return !url.isEmpty();
+-	}), anim::type::normal);
++	wrap->toggleOn(Tele::MoneyBalanceRowShown(
++		session->wallet().existingWaltBalanceUrlValue(
++		) | rpl::map([](const QString &url) {
++			return !url.isEmpty();
++		})), anim::type::normal);
+ }
+ 
+ void Content::setupEarningsEntry(not_null<InfoIsland*> island) {
+@@ -15361,10 +15362,11 @@ void Content::setupEarningsEntry(not_null<InfoIsland*> island) {
+ 	});
+ 
+ 	session->credits().tonLoad();
+-	wrap->toggleOn(session->credits().tonBalanceValue(
+-	) | rpl::map([](CreditsAmount value) {
+-		return !value.empty();
+-	}), anim::type::normal);
++	wrap->toggleOn(Tele::MoneyBalanceRowShown(
++		session->credits().tonBalanceValue(
++		) | rpl::map([](CreditsAmount value) {
++			return !value.empty();
++		})), anim::type::normal);
+ }
+ 
+ void Content::setupProtectRow() {
+@@ -15912,12 +15914,12 @@ void Content::setupOldWalletEntry(not_null<InfoIsland*> island) {
+ 		_show->showBox(Box(WalletConflictBox, _show, nullptr));
+ 	});
+ 
+-	wrap->toggleOn(rpl::combine(
++	wrap->toggleOn(Tele::MoneyBalanceRowShown(rpl::combine(
+ 		wallet->deviceCustodyStateValue(),
+ 		wallet->presenceValue()
+ 	) | rpl::map([](DeviceCustodyState state, Presence presence) {
+ 		return (presence == Presence::Ready) && state.conflict;
+-	}), anim::type::normal);
++	})), anim::type::normal);
+ }
+ 
+ int Content::pinnedMax() const {

@@ -1,0 +1,985 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sat, 10 Oct 2026 19:11:14 +0300
+Subject: [PATCH] feat: compact icon-only folders
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ .../SourceFiles/settings/settings_tele.cpp    |   4 +
+ .../SourceFiles/tele/tele_compact_folders.cpp | 542 ++++++++++++++++++
+ .../SourceFiles/tele/tele_compact_folders.h   |  56 ++
+ Telegram/SourceFiles/tele/tele_options.cpp    |  21 +
+ Telegram/SourceFiles/tele/tele_options.h      |   3 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |   1 +
+ .../ui/widgets/chat_filters_tabs_slider.cpp   |  33 +-
+ .../ui/widgets/chat_filters_tabs_strip.cpp    |   5 +-
+ .../window/window_filters_favorite.cpp        |   4 +-
+ .../window/window_filters_menu.cpp            |  30 +-
+ .../window/window_session_controller.cpp      |  10 +-
+ 12 files changed, 695 insertions(+), 16 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_compact_folders.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_compact_folders.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index a70132f3479f10e47bfb4ebc39956903fb5b6c96..178c9e539a72b0c697dc238f554305fc615ce2cc 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3047,6 +3047,8 @@ PRIVATE
+     tele/tele_confirm_send.h
+     tele/tele_communities.cpp
+     tele/tele_communities.h
++    tele/tele_compact_folders.cpp
++    tele/tele_compact_folders.h
+     tele/tele_copy_markdown.cpp
+     tele/tele_copy_markdown.h
+     tele/tele_corner_buttons.cpp
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index f3d7f87358b81bda6186fae454decdec4157b8ed..be96bd58801d1208ce72347450ead862180380b6 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -2808,6 +2808,10 @@ void FillInterface(SectionBuilder &builder) {
+ 	AddOptionToggle(builder, ::Tele::kOptionChatListNoReorderAnimation);
+ 	AddOptionToggle(builder, ::Tele::kOptionLocalFolders);
+ 	AddOptionToggle(builder, ::Tele::kOptionUnsortedFolder, { u"tab"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionCompactFolders,
++		{ u"filters"_q, u"icons"_q, u"sidebar"_q, u"tabs"_q });
+ 	AddOptionToggle(
+ 		builder,
+ 		::Tele::kOptionSelectChats,
+diff --git a/Telegram/SourceFiles/tele/tele_compact_folders.cpp b/Telegram/SourceFiles/tele/tele_compact_folders.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..dd74992bcae46dfc7447686eb44c92ee05ae89de
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_compact_folders.cpp
+@@ -0,0 +1,542 @@
++#include "tele/tele_compact_folders.h"
++
++#include "base/event_filter.h"
++#include "core/application.h"
++#include "core/core_settings.h"
++#include "tele/tele_options.h"
++#include "ui/painter.h"
++#include "ui/widgets/chat_filters_tabs_mode.h"
++#include "ui/widgets/side_bar_button.h"
++#include "styles/style_widgets.h"
++#include "styles/style_window.h"
++
++namespace Tele {
++namespace {
++
++constexpr auto kBarIconScale = 0.6;
++constexpr auto kBarHeightScale = 30. / 54.;
++constexpr auto kBadgeFontScale = 0.75;
++constexpr auto kTabIconScale = 0.75;
++constexpr auto kTabSkipScale = 0.25;
++constexpr auto kLockedOpacity = 0.6;
++constexpr auto kMaxTabIcons = 256;
++
++struct BarStyle {
++	not_null<const style::SideBarButton*> original;
++	std::unique_ptr<style::SideBarButton> compact;
++};
++
++struct BarCache {
++	QImage image;
++	const style::icon *icon = nullptr;
++	QSize size;
++	int badgeWidth = 0;
++	bool locked = false;
++};
++
++struct BarButton {
++	not_null<const style::SideBarButton*> st;
++	Fn<bool()> active;
++	const style::icon *icon = nullptr;
++	const style::icon *iconActive = nullptr;
++	Fn<bool(QPainter&, QRect, QColor)> iconPainter;
++	Ui::Text::String badge;
++	bool badgeMuted = false;
++	int badgeWidth = 0;
++	BarCache cache[2];
++	QImage lock[2];
++};
++
++struct TabsStyle {
++	not_null<const style::SettingsSlider*> original;
++	std::unique_ptr<style::SettingsSlider> copy;
++};
++
++[[nodiscard]] int Scaled(int value, float64 scale) {
++	return int(base::SafeRound(value * scale));
++}
++
++[[nodiscard]] QSize Scaled(QSize size, float64 scale) {
++	return QSize(Scaled(size.width(), scale), Scaled(size.height(), scale));
++}
++
++[[nodiscard]] bool IconsOnly(Ui::ChatsFiltersTabsMode mode) {
++	return (mode == Ui::ChatsFiltersTabsMode::IconsOnly);
++}
++
++[[nodiscard]] std::vector<BarStyle> &BarStyles() {
++	static auto result = std::vector<BarStyle>();
++	return result;
++}
++
++[[nodiscard]] auto BarButtons()
++-> base::flat_map<not_null<Ui::SideBarButton*>, std::shared_ptr<BarButton>>& {
++	static auto result = base::flat_map<
++		not_null<Ui::SideBarButton*>,
++		std::shared_ptr<BarButton>>();
++	return result;
++}
++
++[[nodiscard]] std::vector<TabsStyle> &TabsStyles() {
++	static auto result = std::vector<TabsStyle>();
++	return result;
++}
++
++[[nodiscard]] auto TabIcons()
++-> base::flat_map<std::pair<const style::icon*, QRgb>, QImage>& {
++	static auto result = base::flat_map<
++		std::pair<const style::icon*, QRgb>,
++		QImage>();
++	return result;
++}
++
++[[nodiscard]] base::flat_map<const style::icon*, QSize> &TabIconSizes() {
++	static auto result = base::flat_map<const style::icon*, QSize>();
++	return result;
++}
++
++[[nodiscard]] std::unique_ptr<style::SideBarButton> MakeCompact(
++		const style::SideBarButton &st) {
++	auto result = std::make_unique<style::SideBarButton>(st);
++	const auto &font = st.badgeStyle.font;
++	result->badgeStyle.font = style::font(
++		std::max(Scaled(font->size(), kBadgeFontScale), 1),
++		font->flags(),
++		font->family());
++	result->minHeight = Scaled(st.minHeight, kBarHeightScale);
++	result->badgeHeight = result->badgeStyle.font->height;
++	result->badgeSkip = Scaled(st.badgeSkip, 0.5);
++	result->badgeStroke = std::max(Scaled(st.badgeStroke, 0.5), 1);
++	result->badgePosition = QPoint(
++		Scaled(st.badgePosition.x(), kBarIconScale),
++		(result->minHeight / 2)
++			- Scaled((st.minHeight / 2) - st.badgePosition.y(), kBarIconScale));
++	return result;
++}
++
++[[nodiscard]] bool IsCompactStyle(const style::SideBarButton &st) {
++	return ranges::any_of(BarStyles(), [&](const BarStyle &entry) {
++		return (entry.compact.get() == &st);
++	});
++}
++
++[[nodiscard]] QImage ScaledIcon(const style::icon &icon, float64 scale) {
++	const auto ratio = style::DevicePixelRatio();
++	auto full = QImage(
++		icon.size() * ratio,
++		QImage::Format_ARGB32_Premultiplied);
++	full.setDevicePixelRatio(ratio);
++	full.fill(Qt::transparent);
++	{
++		auto p = QPainter(&full);
++		icon.paint(p, 0, 0, icon.width());
++	}
++	auto result = full.scaled(
++		Scaled(icon.size(), scale) * ratio,
++		Qt::IgnoreAspectRatio,
++		Qt::SmoothTransformation);
++	result.setDevicePixelRatio(ratio);
++	return result;
++}
++
++[[nodiscard]] const style::icon &ComputeIcon(
++		const BarButton &state,
++		bool active) {
++	const auto &st = *state.st;
++	return active
++		? (state.iconActive
++			? *state.iconActive
++			: !st.iconActive.empty()
++			? st.iconActive
++			: state.icon
++			? *state.icon
++			: st.icon)
++		: (state.icon ? *state.icon : st.icon);
++}
++
++[[nodiscard]] int LockShift() {
++	return Scaled(st::sideBarButtonLockCornerShift, kBarIconScale);
++}
++
++[[nodiscard]] int BadgeLeft(const BarButton &state, int width) {
++	const auto desired = (width / 2) + state.st->badgePosition.x();
++	return std::clamp(desired, 0, std::max(width - state.badgeWidth, 0));
++}
++
++void ValidateBarCache(
++		not_null<Ui::SideBarButton*> button,
++		BarButton &state,
++		const style::icon &icon,
++		bool active,
++		bool locked) {
++	auto &cache = state.cache[active ? 1 : 0];
++	const auto size = button->size();
++	if (!cache.image.isNull()
++		&& cache.icon == &icon
++		&& cache.size == size
++		&& cache.badgeWidth == state.badgeWidth
++		&& cache.locked == locked) {
++		return;
++	}
++	cache.icon = &icon;
++	cache.size = size;
++	cache.badgeWidth = state.badgeWidth;
++	cache.locked = locked;
++	cache.image = ScaledIcon(icon, kBarIconScale);
++	if (!state.badgeWidth && !locked) {
++		return;
++	}
++	const auto &st = *state.st;
++	const auto ratio = cache.image.devicePixelRatio();
++	const auto iconSize = cache.image.size() / ratio;
++	const auto iconLeft = (size.width() - iconSize.width()) / 2;
++	const auto iconTop = (size.height() - iconSize.height()) / 2;
++	auto p = QPainter(&cache.image);
++	p.setCompositionMode(QPainter::CompositionMode_Source);
++	auto hq = PainterHighQualityEnabler(p);
++	if (state.badgeWidth) {
++		p.setBrush(Qt::transparent);
++		auto pen = QPen(Qt::transparent);
++		pen.setWidth(2 * st.badgeStroke);
++		p.setPen(pen);
++		const auto radius = st.badgeHeight / 2.;
++		p.drawRoundedRect(
++			BadgeLeft(state, size.width()) - iconLeft,
++			st.badgePosition.y() - iconTop,
++			state.badgeWidth,
++			st.badgeHeight,
++			radius,
++			radius);
++	}
++	if (locked) {
++		p.setPen(Qt::NoPen);
++		p.setBrush(Qt::transparent);
++		const auto shift = LockShift();
++		const auto radius = (st::sideBarButtonLockSize.height() / 2)
++			+ st.badgeStroke;
++		p.drawEllipse(
++			QPoint(iconSize.width() - shift, iconSize.height() - shift),
++			radius,
++			radius);
++	}
++}
++
++void PaintBarButton(
++		not_null<Ui::SideBarButton*> button,
++		BarButton &state,
++		QRect clip) {
++	auto p = QPainter(button.get());
++	const auto &st = *state.st;
++	const auto active = state.active && state.active();
++	const auto &bg = active ? st.textBgActive : st.textBg;
++	p.fillRect(clip, bg);
++
++	button->paintRipple(p, 0, 0);
++
++	const auto locked = button->locked();
++	if (locked) {
++		p.setOpacity(kLockedOpacity);
++	}
++	const auto width = button->width();
++	const auto height = button->height();
++	const auto &icon = ComputeIcon(state, active);
++	auto iconRect = QRect();
++	if (!icon.empty()) {
++		ValidateBarCache(button, state, icon, active, locked);
++		const auto &image = state.cache[active ? 1 : 0].image;
++		const auto size = image.size() / image.devicePixelRatio();
++		iconRect = QRect(
++			QPoint((width - size.width()) / 2, (height - size.height()) / 2),
++			size);
++		const auto color = active ? st.textFgActive : st.textFg;
++		if (!state.iconPainter
++			|| !state.iconPainter(p, iconRect, color->c)) {
++			p.drawImage(iconRect.topLeft(), image);
++		}
++	}
++	if (state.badgeWidth) {
++		const auto x = BadgeLeft(state, width);
++		const auto y = st.badgePosition.y();
++		{
++			auto hq = PainterHighQualityEnabler(p);
++			p.setPen(Qt::NoPen);
++			p.setBrush(active
++				? (state.badgeMuted
++					? st.badgeBgMutedActive
++					: st.badgeBgActive)
++				: (state.badgeMuted ? st.badgeBgMuted : st.badgeBg));
++			const auto radius = st.badgeHeight / 2;
++			p.drawRoundedRect(
++				x,
++				y,
++				state.badgeWidth,
++				st.badgeHeight,
++				radius,
++				radius);
++		}
++		p.setPen(st.badgeFg);
++		state.badge.draw(
++			p,
++			x + (state.badgeWidth - state.badge.maxWidth()) / 2,
++			y + (st.badgeHeight - st.badgeStyle.font->height) / 2,
++			width);
++	}
++	if (locked && !iconRect.isEmpty()) {
++		auto &lock = state.lock[active ? 1 : 0];
++		if (lock.isNull()) {
++			lock = Ui::SideBarLockIcon(st.textFg);
++		}
++		const auto size = lock.size() / style::DevicePixelRatio();
++		const auto shift = LockShift();
++		p.drawImage(
++			iconRect.x() + iconRect.width() - shift - size.width() / 2,
++			iconRect.y() + iconRect.height() - shift - size.height() / 2,
++			lock);
++	}
++}
++
++void ApplyTabs(const TabsStyle &entry, bool compact) {
++	const auto &st = *entry.original;
++	entry.copy->padding = compact ? Scaled(st.padding, 0.5) : st.padding;
++	entry.copy->strictSkip = compact
++		? std::max(Scaled(st.strictSkip, kTabSkipScale), 2)
++		: st.strictSkip;
++}
++
++[[nodiscard]] const QImage &TabIcon(const style::icon &icon, QColor color) {
++	auto &cache = TabIcons();
++	const auto key = std::make_pair(&icon, color.rgba());
++	const auto i = cache.find(key);
++	if (i != end(cache)) {
++		return i->second;
++	}
++	if (int(cache.size()) >= kMaxTabIcons) {
++		cache.clear();
++	}
++	auto image = icon.instance(
++		color,
++		Scaled(style::Scale(), kTabIconScale));
++	TabIconSizes()[&icon] = image.size() / image.devicePixelRatio();
++	return cache.emplace(key, std::move(image)).first->second;
++}
++
++} // namespace
++
++bool CompactFolderBar() {
++	return CompactFolders()
++		&& IconsOnly(Ui::VerticalChatsFiltersTabsMode(
++			Core::App().settings().chatFiltersTabsMode()));
++}
++
++rpl::producer<bool> CompactFolderBarValue() {
++	return rpl::combine(
++		CompactFoldersValue(),
++		Core::App().settings().chatFiltersTabsModeValue()
++	) | rpl::map([](bool compact, Ui::ChatsFiltersTabsMode mode) {
++		return compact && IconsOnly(Ui::VerticalChatsFiltersTabsMode(mode));
++	}) | rpl::distinct_until_changed();
++}
++
++bool CompactFolderTabs() {
++	return CompactFolders()
++		&& IconsOnly(Ui::HorizontalChatsFiltersTabsMode(
++			Core::App().settings().chatFiltersTabsMode()));
++}
++
++rpl::producer<bool> CompactFolderTabsValue() {
++	return rpl::combine(
++		CompactFoldersValue(),
++		Core::App().settings().chatFiltersTabsModeValue()
++	) | rpl::map([](bool compact, Ui::ChatsFiltersTabsMode mode) {
++		return compact
++			&& IconsOnly(Ui::HorizontalChatsFiltersTabsMode(mode));
++	}) | rpl::distinct_until_changed();
++}
++
++int FiltersWidth() {
++	return CompactFolderBar()
++		? (st::windowFiltersWidth / 2)
++		: st::windowFiltersWidth;
++}
++
++const style::SideBarButton &FolderBarStyle(const style::SideBarButton &st) {
++	if (!CompactFolderBar()) {
++		return st;
++	}
++	auto &list = BarStyles();
++	const auto i = ranges::find(list, &st, [](const BarStyle &entry) {
++		return entry.original.get();
++	});
++	if (i != end(list)) {
++		return *i->compact;
++	}
++	list.push_back({ &st, MakeCompact(st) });
++	return *list.back().compact;
++}
++
++int FolderBarIconSize(int size) {
++	return CompactFolderBar() ? Scaled(size, kBarIconScale) : size;
++}
++
++void SetupFolderBarButton(
++		not_null<Ui::SideBarButton*> button,
++		const style::SideBarButton &st,
++		Fn<bool()> active) {
++	if (!IsCompactStyle(st)) {
++		return;
++	}
++	const auto state = std::make_shared<BarButton>(BarButton{
++		.st = &st,
++		.active = std::move(active),
++	});
++	BarButtons()[button] = state;
++	button->lifetime().add([=] {
++		BarButtons().remove(button);
++	});
++	style::PaletteChanged(
++	) | rpl::on_next([=] {
++		for (auto &cache : state->cache) {
++			cache.image = QImage();
++		}
++		for (auto &lock : state->lock) {
++			lock = QImage();
++		}
++	}, button->lifetime());
++	base::install_event_filter(button, [=](not_null<QEvent*> e) {
++		if (e->type() != QEvent::Paint) {
++			return base::EventFilterResult::Continue;
++		}
++		PaintBarButton(
++			button,
++			*state,
++			static_cast<QPaintEvent*>(e.get())->rect());
++		return base::EventFilterResult::Cancel;
++	});
++}
++
++void SetFolderBarIcon(
++		not_null<Ui::SideBarButton*> button,
++		const style::icon *icon,
++		const style::icon *iconActive) {
++	button->setIconOverride(icon, iconActive);
++	const auto i = BarButtons().find(button);
++	if (i == end(BarButtons())) {
++		return;
++	}
++	i->second->icon = icon;
++	i->second->iconActive = iconActive;
++	button->update();
++}
++
++void SetFolderBarIconPainter(
++		not_null<Ui::SideBarButton*> button,
++		Fn<bool(QPainter&, QRect, QColor)> painter) {
++	button->setIconPainter(painter);
++	const auto i = BarButtons().find(button);
++	if (i == end(BarButtons())) {
++		return;
++	}
++	i->second->iconPainter = std::move(painter);
++	button->update();
++}
++
++void SetFolderBarBadge(
++		not_null<Ui::SideBarButton*> button,
++		const QString &badge,
++		bool muted) {
++	button->setBadge(badge, muted);
++	const auto i = BarButtons().find(button);
++	if (i == end(BarButtons())) {
++		return;
++	}
++	const auto state = i->second.get();
++	const auto &st = *state->st;
++	if (state->badge.toString() != badge) {
++		state->badge.setText(st.badgeStyle, badge);
++	}
++	state->badgeMuted = muted;
++	state->badgeWidth = badge.isEmpty()
++		? 0
++		: std::max(st.badgeHeight, state->badge.maxWidth() + 2 * st.badgeSkip);
++	button->update();
++}
++
++const style::SettingsSlider &FolderTabsStyle(
++		const style::SettingsSlider &st) {
++	auto &list = TabsStyles();
++	auto i = ranges::find(list, &st, [](const TabsStyle &entry) {
++		return entry.original.get();
++	});
++	if (i == end(list)) {
++		list.push_back({
++			&st,
++			std::make_unique<style::SettingsSlider>(st),
++		});
++		i = end(list) - 1;
++	}
++	ApplyTabs(*i, CompactFolderTabs());
++	return *i->copy;
++}
++
++void SyncFolderTabsStyles() {
++	const auto compact = CompactFolderTabs();
++	for (const auto &entry : TabsStyles()) {
++		ApplyTabs(entry, compact);
++	}
++}
++
++int FolderTabIconWidth(const style::icon &icon) {
++	if (!CompactFolderTabs()) {
++		return icon.width();
++	}
++	const auto i = TabIconSizes().find(&icon);
++	if (i != end(TabIconSizes())) {
++		return i->second.width();
++	}
++	return TabIcon(icon, QColor(255, 255, 255)).width()
++		/ style::DevicePixelRatio();
++}
++
++std::optional<QRect> FolderTabIconRect(
++		const style::icon &icon,
++		QPoint position,
++		int lineHeight,
++		int outerWidth) {
++	if (!CompactFolderTabs()) {
++		return std::nullopt;
++	}
++	const auto width = FolderTabIconWidth(icon);
++	const auto i = TabIconSizes().find(&icon);
++	const auto height = (i != end(TabIconSizes()))
++		? i->second.height()
++		: width;
++	return style::rtlrect(
++		position.x(),
++		position.y() + (lineHeight - height) / 2,
++		width,
++		height,
++		outerWidth);
++}
++
++bool PaintFolderTabIcon(
++		QPainter &p,
++		const style::icon &icon,
++		QPoint position,
++		int lineHeight,
++		int outerWidth,
++		QColor color) {
++	if (!CompactFolderTabs()) {
++		return false;
++	}
++	const auto &image = TabIcon(icon, color);
++	const auto size = image.size() / image.devicePixelRatio();
++	p.drawImage(
++		(style::RightToLeft()
++			? (outerWidth - position.x() - size.width())
++			: position.x()),
++		position.y() + (lineHeight - size.height()) / 2,
++		image);
++	return true;
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_compact_folders.h b/Telegram/SourceFiles/tele/tele_compact_folders.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..4f752541569ae8edc4d382e1269bc8077841ea6d
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_compact_folders.h
+@@ -0,0 +1,56 @@
++#pragma once
++
++namespace style {
++struct SideBarButton;
++struct SettingsSlider;
++} // namespace style
++
++namespace Ui {
++class SideBarButton;
++} // namespace Ui
++
++namespace Tele {
++
++[[nodiscard]] bool CompactFolderBar();
++[[nodiscard]] rpl::producer<bool> CompactFolderBarValue();
++[[nodiscard]] bool CompactFolderTabs();
++[[nodiscard]] rpl::producer<bool> CompactFolderTabsValue();
++
++[[nodiscard]] int FiltersWidth();
++[[nodiscard]] const style::SideBarButton &FolderBarStyle(
++	const style::SideBarButton &st);
++[[nodiscard]] int FolderBarIconSize(int size);
++void SetupFolderBarButton(
++	not_null<Ui::SideBarButton*> button,
++	const style::SideBarButton &st,
++	Fn<bool()> active);
++void SetFolderBarIcon(
++	not_null<Ui::SideBarButton*> button,
++	const style::icon *icon,
++	const style::icon *iconActive);
++void SetFolderBarIconPainter(
++	not_null<Ui::SideBarButton*> button,
++	Fn<bool(QPainter&, QRect, QColor)> painter);
++void SetFolderBarBadge(
++	not_null<Ui::SideBarButton*> button,
++	const QString &badge,
++	bool muted);
++
++[[nodiscard]] const style::SettingsSlider &FolderTabsStyle(
++	const style::SettingsSlider &st);
++void SyncFolderTabsStyles();
++[[nodiscard]] int FolderTabIconWidth(const style::icon &icon);
++[[nodiscard]] std::optional<QRect> FolderTabIconRect(
++	const style::icon &icon,
++	QPoint position,
++	int lineHeight,
++	int outerWidth);
++[[nodiscard]] bool PaintFolderTabIcon(
++	QPainter &p,
++	const style::icon &icon,
++	QPoint position,
++	int lineHeight,
++	int outerWidth,
++	QColor color);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 8d50e54b13eb54e82230363840d0c80f69067b03..69d6cb4088885ed0d8a165cc7a71f8da8c26a71b 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -208,6 +208,7 @@ const char kOptionResizableField[] = "tele-resizable-field";
+ const char kOptionFieldHeight[] = "tele-field-height";
+ const char kOptionLocalFolders[] = "tele-local-folders";
+ const char kOptionUnsortedFolder[] = "tele-unsorted-folder";
++const char kOptionCompactFolders[] = "tele-compact-folders";
+ const char kOptionSelectChats[] = "tele-select-chats";
+ const char kOptionFullChatPreview[] = "tele-full-chat-preview";
+ const char kOptionListDates[] = "tele-list-dates";
+@@ -1502,6 +1503,12 @@ base::options::toggle UnsortedFolderOption({
+ 		"archived ones.",
+ });
+ 
++base::options::toggle CompactFoldersOption({
++	.id = kOptionCompactFolders,
++	.name = "Compact icon folders",
++	.description = "Applies when folders show icons only.",
++});
++
+ base::options::toggle SelectChatsOption({
+ 	.id = kOptionSelectChats,
+ 	.name = "Select several chats",
+@@ -3322,6 +3329,20 @@ rpl::producer<bool> UnsortedFolderValue() {
+ 	});
+ }
+ 
++bool CompactFolders() {
++	return CompactFoldersOption.value();
++}
++
++rpl::producer<bool> CompactFoldersValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(
++		CompactFoldersOption.changes()
++	) | rpl::map([] {
++		return CompactFoldersOption.value();
++	});
++}
++
+ bool SelectChats() {
+ 	return SelectChatsOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 3b8859ce05a970ac2add5b64c6885d0c52c30184..b49ffac00baecf7306c9a4c423f3d04b3269d6e1 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -203,6 +203,7 @@ extern const char kOptionResizableField[];
+ extern const char kOptionFieldHeight[];
+ extern const char kOptionLocalFolders[];
+ extern const char kOptionUnsortedFolder[];
++extern const char kOptionCompactFolders[];
+ extern const char kOptionSelectChats[];
+ extern const char kOptionFullChatPreview[];
+ extern const char kOptionListDates[];
+@@ -553,6 +554,8 @@ void SetFieldHeight(int height);
+ [[nodiscard]] rpl::producer<bool> LocalFoldersValue();
+ [[nodiscard]] bool UnsortedFolder();
+ [[nodiscard]] rpl::producer<bool> UnsortedFolderValue();
++[[nodiscard]] bool CompactFolders();
++[[nodiscard]] rpl::producer<bool> CompactFoldersValue();
+ [[nodiscard]] bool SelectChats();
+ [[nodiscard]] rpl::producer<bool> SelectChatsValue();
+ [[nodiscard]] bool FullChatPreview();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 9cf1381d18f2995c950f3edd8a77f8cbbe9fb4b7..157509e3bdb50fef40d941ab6b85fa9e24cb214f 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -149,6 +149,7 @@ struct Spec {
+ 		Toggle(kOptionSmoothScroll),
+ 		Toggle(kOptionLocalFolders),
+ 		Toggle(kOptionUnsortedFolder),
++		Toggle(kOptionCompactFolders),
+ 		Toggle(kOptionSelectChats),
+ 		Toggle(kOptionFullChatPreview),
+ 		Toggle(kOptionListDates),
+diff --git a/Telegram/SourceFiles/ui/widgets/chat_filters_tabs_slider.cpp b/Telegram/SourceFiles/ui/widgets/chat_filters_tabs_slider.cpp
+index 17d4637e737960608d7ac46a4ec8490388cdf2f0..eb1688dea7fd260dcd2503d706899ca8f7336562 100644
+--- a/Telegram/SourceFiles/ui/widgets/chat_filters_tabs_slider.cpp
++++ b/Telegram/SourceFiles/ui/widgets/chat_filters_tabs_slider.cpp
+@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "ui/widgets/chat_filters_tabs_slider.h"
+ 
++#include "tele/tele_compact_folders.h"
+ #include "ui/effects/ripple_animation.h"
+ #include "ui/widgets/side_bar_button.h"
+ 
+@@ -51,6 +52,13 @@ ChatsFiltersTabs::ChatsFiltersTabs(
+ 		}
+ 		update();
+ 	}, lifetime());
++	Tele::CompactFolderTabsValue(
++	) | rpl::skip(1) | rpl::on_next([=] {
++		Tele::SyncFolderTabsStyles();
++		updateSectionsContentWidths();
++		fitWidthToSections();
++		update();
++	}, lifetime());
+ 	Ui::DiscreteSlider::setSelectOnPress(false);
+ }
+ 
+@@ -113,7 +121,7 @@ int ChatsFiltersTabs::iconExtraWidth(
+ 		? 0
+ 		: (_tabsMode == ChatsFiltersTabsMode::TextAndIcons)
+ 		? (icon->width() + _iconSkip)
+-		: icon->width();
++		: Tele::FolderTabIconWidth(*icon);
+ }
+ 
+ int ChatsFiltersTabs::badgeExtraWidth(int index) const {
+@@ -310,9 +318,26 @@ void ChatsFiltersTabs::paintEvent(QPaintEvent *e) {
+ 					active);
+ 				const auto &entry = _sectionIcons[index];
+ 				const auto &paintEmoji = entry.paintEmoji;
+-				const auto rect = myrtlrect(QRect(pos, size));
+-				if (!paintEmoji
+-					|| !paintEmoji(p, rect, color)) {
++				const auto compact = (_tabsMode
++						== ChatsFiltersTabsMode::IconsOnly)
++					? Tele::FolderTabIconRect(
++						*icon,
++						QPoint(labelLeft, _st.labelTop),
++						fontHeight,
++						width())
++					: std::nullopt;
++				const auto rect = compact
++					? *compact
++					: myrtlrect(QRect(pos, size));
++				if ((!paintEmoji || !paintEmoji(p, rect, color))
++					&& ((_tabsMode != ChatsFiltersTabsMode::IconsOnly)
++						|| !Tele::PaintFolderTabIcon(
++							p,
++							*icon,
++							QPoint(labelLeft, _st.labelTop),
++							fontHeight,
++							width(),
++							color))) {
+ 					icon->paint(p, pos, width(), color);
+ 				}
+ 			}
+diff --git a/Telegram/SourceFiles/ui/widgets/chat_filters_tabs_strip.cpp b/Telegram/SourceFiles/ui/widgets/chat_filters_tabs_strip.cpp
+index 7783d3c0884c8b8323512755af8c7793684c0aab..fcca506fc1932934ea9f784e8b9eda405b622042 100644
+--- a/Telegram/SourceFiles/ui/widgets/chat_filters_tabs_strip.cpp
++++ b/Telegram/SourceFiles/ui/widgets/chat_filters_tabs_strip.cpp
+@@ -24,6 +24,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "main/main_session.h"
+ #include "menu/menu_mark_as_read.h"
+ #include "settings/sections/settings_folders.h"
++#include "tele/tele_compact_folders.h"
+ #include "tele/tele_folders.h"
+ #include "tele/tele_local_folders.h"
+ #include "tele/tele_menu_apply.h"
+@@ -238,9 +239,9 @@ not_null<Ui::RpWidget*> AddChatFiltersTabsStrip(
+ 	const auto slider = scroll->setOwnedWidget(
+ 		object_ptr<Ui::ChatsFiltersTabs>(
+ 			parent,
+-			trackActiveFilterAndUnreadAndReorder
++			Tele::FolderTabsStyle(trackActiveFilterAndUnreadAndReorder
+ 				? st::dialogsSearchTabs
+-				: st::chatsFiltersTabs));
++				: st::chatsFiltersTabs)));
+ 	const auto state = wrap->lifetime().make_state<State>();
+ 	const auto reassignUnreadValue = [=] {
+ 		state->reorderLifetime.destroy();
+diff --git a/Telegram/SourceFiles/window/window_filters_favorite.cpp b/Telegram/SourceFiles/window/window_filters_favorite.cpp
+index c60304626450c5872e595170bc2794aaf482e2a7..4e27ff67b0910d298de2f210e3d0a4cf607585f0 100644
+--- a/Telegram/SourceFiles/window/window_filters_favorite.cpp
++++ b/Telegram/SourceFiles/window/window_filters_favorite.cpp
+@@ -28,6 +28,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "data/data_user.h"
+ #include "lang/lang_keys.h"
+ #include "main/main_session.h"
++#include "tele/tele_compact_folders.h"
+ #include "ui/layers/generic_box.h"
+ #include "ui/widgets/fields/input_field.h"
+ #include "ui/widgets/menu/menu_add_action_callback.h"
+@@ -285,7 +286,8 @@ void FolderFavoriteButton::paintEvent(QPaintEvent *e) {
+ 	using Mode = Ui::ChatsFiltersTabsMode;
+ 	const auto mode = tabsMode();
+ 	if (_thumbnail && mode != Mode::TextOnly) {
+-		const auto size = st::foldersFavorite.width();
++		const auto size = Tele::FolderBarIconSize(
++			st::foldersFavorite.width());
+ 		const auto x = (width() - size) / 2;
+ 		const auto y = (_st.iconPosition.y() < 0)
+ 			? (height() - size) / 2
+diff --git a/Telegram/SourceFiles/window/window_filters_menu.cpp b/Telegram/SourceFiles/window/window_filters_menu.cpp
+index b8962224b87ffc0ff100a9339368426e9cf3f0ff..60ba8dba306ccb54486c7c77afdc617fb31ccdf6 100644
+--- a/Telegram/SourceFiles/window/window_filters_menu.cpp
++++ b/Telegram/SourceFiles/window/window_filters_menu.cpp
+@@ -45,6 +45,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "window/window_main_menu.h"
+ #include "window/window_peer_menu.h"
+ #include "window/window_session_controller.h"
++#include "tele/tele_compact_folders.h"
+ #include "tele/tele_folders.h"
+ #include "tele/tele_local_folders.h"
+ #include "tele/tele_menu_apply.h"
+@@ -109,7 +110,10 @@ FiltersMenu::FiltersMenu(
+ : _session(session)
+ , _parent(parent)
+ , _outer(_parent)
+-, _menu(&_outer, TextWithEntities(), st::windowFiltersMainMenu)
++, _menu(
++	&_outer,
++	TextWithEntities(),
++	Tele::FolderBarStyle(st::windowFiltersMainMenu))
+ , _scroll(&_outer)
+ , _container(
+ 	_scroll.setOwnedWidget(
+@@ -131,6 +135,10 @@ FiltersMenu::FiltersMenu(
+ FiltersMenu::~FiltersMenu() = default;
+ 
+ void FiltersMenu::setup() {
++	Tele::SetupFolderBarButton(
++		&_menu,
++		Tele::FolderBarStyle(st::windowFiltersMainMenu),
++		nullptr);
+ 	setupDragAndDrop();
+ 	setupMainMenuIcon();
+ 	_menu.setIsMenuButton(true);
+@@ -155,7 +163,7 @@ void FiltersMenu::setup() {
+ 
+ 	_parent->heightValue(
+ 	) | rpl::on_next([=](int height) {
+-		const auto width = st::windowFiltersWidth;
++		const auto width = Tele::FiltersWidth();
+ 		_outer.setGeometry({ 0, 0, width, height });
+ 		_menu.resizeToWidth(width);
+ 		_menu.move(0, 0);
+@@ -252,7 +260,7 @@ void FiltersMenu::setupMainMenuIcon() {
+ 			: !state.allMuted
+ 			? &st::windowFiltersMainMenuUnread
+ 			: &st::windowFiltersMainMenuUnreadMuted;
+-		_menu.setIconOverride(icon, icon);
++		Tele::SetFolderBarIcon(&_menu, icon, icon);
+ 	}, _outer.lifetime());
+ }
+ 
+@@ -566,7 +574,8 @@ const style::SideBarButton &FiltersMenu::buttonStyle() const {
+ 	switch (tabsMode()) {
+ 	case Mode::TextOnly: return st::windowFiltersButtonTextOnly;
+ 	case Mode::TextAndIcons: return st::windowFiltersButton;
+-	case Mode::IconsOnly: return st::windowFiltersButtonIconsOnly;
++	case Mode::IconsOnly:
++		return Tele::FolderBarStyle(st::windowFiltersButtonIconsOnly);
+ 	}
+ 	return st::windowFiltersButton;
+ }
+@@ -613,15 +622,19 @@ base::unique_qptr<Ui::SideBarButton> FiltersMenu::prepareButton(
+ 		: container->add(std::move(prepared));
+ 	auto button = base::unique_qptr<Ui::SideBarButton>(std::move(added));
+ 	const auto raw = button.get();
++	Tele::SetupFolderBarButton(raw, buttonStyle(), [=] {
++		return (_session->activeChatsFilterCurrent() == id);
++	});
+ 	const auto nameText = id
+ 		? title.text.text
+ 		: tr::lng_filters_all(tr::now);
+ 	const auto &icons = Ui::LookupFilterIcon(id
+ 		? icon
+ 		: Ui::FilterIcon::All);
+-	raw->setIconOverride(icons.normal, icons.active);
++	Tele::SetFolderBarIcon(raw, icons.normal, icons.active);
+ 	if (titleIcon && titleIcon->document) {
+-		raw->setIconPainter(
++		Tele::SetFolderBarIconPainter(
++			raw,
+ 			Ui::MakeFilterEmojiIcon(
+ 				raw,
+ 				*titleIcon,
+@@ -654,7 +667,10 @@ base::unique_qptr<Ui::SideBarButton> FiltersMenu::prepareButton(
+ 				: (count > 999)
+ 				? "99+"
+ 				: QString::number(count);
+-			raw->setBadge(string, includeMuted && (count == muted));
++			Tele::SetFolderBarBadge(
++				raw,
++				string,
++				includeMuted && (count == muted));
+ 			if (!locked) {
+ 				raw->setAccessibleName(count
+ 					? tr::lng_filter_unread_chats(
+diff --git a/Telegram/SourceFiles/window/window_session_controller.cpp b/Telegram/SourceFiles/window/window_session_controller.cpp
+index d112cdfd9d6824f4ae799d78f185115a51153eba..95bd61efca9f7d682657eea03602c4d27e76aea9 100644
+--- a/Telegram/SourceFiles/window/window_session_controller.cpp
++++ b/Telegram/SourceFiles/window/window_session_controller.cpp
+@@ -135,6 +135,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/secret/secret_chats.h"
+ #include "tele/tele_changelog_chat.h"
+ #include "tele/tele_communities.h"
++#include "tele/tele_compact_folders.h"
+ #include "tele/tele_folders.h"
+ #include "tele/tele_local_folders.h"
+ #include "tele/tele_options.h"
+@@ -1916,6 +1917,11 @@ SessionController::SessionController(
+ 		checkOpenedFilter();
+ 		crl::on_main(this, processFiltersMenu);
+ 	}, lifetime());
++	Tele::CompactFolderBarValue(
++	) | rpl::skip(1) | rpl::on_next([=] {
++		toggleFiltersMenu(false);
++		processFiltersMenu();
++	}, lifetime());
+ 	Tele::SetupFolderTabs(this);
+ 
+ 	session->data().itemIdChanged(
+@@ -3623,11 +3629,11 @@ not_null<MainWidget*> SessionController::content() const {
+ }
+ 
+ int SessionController::filtersWidth() const {
+-	return _filters ? st::windowFiltersWidth : 0;
++	return _filters ? Tele::FiltersWidth() : 0;
+ }
+ 
+ bool SessionController::enoughSpaceForFilters() const {
+-	return widget()->width() >= widget()->minimumWidth() + st::windowFiltersWidth;
++	return widget()->width() >= widget()->minimumWidth() + Tele::FiltersWidth();
+ }
+ 
+ rpl::producer<bool> SessionController::enoughSpaceForFiltersValue() const {

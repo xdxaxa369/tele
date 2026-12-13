@@ -1,0 +1,2460 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Thu, 8 Oct 2026 22:28:24 +0300
+Subject: [PATCH] feat: filter chat search by message type
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ .../SourceFiles/api/api_messages_search.cpp   |  98 +-
+ .../SourceFiles/api/api_messages_search.h     |  19 +
+ .../api/api_messages_search_merged.cpp        |  27 +
+ .../api/api_messages_search_merged.h          |   4 +
+ .../dialogs/dialogs_inner_widget.cpp          |  12 +-
+ .../dialogs/dialogs_inner_widget.h            |   1 +
+ .../SourceFiles/dialogs/dialogs_widget.cpp    | 139 ++-
+ .../controls/history_view_compose_search.cpp  | 141 ++-
+ .../SourceFiles/settings/settings_tele.cpp    |   4 +
+ Telegram/SourceFiles/tele/tele_options.cpp    |  22 +
+ Telegram/SourceFiles/tele/tele_options.h      |   3 +
+ .../SourceFiles/tele/tele_regex_search.cpp    |  35 +-
+ Telegram/SourceFiles/tele/tele_regex_search.h |   1 +
+ .../SourceFiles/tele/tele_search_types.cpp    | 923 ++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_search_types.h | 174 ++++
+ .../SourceFiles/tele/tele_settings_io.cpp     |   1 +
+ 17 files changed, 1539 insertions(+), 67 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_search_types.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_search_types.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index a0d5ee1b4cd55db106dee9e17a7e9264877a9ce1..bcff4a331154dfb4d3f94d998ddae91fdcf40c31 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3283,6 +3283,8 @@ PRIVATE
+     tele/tele_rmb_beside_bubble.h
+     tele/tele_screen_capture.cpp
+     tele/tele_screen_capture.h
++    tele/tele_search_types.cpp
++    tele/tele_search_types.h
+     tele/tele_secret_media.cpp
+     tele/tele_secret_media.h
+     tele/tele_select_many.cpp
+diff --git a/Telegram/SourceFiles/api/api_messages_search.cpp b/Telegram/SourceFiles/api/api_messages_search.cpp
+index ac348199bc358ee9e8d203fb95c5d0c4fdc30354..ad8194266df6a192d54982cce99f171259f9759a 100644
+--- a/Telegram/SourceFiles/api/api_messages_search.cpp
++++ b/Telegram/SourceFiles/api/api_messages_search.cpp
+@@ -16,6 +16,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "history/history.h"
+ #include "history/history_item.h"
+ #include "main/main_session.h"
++#include "tele/tele_search_types.h"
+ 
+ namespace Api {
+ namespace {
+@@ -61,6 +62,7 @@ constexpr auto kSearchPerPage = 50;
+ 	switch (request.filter) {
+ 	case SearchFilter::NoFilter: break;
+ 	case SearchFilter::Pinned: result += u"\npinned"_q; break;
++	default: result += Tele::SearchTypeToken(request.filter); break;
+ 	}
+ 	return result;
+ }
+@@ -71,6 +73,7 @@ constexpr auto kSearchPerPage = 50;
+ 		return MTP_inputMessagesFilterPinned();
+ 	case SearchFilter::NoFilter:
+ 		return MTP_inputMessagesFilterEmpty();
++	default: return Tele::SearchTypeFilter(filter);
+ 	}
+ 	return MTP_inputMessagesFilterEmpty();
+ }
+@@ -89,19 +92,56 @@ MessagesSearch::~MessagesSearch() {
+ void MessagesSearch::searchMessages(Request request) {
+ 	_request = std::move(request);
+ 	_offsetId = {};
++	_combo = nullptr;
++	_comboFound.clear();
++	_comboCount = 0;
++	const auto from = _history->peer->isUser() ? nullptr : _request.from;
++	if (Tele::SearchTypeCombines(from, _request.filter)) {
++		_combo = std::make_unique<Tele::SearchTypeCombo>(
++			not_null<PeerData*>(from),
++			_request.filter);
++	}
+ 	searchRequest();
++	if (_combo) {
++		const auto nextToken = RequestToToken(_request);
++		_combo->probe({
++			.peer = _history->peer,
++			.query = _request.query,
++			.tags = _request.tags,
++			.topMsgId = _request.topMsgId,
++		}, [=](const MTPmessages_Messages *result) {
++			if (result) {
++				searchReceived(*result, _requestId, nextToken);
++			} else {
++				_requestId = 0;
++				_messagesFounds.fire({ 0, MessageIdsList(), nextToken });
++			}
++		});
++	}
+ }
+ 
+ void MessagesSearch::searchMore() {
+ 	if (_searchInHistoryRequest || _requestId) {
+ 		return;
++	} else if (_combo && !_combo->pages().take()) {
++		return;
+ 	}
+ 	searchRequest();
+ }
+ 
++void MessagesSearch::resume() {
++	if (_combo && _combo->pages().resume()) {
++		searchMore();
++	}
++}
++
++bool MessagesSearch::filtersLocally() const {
++	return (_combo != nullptr);
++}
++
+ void MessagesSearch::searchRequest() {
+ 	const auto nextToken = RequestToToken(_request);
+-	if (!_offsetId) {
++	if (!_offsetId && !_combo) {
+ 		const auto it = _cacheOfStartByToken.find(nextToken);
+ 		if (it != end(_cacheOfStartByToken)) {
+ 			_requestId = 0;
+@@ -112,7 +152,10 @@ void MessagesSearch::searchRequest() {
+ 	auto callback = [=](Fn<void()> finish) {
+ 		using Flag = MTPmessages_Search::Flag;
+ 		const auto from = _request.from;
+-		const auto fromPeer = _history->peer->isUser() ? nullptr : from;
++		const auto fromPeer = (_history->peer->isUser()
++			|| (_combo && !_combo->sendsFrom()))
++			? nullptr
++			: from;
+ 		const auto savedPeer = _history->peer->isSelf() ? from : nullptr;
+ 		_requestId = _history->session().api().request(MTPmessages_Search(
+ 			MTP_flags((fromPeer ? Flag::f_from_id : Flag())
+@@ -127,12 +170,12 @@ void MessagesSearch::searchRequest() {
+ 				Data::ReactionToMTP
+ 			)),
+ 			MTP_int(_request.topMsgId), // top_msg_id
+-			PrepareFilter(_request.filter),
++			(_combo ? _combo->filter() : PrepareFilter(_request.filter)),
+ 			MTP_int(0), // min_date
+ 			MTP_int(0), // max_date
+ 			MTP_int(_offsetId), // offset_id
+ 			MTP_int(0), // add_offset
+-			MTP_int(kSearchPerPage),
++			MTP_int(_combo ? _combo->limit() : kSearchPerPage),
+ 			MTP_int(0), // max_id
+ 			MTP_int(0), // min_id
+ 			MTP_long(0) // hash
+@@ -143,10 +186,26 @@ void MessagesSearch::searchRequest() {
+ 		}).fail([=](const MTP::Error &error, mtpRequestId id) {
+ 			_searchInHistoryRequest = 0;
+ 
+-			if (_requestId == id) {
++			const auto current = (_requestId == id);
++			if (current && _combo && _combo->holdFailed()) {
++				finish();
++				return;
++			} else if (current) {
+ 				_requestId = 0;
+ 			}
+-			if (error.type() == u"SEARCH_QUERY_EMPTY"_q) {
++			const auto terminal = (error.type() == u"SEARCH_QUERY_EMPTY"_q)
++				|| (error.type() == u"INPUT_FILTER_INVALID"_q);
++			if (current && _combo) {
++				if (terminal) {
++					(void)_combo->pages().received(0, true);
++				}
++				_messagesFounds.fire({
++					_comboCount + (terminal ? 0 : 1),
++					base::take(_comboFound),
++					nextToken,
++					!terminal,
++				});
++			} else if (terminal) {
+ 				_messagesFounds.fire({ 0, MessageIdsList(), nextToken });
+ 			}
+ 
+@@ -166,9 +225,13 @@ void MessagesSearch::searchReceived(
+ 		const QString &nextToken) {
+ 	if (requestId != _requestId) {
+ 		return;
++	} else if (_combo && _combo->hold(result)) {
++		return;
+ 	}
+ 	auto &owner = _history->owner();
++	auto complete = false;
+ 	auto found = result.match([&](const MTPDmessages_messages &data) {
++		complete = true;
+ 		if (_requestId != 0) {
+ 			// Don't apply cached data!
+ 			owner.processUsers(data.vusers());
+@@ -206,7 +269,8 @@ void MessagesSearch::searchReceived(
+ 		auto items = HistoryItemsFromTL(&owner, data.vmessages().v);
+ 		const auto total = int(data.vcount().v);
+ 		return FoundMessages{ total, std::move(items), nextToken };
+-	}, [](const MTPDmessages_messagesNotModified &data) {
++	}, [&](const MTPDmessages_messagesNotModified &data) {
++		complete = true;
+ 		return FoundMessages{};
+ 	});
+ 	if (!_offsetId) {
+@@ -216,6 +280,26 @@ void MessagesSearch::searchReceived(
+ 	_offsetId = found.messages.empty()
+ 		? MsgId()
+ 		: found.messages.back().msg;
++	if (_combo) {
++		const auto full = complete || found.messages.empty();
++		auto matches = 0;
++		for (const auto &id : found.messages) {
++			const auto item = owner.message(id);
++			if (item && _combo->matches(item)) {
++				_comboFound.push_back(id);
++				++matches;
++			}
++		}
++		_comboCount += matches;
++		if (_combo->pages().received(matches, full)
++			&& _combo->pages().take()) {
++			searchRequest();
++			return;
++		}
++		found.messages = base::take(_comboFound);
++		found.total = _comboCount + (full ? 0 : 1);
++		found.partial = !full;
++	}
+ 	_messagesFounds.fire(std::move(found));
+ }
+ 
+diff --git a/Telegram/SourceFiles/api/api_messages_search.h b/Telegram/SourceFiles/api/api_messages_search.h
+index 99b222b703a6d0e5d50d33dc8877e88b623b1b92..aab9c114112d5825395f5d37c945838c18afdae8 100644
+--- a/Telegram/SourceFiles/api/api_messages_search.h
++++ b/Telegram/SourceFiles/api/api_messages_search.h
+@@ -18,17 +18,30 @@ namespace Data {
+ struct ReactionId;
+ } // namespace Data
+ 
++namespace Tele {
++class SearchTypeCombo;
++} // namespace Tele
++
+ namespace Api {
+ 
+ enum class SearchFilter {
+ 	NoFilter,
+ 	Pinned,
++	Photo,
++	Video,
++	File,
++	Music,
++	Voice,
++	RoundVideo,
++	Gif,
++	Url,
+ };
+ 
+ struct FoundMessages {
+ 	int total = -1;
+ 	MessageIdsList messages;
+ 	QString nextToken;
++	bool partial = false;
+ };
+ 
+ class MessagesSearch final {
+@@ -53,6 +66,8 @@ public:
+ 
+ 	void searchMessages(Request request);
+ 	void searchMore();
++	void resume();
++	[[nodiscard]] bool filtersLocally() const;
+ 
+ 	[[nodiscard]] rpl::producer<FoundMessages> messagesFounds() const;
+ 
+@@ -76,6 +91,10 @@ private:
+ 
+ 	rpl::event_stream<FoundMessages> _messagesFounds;
+ 
++	std::unique_ptr<Tele::SearchTypeCombo> _combo;
++	MessageIdsList _comboFound;
++	int _comboCount = 0;
++
+ };
+ 
+ } // namespace Api
+diff --git a/Telegram/SourceFiles/api/api_messages_search_merged.cpp b/Telegram/SourceFiles/api/api_messages_search_merged.cpp
+index 49bf50ce07313010fdc71875825666b8722b0bac..f0cfef271431d5e53294babdadca47156a01aee4 100644
+--- a/Telegram/SourceFiles/api/api_messages_search_merged.cpp
++++ b/Telegram/SourceFiles/api/api_messages_search_merged.cpp
+@@ -21,9 +21,11 @@ MessagesSearchMerged::MessagesSearchMerged(not_null<History*> history)
+ 			if (_concatedFound.total >= 0 && _migratedFirstFound.total >= 0) {
+ 				_waitingForTotal = false;
+ 				_concatedFound.total += _migratedFirstFound.total;
++				refreshPartial();
+ 				_newFounds.fire({});
+ 			}
+ 		} else {
++			refreshPartial();
+ 			_newFounds.fire({});
+ 		}
+ 	};
+@@ -37,9 +39,11 @@ MessagesSearchMerged::MessagesSearchMerged(not_null<History*> history)
+ 
+ 	_apiSearch.messagesFounds(
+ 	) | rpl::on_next([=](const FoundMessages &data) {
++		_partial = data.partial;
+ 		if (data.nextToken == _concatedFound.nextToken) {
+ 			addFound(data);
+ 			checkFull(data);
++			refreshPartial();
+ 			_nextFounds.fire({});
+ 		} else {
+ 			_concatedFound = data;
+@@ -51,10 +55,12 @@ MessagesSearchMerged::MessagesSearchMerged(not_null<History*> history)
+ 	if (_migratedSearch) {
+ 		_migratedSearch->messagesFounds(
+ 		) | rpl::on_next([=](const FoundMessages &data) {
++			_migratedPartial = data.partial;
+ 			if (_isFull) {
+ 				addFound(data);
+ 			}
+ 			if (data.nextToken == _migratedFirstFound.nextToken) {
++				refreshPartial();
+ 				_nextFounds.fire({});
+ 			} else {
+ 				_migratedFirstFound = data;
+@@ -76,6 +82,16 @@ void MessagesSearchMerged::addFound(const FoundMessages &data) {
+ 	}
+ }
+ 
++void MessagesSearchMerged::refreshPartial() {
++	if (!_apiSearch.filtersLocally()) {
++		return;
++	}
++	const auto partial = _partial || (_migratedSearch && _migratedPartial);
++	_concatedFound.partial = partial;
++	_concatedFound.total = int(_concatedFound.messages.size())
++		+ (partial ? 1 : 0);
++}
++
+ const FoundMessages &MessagesSearchMerged::messages() const {
+ 	return _concatedFound;
+ }
+@@ -89,11 +105,15 @@ void MessagesSearchMerged::clear() {
+ 	_migratedFirstFound = {};
+ 	_waitingForTotal = false;
+ 	_isFull = false;
++	_partial = false;
++	_migratedPartial = false;
+ }
+ 
+ void MessagesSearchMerged::search(const Request &search) {
+ 	_request = search;
+ 	_isFull = false;
++	_partial = false;
++	_migratedPartial = false;
+ 	_waitingForTotal = (_migratedSearch != std::nullopt);
+ 	if (_migratedSearch) {
+ 		_migratedSearch->searchMessages(search);
+@@ -109,6 +129,13 @@ void MessagesSearchMerged::searchMore() {
+ 	}
+ }
+ 
++void MessagesSearchMerged::resume() {
++	_apiSearch.resume();
++	if (_migratedSearch) {
++		_migratedSearch->resume();
++	}
++}
++
+ rpl::producer<> MessagesSearchMerged::newFounds() const {
+ 	return _newFounds.events();
+ }
+diff --git a/Telegram/SourceFiles/api/api_messages_search_merged.h b/Telegram/SourceFiles/api/api_messages_search_merged.h
+index 1a949c6ed4d0b6fea7b530aad2a56d416e879871..8fbaf459b74621b7090e1169e8ab8253274da90e 100644
+--- a/Telegram/SourceFiles/api/api_messages_search_merged.h
++++ b/Telegram/SourceFiles/api/api_messages_search_merged.h
+@@ -29,6 +29,7 @@ public:
+ 	void clear();
+ 	void search(const Request &search);
+ 	void searchMore();
++	void resume();
+ 	void disableMigrated();
+ 
+ 	[[nodiscard]] const FoundMessages &messages() const;
+@@ -39,6 +40,7 @@ public:
+ 
+ private:
+ 	void addFound(const FoundMessages &data);
++	void refreshPartial();
+ 
+ 	MessagesSearch _apiSearch;
+ 	Request _request;
+@@ -50,6 +52,8 @@ private:
+ 
+ 	bool _waitingForTotal = false;
+ 	bool _isFull = false;
++	bool _partial = false;
++	bool _migratedPartial = false;
+ 
+ 	rpl::event_stream<> _newFounds;
+ 	rpl::event_stream<> _nextFounds;
+diff --git a/Telegram/SourceFiles/dialogs/dialogs_inner_widget.cpp b/Telegram/SourceFiles/dialogs/dialogs_inner_widget.cpp
+index 2310f3f960c462428e0fff39f307d0d0076a1c09..e5b2487c0cc8009271710ef849723f054f8ad9dd 100644
+--- a/Telegram/SourceFiles/dialogs/dialogs_inner_widget.cpp
++++ b/Telegram/SourceFiles/dialogs/dialogs_inner_widget.cpp
+@@ -105,6 +105,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_list_previews.h"
+ #include "tele/tele_local_pins.h"
+ #include "tele/tele_options.h"
++#include "tele/tele_search_types.h"
+ #include "tele/tele_unsorted_folder.h"
+ #include "tele/tele_username_aliases.h"
+ 
+@@ -191,6 +192,7 @@ constexpr auto kPreviewPostsLimit = 3;
+ [[nodiscard]] object_ptr<SearchEmpty> MakeSearchEmpty(
+ 		QWidget *parent,
+ 		SearchState state,
++		bool typed,
+ 		Fn<void()> resetSearchFilters) {
+ 	const auto query = state.query.trimmed();
+ 	const auto hashtag = !query.isEmpty() && (query[0] == '#');
+@@ -206,7 +208,8 @@ constexpr auto kPreviewPostsLimit = 3;
+ 		: state.fromPeer;
+ 	const auto waiting = trimmed.isEmpty()
+ 		&& state.tags.empty()
+-		&& !fromPeer;
++		&& !fromPeer
++		&& !typed;
+ 	const auto suggestAllChats = !waiting
+ 		&& state.tab == ChatSearchTab::MyMessages
+ 		&& (state.filter != ChatTypeFilter::All || !state.fromArchive);
+@@ -5497,13 +5500,16 @@ void InnerWidget::refreshEmpty() {
+ 			&& _searchResults.empty()
+ 			&& _peerSearchResults.empty()
+ 			&& _hashtagResults.empty();
++		const auto typed = ::Tele::DialogsSearchTypeChosenAbove(this);
+ 		if (_searchLoading || _searchWaiting || !empty) {
+ 			if (_searchEmpty) {
+ 				_searchEmpty->hide();
+ 			}
+-		} else if (_searchEmptyState != _searchState) {
++		} else if (_searchEmptyState != _searchState
++			|| _searchEmptyTyped != typed) {
+ 			_searchEmptyState = _searchState;
+-			_searchEmpty = MakeSearchEmpty(this, _searchState, [=] {
++			_searchEmptyTyped = typed;
++			_searchEmpty = MakeSearchEmpty(this, _searchState, typed, [=] {
+ 				_resetSearchRestrictionsRequests.fire({});
+ 			});
+ 			if (_controller->session().data().chatsListLoaded()) {
+diff --git a/Telegram/SourceFiles/dialogs/dialogs_inner_widget.h b/Telegram/SourceFiles/dialogs/dialogs_inner_widget.h
+index 9e3cf797323e511359c807a4aaea74aa00eeecd4..855457a0aec680123a2d9c7cc361668f138ce0fc 100644
+--- a/Telegram/SourceFiles/dialogs/dialogs_inner_widget.h
++++ b/Telegram/SourceFiles/dialogs/dialogs_inner_widget.h
+@@ -758,6 +758,7 @@ private:
+ 	object_ptr<Ui::RpWidget> _loadingAnimation = { nullptr };
+ 	object_ptr<SearchEmpty> _searchEmpty = { nullptr };
+ 	SearchState _searchEmptyState;
++	bool _searchEmptyTyped = false;
+ 	object_ptr<Ui::FlatLabel> _empty = { nullptr };
+ 	object_ptr<Ui::VerticalLayout> _emptyList = { nullptr };
+ 	object_ptr<Ui::RoundButton> _emptyButton = { nullptr };
+diff --git a/Telegram/SourceFiles/dialogs/dialogs_widget.cpp b/Telegram/SourceFiles/dialogs/dialogs_widget.cpp
+index 5b9ffe77bfb192c91d49ea8018b0f08550b45ab9..1093873978bfa53216683bc0528fefd99b61c933 100644
+--- a/Telegram/SourceFiles/dialogs/dialogs_widget.cpp
++++ b/Telegram/SourceFiles/dialogs/dialogs_widget.cpp
+@@ -103,6 +103,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_communities.h"
+ #include "tele/tele_folders.h"
+ #include "tele/tele_regex_search.h"
++#include "tele/tele_search_types.h"
+ #include "tele/tele_updater.h"
+ 
+ #include "styles/style_chat.h"
+@@ -531,11 +532,35 @@ Widget::Widget(
+ 	_chooseFromUser->entity()->setClickedCallback([=] { showSearchFrom(); });
+ 	_chooseFromUser->entity()->setAccessibleName(
+ 		tr::lng_search_messages_from(tr::now));
++	const auto searchType = Tele::SetupDialogsSearchType({
++		.widget = this,
++		.parent = _search->parentWidget(),
++		.changed = [=](bool rerun) {
++			clearSearchCache(false);
++			if (rerun) {
++				searchRequested(SearchRequestDelay::Instant);
++			}
++		},
++		.scroll = _scroll.data(),
++		.more = [=] { searchMore(); },
++		.probed = [=](const MTPmessages_Messages *result) {
++			const auto type = SearchRequestType{
++				.start = true,
++				.peer = true,
++			};
++			if (result) {
++				searchReceived(type, *result, &_searchProcess);
++			} else {
++				searchApplyEmpty(type, &_searchProcess);
++			}
++		},
++	});
+ 	Tele::SetupDialogsRegexSearch({
+ 		.widget = this,
+ 		.field = _search.data(),
+ 		.from = _chooseFromUser.data(),
+ 		.date = _jumpToDate.data(),
++		.type = searchType,
+ 		.apply = [=](std::vector<not_null<HistoryItem*>> items, int count) {
+ 			cancelSearchRequest();
+ 			_inner->searchReceived(
+@@ -3187,7 +3212,10 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
+ 		.start = true,
+ 		.peer = (inPeer != nullptr),
+ 	};
+-	if (trimmed.isEmpty() && !fromPeer && inTags.empty()) {
++	if (trimmed.isEmpty()
++		&& !fromPeer
++		&& inTags.empty()
++		&& !Tele::DialogsSearchTypeChosen(this)) {
+ 		cancelSearchRequest();
+ 
+ 		// Otherwise inside first searchApplyEmpty we call searchMode(),
+@@ -3220,7 +3248,8 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
+ 		}
+ 		const auto process = currentSearchProcess();
+ 		const auto i = process->cache.find(query);
+-		if (i != process->cache.end()) {
++		if (i != process->cache.end()
++			&& !Tele::DialogsSearchTypeCombines(this, fromPeer)) {
+ 			_searchQuery = query;
+ 			_searchQueryFrom = fromPeer;
+ 			_searchQueryTags = inTags;
+@@ -3228,6 +3257,7 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
+ 			_searchQueryCommunity = community;
+ 			_searchQueryFilter = filter;
+ 			_searchQueryFromArchive = fromArchive;
++			(void)Tele::DialogsSearchTypeTake(this, fromPeer);
+ 			process->nextRate = 0;
+ 			process->full = false;
+ 			_migratedProcess.full = false;
+@@ -3241,7 +3271,8 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
+ 		|| _searchQueryTab != tab
+ 		|| _searchQueryCommunity != community
+ 		|| _searchQueryFilter != filter
+-		|| _searchQueryFromArchive != fromArchive) {
++		|| _searchQueryFromArchive != fromArchive
++		|| Tele::DialogsSearchTypeDirty(this)) {
+ 		const auto process = currentSearchProcess();
+ 		_searchQuery = query;
+ 		_searchQueryFrom = fromPeer;
+@@ -3250,6 +3281,14 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
+ 		_searchQueryCommunity = community;
+ 		_searchQueryFilter = filter;
+ 		_searchQueryFromArchive = fromArchive;
++		const auto typeFilter = Tele::DialogsSearchTypeTake(
++			this,
++			(_openedForum || !_searchState.inChat.sublist())
++				? fromPeer
++				: nullptr);
++		const auto typeLimit = Tele::DialogsSearchTypeLimit(
++			this,
++			kSearchPerPage);
+ 		process->nextRate = 0;
+ 		process->full = false;
+ 		_migratedProcess.full = false;
+@@ -3262,7 +3301,10 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
+ 			const auto sublist = _openedForum
+ 				? nullptr
+ 				: _searchState.inChat.sublist();
+-			const auto fromPeer = sublist ? nullptr : _searchQueryFrom;
++			const auto fromPeer = (sublist
++				|| !Tele::DialogsSearchTypeSendsFrom(this))
++				? nullptr
++				: _searchQueryFrom;
+ 			const auto savedPeer = sublist
+ 				? sublist->sublistPeer().get()
+ 				: nullptr;
+@@ -3290,12 +3332,12 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
+ 								Data::ReactionToMTP
+ 							)),
+ 						MTP_int(topic ? topic->rootId() : 0),
+-						MTP_inputMessagesFilterEmpty(),
++						typeFilter,
+ 						MTP_int(0), // min_date
+ 						MTP_int(0), // max_date
+ 						MTP_int(0), // offset_id
+ 						MTP_int(0), // add_offset
+-						MTP_int(kSearchPerPage),
++						MTP_int(typeLimit),
+ 						MTP_int(0), // max_id
+ 						MTP_int(0), // min_id
+ 						MTP_long(0)) // hash
+@@ -3311,6 +3353,13 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
+ 				process->queries.emplace(process->requestId, _searchQuery);
+ 				return process->requestId;
+ 			});
++			Tele::DialogsSearchTypeProbe(this, {
++				.peer = inPeer,
++				.query = _searchQuery,
++				.saved = savedPeer,
++				.tags = _searchQueryTags,
++				.topMsgId = topic ? topic->rootId() : MsgId(),
++			});
+ 		} else if (_searchState.tab == ChatSearchTab::PublicPosts) {
+ 			requestPublicPosts(true);
+ 		} else {
+@@ -3483,6 +3532,13 @@ void Widget::searchMore() {
+ 		return;
+ 	} else if (!process->full) {
+ 		if (const auto peer = searchInPeer()) {
++			if (!Tele::DialogsSearchTypeMore(this)) {
++				return;
++			}
++			const auto typeFilter = Tele::DialogsSearchTypeRequested(this);
++			const auto typeLimit = Tele::DialogsSearchTypeLimit(
++				this,
++				kSearchPerPage);
+ 			auto &histories = session().data().histories();
+ 			const auto topic = searchInTopic();
+ 			const auto type = Data::Histories::RequestType::History;
+@@ -3490,7 +3546,10 @@ void Widget::searchMore() {
+ 			const auto sublist = _openedForum
+ 				? nullptr
+ 				: _searchState.inChat.sublist();
+-			const auto fromPeer = sublist ? nullptr : _searchQueryFrom;
++			const auto fromPeer = (sublist
++				|| !Tele::DialogsSearchTypeSendsFrom(this))
++				? nullptr
++				: _searchQueryFrom;
+ 			const auto savedPeer = sublist
+ 				? sublist->sublistPeer().get()
+ 				: nullptr;
+@@ -3520,12 +3579,12 @@ void Widget::searchMore() {
+ 								Data::ReactionToMTP
+ 							)),
+ 						MTP_int(topic ? topic->rootId() : 0),
+-						MTP_inputMessagesFilterEmpty(),
++						typeFilter,
+ 						MTP_int(0), // min_date
+ 						MTP_int(0), // max_date
+ 						MTP_int(process->lastId),
+ 						MTP_int(0), // add_offset
+-						MTP_int(kSearchPerPage),
++						MTP_int(typeLimit),
+ 						MTP_int(0), // max_id
+ 						MTP_int(0), // min_id
+ 						MTP_long(0)) // hash
+@@ -3555,6 +3614,16 @@ void Widget::searchMore() {
+ 			requestMessages(false);
+ 		}
+ 	} else if (_searchInMigrated && !_migratedProcess.full) {
++		if (!Tele::DialogsSearchTypeMore(this)) {
++			return;
++		}
++		const auto typeFilter = Tele::DialogsSearchTypeRequested(this);
++		const auto typeLimit = Tele::DialogsSearchTypeLimit(
++			this,
++			kSearchPerPage);
++		const auto from = Tele::DialogsSearchTypeSendsFrom(this)
++			? _searchQueryFrom
++			: nullptr;
+ 		auto &histories = session().data().histories();
+ 		const auto type = Data::Histories::RequestType::History;
+ 		const auto history = _searchInMigrated;
+@@ -3564,7 +3633,7 @@ void Widget::searchMore() {
+ 				.migrated = true,
+ 				.start = !_migratedProcess.lastId,
+ 			};
+-			const auto flags = _searchQueryFrom
++			const auto flags = from
+ 				? MTP_flags(MTPmessages_Search::Flag::f_from_id)
+ 				: MTP_flags(0);
+ 			_migratedProcess.requestId = session().api().request(
+@@ -3572,18 +3641,16 @@ void Widget::searchMore() {
+ 					flags,
+ 					_searchInMigrated->peer->input(),
+ 					MTP_string(_searchQuery),
+-					(_searchQueryFrom
+-						? _searchQueryFrom->input()
+-						: MTP_inputPeerEmpty()),
++					(from ? from->input() : MTP_inputPeerEmpty()),
+ 					MTPInputPeer(), // saved_peer_id
+ 					MTPVector<MTPReaction>(), // saved_reaction
+ 					MTPint(), // top_msg_id
+-					MTP_inputMessagesFilterEmpty(),
++					typeFilter,
+ 					MTP_int(0), // min_date
+ 					MTP_int(0), // max_date
+ 					MTP_int(_migratedProcess.lastId),
+ 					MTP_int(0), // add_offset
+-					MTP_int(kSearchPerPage),
++					MTP_int(typeLimit),
+ 					MTP_int(0), // max_id
+ 					MTP_int(0), // min_id
+ 					MTP_long(0)) // hash
+@@ -3711,6 +3778,11 @@ void Widget::searchReceived(
+ 		const MTPmessages_Messages &result,
+ 		not_null<SearchProcessState*> process,
+ 		bool cacheResults) {
++	if (type.peer
++		&& type.start
++		&& Tele::DialogsSearchTypeHold(this, result)) {
++		return;
++	}
+ 	const auto state = _inner->state();
+ 	if (!cacheResults
+ 		&& (state == WidgetState::Filtered)
+@@ -3737,7 +3809,7 @@ void Widget::searchReceived(
+ 			return;
+ 		}
+ 	}
+-	const auto inject = (type.start && !type.posts && !type.migrated)
++	auto inject = (type.start && !type.posts && !type.migrated)
+ 		? *_singleMessageSearch.lookup(_searchQuery)
+ 		: nullptr;
+ 	if (type.start) {
+@@ -3802,11 +3874,28 @@ void Widget::searchReceived(
+ 		process->full = true;
+ 		return std::vector<not_null<HistoryItem*>>();
+ 	});
+-	_inner->searchReceived(messages, inject, type, fullCount);
++	const auto local = (type.peer || type.migrated)
++		? Tele::DialogsSearchTypeReceived(
++			this,
++			messages,
++			inject,
++			fullCount,
++			type.migrated,
++			process->full
++				&& (type.migrated
++					|| !_searchInMigrated
++					|| _migratedProcess.full))
++		: Tele::SearchTypeReceived();
++	if (!local.defer) {
++		_inner->searchReceived(messages, inject, type, fullCount);
++	}
+ 
+ 	process->requestId = 0;
+ 	listScrollUpdated();
+ 	update();
++	if (local.more) {
++		crl::on_main(this, [=] { searchMore(); });
++	}
+ }
+ 
+ void Widget::peerSearchReceived(Api::PeerSearchResult result) {
+@@ -3833,7 +3922,14 @@ void Widget::searchFailed(
+ 		SearchRequestType type,
+ 		const MTP::Error &error,
+ 		not_null<SearchProcessState*> process) {
+-	if (error.type() == u"SEARCH_QUERY_EMPTY"_q) {
++	if (type.peer
++		&& type.start
++		&& Tele::DialogsSearchTypeHoldFailed(this)) {
++		return;
++	} else if (error.type() == u"SEARCH_QUERY_EMPTY"_q
++		|| error.type() == u"INPUT_FILTER_INVALID"_q
++		|| ((type.peer || type.migrated)
++			&& Tele::DialogsSearchTypeLocal(this))) {
+ 		searchApplyEmpty(type, process);
+ 	} else {
+ 		process->requestId = 0;
+@@ -4432,7 +4528,8 @@ bool Widget::applySearchState(SearchState state) {
+ 
+ 	const auto searchCleared = state.query.isEmpty()
+ 		&& !state.fromPeer
+-		&& state.tags.empty();
++		&& state.tags.empty()
++		&& !Tele::DialogsSearchTypeChosen(this);
+ 	if (searchCleared
+ 		|| inChatChanged
+ 		|| communityChanged
+@@ -4510,6 +4607,7 @@ void Widget::clearSearchCache(bool clearPosts) {
+ 	_searchQuery = QString();
+ 	_searchQueryFrom = nullptr;
+ 	_searchQueryTags.clear();
++	Tele::DialogsSearchTypeInvalidate(this);
+ 	if (clearPosts) {
+ 		_postsProcess.cache.clear();
+ 		const auto queries = base::take(_postsProcess.queries);
+@@ -4726,6 +4824,7 @@ void Widget::updateSearchFromVisibility(bool fast) {
+ 		}
+ 		_search->setAdditionalMargins(additional);
+ 	}
++	Tele::DialogsSearchTypeState(this, _searchState);
+ 	Tele::DialogsRegexState(this, _searchState);
+ }
+ 
+@@ -5144,6 +5243,7 @@ void Widget::cancelSearchRequest() {
+ 	session().api().request(base::take(_postsProcess.requestId)).cancel();
+ 	session().data().histories().cancelRequest(
+ 		base::take(_historiesRequest));
++	Tele::DialogsSearchTypeCancel(this);
+ }
+ 
+ PeerData *Widget::searchInPeer() const {
+@@ -5232,6 +5332,7 @@ bool Widget::cancelSearch(CancelSearchOptions options) {
+ 		}
+ 	}
+ 	cancelSearchRequest();
++	Tele::DialogsSearchTypeReset(this);
+ 	auto updatedState = _searchState;
+ 	const auto clearingQuery = clearingSuggestionsQuery
+ 		|| !updatedState.query.isEmpty();
+diff --git a/Telegram/SourceFiles/history/view/controls/history_view_compose_search.cpp b/Telegram/SourceFiles/history/view/controls/history_view_compose_search.cpp
+index 44b874f1ab2cc9dc1544cef74c6a256559c841f7..4ec7277c4fa621ddeb067a9755fe4eb624b853d3 100644
+--- a/Telegram/SourceFiles/history/view/controls/history_view_compose_search.cpp
++++ b/Telegram/SourceFiles/history/view/controls/history_view_compose_search.cpp
+@@ -24,6 +24,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "lang/lang_keys.h"
+ #include "main/main_session.h"
+ #include "tele/tele_regex_search.h"
++#include "tele/tele_search_types.h"
+ #include "ui/effects/show_animation.h"
+ #include "ui/widgets/buttons.h"
+ #include "ui/widgets/labels.h"
+@@ -252,6 +253,7 @@ void ListController::setQuery(const QString &query) {
+ struct List {
+ 	base::unique_qptr<Ui::RpWidget> container;
+ 	std::unique_ptr<ListController> controller;
++	Ui::ScrollArea *scroll = nullptr;
+ };
+ 
+ List CreateList(
+@@ -263,6 +265,7 @@ List CreateList(
+ 		std::make_unique<ListController>(history),
+ 	};
+ 	const auto scroll = Ui::CreateChild<Ui::ScrollArea>(list.container.get());
++	list.scroll = scroll;
+ 
+ 	using Delegate = PeerListContentDelegateSimple;
+ 	const auto delegate = scroll->lifetime().make_state<Delegate>();
+@@ -334,6 +337,7 @@ public:
+ 
+ 	void setFrom(PeerData *peer);
+ 	bool handleKeyPress(not_null<QKeyEvent*> e);
++	void requestSearch(bool cache = true);
+ 
+ protected:
+ 	void keyPressEvent(QKeyEvent *e) override;
+@@ -342,7 +346,6 @@ private:
+ 	void clearItems();
+ 	void refreshTags();
+ 	void updateSize();
+-	void requestSearch(bool cache = true);
+ 	void requestSearchDelayed();
+ 
+ 	base::unique_qptr<Ui::IconButton> _cancel;
+@@ -661,21 +664,25 @@ public:
+ 	using Index = int;
+ 	BottomBar(not_null<Ui::RpWidget*> parent, bool fastShowChooseFrom);
+ 
+-	void setTotal(int total);
++	void setTotal(int total, bool partial = false);
++	void updateTotal(int total, bool partial);
+ 	void setCurrent(int current);
+ 
+ 	[[nodiscard]] rpl::producer<Index> showItemRequests() const;
++	[[nodiscard]] rpl::producer<> moreRequests() const;
+ 	[[nodiscard]] rpl::producer<> showCalendarRequests() const;
+ 	[[nodiscard]] rpl::producer<> showBoxFromRequests() const;
+ 	[[nodiscard]] rpl::producer<> showListRequests() const;
+ 
+ 	void buttonFromToggleOn(rpl::producer<bool> &&visible);
+ 	void buttonCalendarToggleOn(rpl::producer<bool> &&visible);
++	[[nodiscard]] not_null<Tele::ComposeSearchType*> type() const;
+ 
+ 	bool handleKeyPress(not_null<QKeyEvent*> e);
+ 
+ private:
+ 	void updateText(int current);
++	void updateNavigation(int current);
+ 
+ 	base::unique_qptr<Ui::FlatButton> _showList;
+ 
+@@ -694,9 +701,12 @@ private:
+ 	base::unique_qptr<Ui::IconButton> _jumpToDate;
+ 	base::unique_qptr<Ui::IconButton> _chooseFromUser;
+ 	base::unique_qptr<Ui::FlatLabel> _counter;
++	const std::unique_ptr<Tele::ComposeSearchType> _type;
+ 
+ 	int _total = -1;
++	bool _partial = false;
+ 	rpl::variable<int> _current = 0;
++	rpl::event_stream<> _moreRequests;
+ };
+ 
+ BottomBar::BottomBar(not_null<Ui::RpWidget*> parent, bool fastShowChooseFrom)
+@@ -713,7 +723,8 @@ BottomBar::BottomBar(not_null<Ui::RpWidget*> parent, bool fastShowChooseFrom)
+ 	base::make_unique_q<Ui::IconButton>(this, st::dialogSearchFrom))
+ , _counter(base::make_unique_q<Ui::FlatLabel>(
+ 	this,
+-	st::defaultSettingsRightLabel)) {
++	st::defaultSettingsRightLabel))
++, _type(std::make_unique<Tele::ComposeSearchType>(this)) {
+ 
+ 	_counter->setAttribute(Qt::WA_TransparentForMouseEvents);
+ 	_chooseFromUser->setVisible(fastShowChooseFrom);
+@@ -729,6 +740,7 @@ BottomBar::BottomBar(not_null<Ui::RpWidget*> parent, bool fastShowChooseFrom)
+ 	rpl::merge(
+ 		_jumpToDate->shownValue() | mapSize,
+ 		_chooseFromUser->shownValue() | mapSize,
++		_type->shownValue() | mapSize,
+ 		_counter->sizeValue() | mapSize,
+ 		sizeValue()
+ 	) | rpl::on_next([=](const QSize &s) {
+@@ -739,10 +751,13 @@ BottomBar::BottomBar(not_null<Ui::RpWidget*> parent, bool fastShowChooseFrom)
+ 			(s.height() - _next->height()) / 2);
+ 
+ 		auto left = st::topBarActionSkip;
+-		const auto list = std::vector<not_null<Ui::RpWidget*>>{
++		auto list = std::vector<not_null<Ui::RpWidget*>>{
+ 			_jumpToDate.get(),
+ 			_chooseFromUser.get(),
+ 			_counter.get() };
++		if (const auto type = _type->button()) {
++			list.insert(list.end() - 1, not_null<Ui::RpWidget*>(type));
++		}
+ 		for (const auto &w : list) {
+ 			if (w->isHidden()) {
+ 				continue;
+@@ -760,35 +775,45 @@ BottomBar::BottomBar(not_null<Ui::RpWidget*> parent, bool fastShowChooseFrom)
+ 
+ 	_current.value(
+ 	) | rpl::on_next([=](int current) {
+-		const auto nextDisabled = (current <= 0) || (current >= _total);
+-		const auto prevDisabled = (current <= 1);
+-		_next.enabled = !nextDisabled;
+-		_previous.enabled = !prevDisabled;
+-		_next->setAttribute(Qt::WA_TransparentForMouseEvents, nextDisabled);
+-		_previous->setAttribute(
+-			Qt::WA_TransparentForMouseEvents,
+-			prevDisabled);
+-		_next->setIconOverride(nextDisabled
+-			? &st::calendarPreviousDisabled
+-			: nullptr);
+-		_previous->setIconOverride(prevDisabled
+-			? &st::calendarNextDisabled
+-			: nullptr);
+-
+-		_showList->setAttribute(
+-			Qt::WA_TransparentForMouseEvents,
+-			nextDisabled && prevDisabled);
+-		updateText(current);
++		updateNavigation(current);
+ 	}, lifetime());
+ 
+ 	rpl::merge(
+ 		_next->clicks() | rpl::map_to(1),
+ 		_previous->clicks() | rpl::map_to(-1)
+ 	) | rpl::on_next([=](int way) {
+-		_current = _current.current() + way;
++		const auto current = _current.current();
++		if (way > 0 && _partial && current >= _total - 1) {
++			_moreRequests.fire({});
++			return;
++		}
++		_current = current + way;
+ 	}, lifetime());
+ }
+ 
++void BottomBar::updateNavigation(int current) {
++	const auto nextDisabled = !_partial
++		&& ((current <= 0) || (current >= _total));
++	const auto prevDisabled = (current <= 1);
++	_next.enabled = !nextDisabled;
++	_previous.enabled = !prevDisabled;
++	_next->setAttribute(Qt::WA_TransparentForMouseEvents, nextDisabled);
++	_previous->setAttribute(
++		Qt::WA_TransparentForMouseEvents,
++		prevDisabled);
++	_next->setIconOverride(nextDisabled
++		? &st::calendarPreviousDisabled
++		: nullptr);
++	_previous->setIconOverride(prevDisabled
++		? &st::calendarNextDisabled
++		: nullptr);
++
++	_showList->setAttribute(
++		Qt::WA_TransparentForMouseEvents,
++		nextDisabled && prevDisabled);
++	updateText(current);
++}
++
+ bool BottomBar::handleKeyPress(not_null<QKeyEvent*> e) {
+ 	if (e->key() == Qt::Key_F3) {
+ 		const auto modifiers = e->modifiers();
+@@ -817,9 +842,19 @@ bool BottomBar::handleKeyPress(not_null<QKeyEvent*> e) {
+ 	return false;
+ }
+ 
+-void BottomBar::setTotal(int total) {
++void BottomBar::setTotal(int total, bool partial) {
+ 	_total = total;
+-	setCurrent(1);
++	_partial = partial;
++	setCurrent((partial && total <= 1) ? 0 : 1);
++}
++
++void BottomBar::updateTotal(int total, bool partial) {
++	if (_total == total && _partial == partial) {
++		return;
++	}
++	_total = total;
++	_partial = partial;
++	updateNavigation(_current.current());
+ }
+ 
+ void BottomBar::setCurrent(int current) {
+@@ -829,13 +864,17 @@ void BottomBar::setCurrent(int current) {
+ void BottomBar::updateText(int current) {
+ 	if (_total < 0) {
+ 		_counter->setText(QString());
++	} else if (_partial && _total <= 1) {
++		_counter->setText(tr::lng_search_messages_none(tr::now));
+ 	} else if (_total) {
+ 		_counter->setText(tr::lng_search_messages_n_of_amount(
+ 			tr::now,
+ 			lt_n,
+ 			QString::number(current),
+ 			lt_amount,
+-			QString::number(_total)));
++			(_partial
++				? (QString::number(_total - 1) + QChar('+'))
++				: QString::number(_total))));
+ 	} else {
+ 		_counter->setText(tr::lng_search_messages_none(tr::now));
+ 	}
+@@ -845,6 +884,10 @@ rpl::producer<BottomBar::Index> BottomBar::showItemRequests() const {
+ 	return _current.changes() | rpl::map(rpl::mappers::_1 - 1);
+ }
+ 
++rpl::producer<> BottomBar::moreRequests() const {
++	return _moreRequests.events();
++}
++
+ rpl::producer<> BottomBar::showCalendarRequests() const {
+ 	return _jumpToDate->clicks() | rpl::to_empty;
+ }
+@@ -865,6 +908,10 @@ void BottomBar::buttonFromToggleOn(rpl::producer<bool> &&visible) {
+ 	}, _chooseFromUser->lifetime());
+ }
+ 
++not_null<Tele::ComposeSearchType*> BottomBar::type() const {
++	return _type.get();
++}
++
+ void BottomBar::buttonCalendarToggleOn(rpl::producer<bool> &&visible) {
+ 	std::move(
+ 		visible
+@@ -917,6 +964,8 @@ private:
+ 		rpl::event_stream<BottomBar::Index> jumps;
+ 	} _pendingJump;
+ 
++	int _moreFrom = -1;
++
+ 	MsgId _topMsgId;
+ 	Api::SearchFilter _searchFilter = Api::SearchFilter::NoFilter;
+ 	rpl::variable<bool> _filterAllowsFrom = true;
+@@ -990,13 +1039,19 @@ ComposeSearch::Inner::Inner(
+ 		if (_regex->active()) {
+ 			return;
+ 		}
+-		if (search.query.isEmpty() && search.tags.empty()) {
++		const auto type = _bottomBar->type()->filter();
++		if (search.query.isEmpty()
++			&& search.tags.empty()
++			&& type == Api::SearchFilter::NoFilter) {
+ 			if (!search.from || _history->peer->isSelf()) {
+ 				return;
+ 			}
+ 		}
+ 		search.topMsgId = _topMsgId;
+-		search.filter = _searchFilter;
++		search.filter = (type != Api::SearchFilter::NoFilter)
++			? type
++			: _searchFilter;
++		_moreFrom = -1;
+ 		_apiSearch.clear();
+ 
+ 		_list.controller->addItems({}, true);
+@@ -1009,6 +1064,12 @@ ComposeSearch::Inner::Inner(
+ 		hideList();
+ 	}, _topBar->lifetime());
+ 
++	_bottomBar->type()->changes(
++	) | rpl::on_next([=] {
++		hideList();
++		_topBar->requestSearch(false);
++	}, _topBar->lifetime());
++
+ 	_topBar->closeRequests(
+ 	) | rpl::on_next([=] {
+ 		hideAnimated();
+@@ -1027,7 +1088,8 @@ ComposeSearch::Inner::Inner(
+ 	) | rpl::on_next([=] {
+ 		const auto &apiData = _apiSearch.messages();
+ 		const auto weak = base::make_weak(_bottomBar.get());
+-		_bottomBar->setTotal(apiData.total);
++		_moreFrom = (apiData.partial && apiData.messages.empty()) ? 0 : -1;
++		_bottomBar->setTotal(apiData.total, apiData.partial);
+ 		if (weak) {
+ 			// Activating the first search result may switch the chat.
+ 			_list.controller->addItems(apiData.messages, true);
+@@ -1036,12 +1098,30 @@ ComposeSearch::Inner::Inner(
+ 
+ 	_apiSearch.nextFounds(
+ 	) | rpl::on_next([=] {
++		_bottomBar->updateTotal(
++			_apiSearch.messages().total,
++			_apiSearch.messages().partial);
+ 		if (_pendingJump.data.token == _apiSearch.messages().nextToken) {
+ 			_pendingJump.jumps.fire_copy(_pendingJump.data.index);
+ 		}
+ 		_list.controller->addItems(_apiSearch.messages().messages, false);
++		const auto size = int(_apiSearch.messages().messages.size());
++		if (_moreFrom >= 0 && size > _moreFrom) {
++			_bottomBar->setCurrent(std::exchange(_moreFrom, -1) + 1);
++		}
+ 	}, _topBar->lifetime());
+ 
++	_bottomBar->moreRequests(
++	) | rpl::on_next([=] {
++		_moreFrom = int(_apiSearch.messages().messages.size());
++		_apiSearch.resume();
++		_apiSearch.searchMore();
++	}, _bottomBar->lifetime());
++
++	Tele::SearchTypeUserScrolls(_list.scroll, [=] {
++		_apiSearch.resume();
++	});
++
+ 	rpl::merge(
+ 		_pendingJump.jumps.events() | rpl::filter(rpl::mappers::_1 >= 0),
+ 		_bottomBar->showItemRequests()
+@@ -1154,6 +1234,7 @@ void ComposeSearch::Inner::setTopMsgId(MsgId topMsgId) {
+ void ComposeSearch::Inner::setSearchFilter(Api::SearchFilter filter) {
+ 	_searchFilter = filter;
+ 	_filterAllowsFrom = (filter != Api::SearchFilter::Pinned);
++	_bottomBar->type()->setAvailable(filter != Api::SearchFilter::Pinned);
+ 	_regex->setPinnedOnly(filter == Api::SearchFilter::Pinned);
+ }
+ 
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 69a177a07b5054edea248aafc99b22aedddd2f7b..e34acd184c6aeef434da54c8bce870f84c3d50e8 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -2928,6 +2928,10 @@ void FillChats(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionRegexSearch,
+ 		{ u"regular expression"_q, u"pattern"_q, u"find"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionSearchTypes,
++		{ u"photos"_q, u"videos"_q, u"files"_q, u"media"_q, u"links"_q });
+ 	AddOptionToggle(
+ 		builder,
+ 		::Tele::kOptionPinnedBarMenu,
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 04d058c1e90b90d46c3dcbc8c2331dcbd7b06453..55af3064e443680af48653819134a455008a4d78 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -27,6 +27,7 @@ const char kOptionKnownSettings[] = "tele-known-settings";
+ const char kOptionGroupQuickReplies[] = "tele-group-quick-replies";
+ const char kOptionQuickRepliesByName[] = "tele-quick-replies-by-name";
+ const char kOptionRegexSearch[] = "tele-regex-search";
++const char kOptionSearchTypes[] = "tele-search-types";
+ const char kOptionBubbleBadges[] = "tele-bubble-badges";
+ const char kOptionOnlineInBigGroups[] = "tele-online-in-big-groups";
+ const char kOptionHideCalls[] = "tele-hide-calls";
+@@ -384,6 +385,13 @@ base::options::toggle RegexSearchOption({
+ 		"the server.",
+ });
+ 
++base::options::toggle SearchTypesOption({
++	.id = kOptionSearchTypes,
++	.name = "Message type filter in chat search",
++	.description = "With an empty query it lists every message of that "
++		"type.",
++});
++
+ base::options::toggle LowercaseOption({
+ 	.id = kOptionLowercase,
+ 	.name = "Lowercase everything",
+@@ -1857,6 +1865,20 @@ rpl::producer<bool> RegexSearchInChatsValue() {
+ 	});
+ }
+ 
++bool SearchTypes() {
++	return SearchTypesOption.value();
++}
++
++rpl::producer<bool> SearchTypesValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(
++		SearchTypesOption.changes()
++	) | rpl::map([] {
++		return SearchTypesOption.value();
++	});
++}
++
+ bool LowercaseStrings() {
+ 	return LowercaseOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 672f4dfd134ac52ef28630239b73bf04340d85ef..89d5191a8f65ea1609f94be8a7c31bde7bc59f98 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -23,6 +23,7 @@ extern const char kOptionKnownSettings[];
+ extern const char kOptionGroupQuickReplies[];
+ extern const char kOptionQuickRepliesByName[];
+ extern const char kOptionRegexSearch[];
++extern const char kOptionSearchTypes[];
+ extern const char kOptionBubbleBadges[];
+ extern const char kOptionOnlineInBigGroups[];
+ extern const char kOptionCallButton[];
+@@ -266,6 +267,8 @@ void SetKnownSettings(const QString &value);
+ [[nodiscard]] bool QuickRepliesByName();
+ [[nodiscard]] bool RegexSearchInChats();
+ [[nodiscard]] rpl::producer<bool> RegexSearchInChatsValue();
++[[nodiscard]] bool SearchTypes();
++[[nodiscard]] rpl::producer<bool> SearchTypesValue();
+ [[nodiscard]] bool BubbleBadges();
+ [[nodiscard]] bool OnlineInBigGroups();
+ [[nodiscard]] rpl::producer<bool> OnlineInBigGroupsValue();
+diff --git a/Telegram/SourceFiles/tele/tele_regex_search.cpp b/Telegram/SourceFiles/tele/tele_regex_search.cpp
+index 7f5e048030b10c055a245b72d86e5194c6168796..4a2d769804a597e0f094009da1f3418639452433 100644
+--- a/Telegram/SourceFiles/tele/tele_regex_search.cpp
++++ b/Telegram/SourceFiles/tele/tele_regex_search.cpp
+@@ -20,6 +20,7 @@
+ #include "main/main_session.h"
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_options.h"
++#include "tele/tele_search_types.h"
+ #include "ui/widgets/buttons.h"
+ #include "ui/widgets/fields/input_field.h"
+ #include "ui/widgets/labels.h"
+@@ -372,6 +373,7 @@ private:
+ 	const not_null<Ui::InputField*> _field;
+ 	const not_null<Ui::FadeWrapScaled<Ui::IconButton>*> _from;
+ 	const not_null<Ui::FadeWrapScaled<Ui::IconButton>*> _date;
++	Ui::RpWidget * const _type = nullptr;
+ 	const Fn<void(std::vector<not_null<HistoryItem*>>, int)> _apply;
+ 	const Fn<void()> _rerun;
+ 	const Fn<void()> _relayout;
+@@ -413,6 +415,7 @@ DialogsRegex::DialogsRegex(DialogsRegexDescriptor &&descriptor)
+ , _field(descriptor.field)
+ , _from(descriptor.from)
+ , _date(descriptor.date)
++, _type(descriptor.type)
+ , _apply(std::move(descriptor.apply))
+ , _rerun(std::move(descriptor.rerun))
+ , _relayout(std::move(descriptor.relayout))
+@@ -438,6 +441,11 @@ DialogsRegex::DialogsRegex(DialogsRegexDescriptor &&descriptor)
+ 	) | rpl::on_next([=] {
+ 		updateGeometry();
+ 	}, _lifetime);
++	if (_type) {
++		_type->shownValue() | rpl::skip(1) | rpl::on_next([=] {
++			updateGeometry();
++		}, _lifetime);
++	}
+ 
+ 	RegexSearchInChatsValue(
+ 	) | rpl::skip(1) | rpl::on_next([=] {
+@@ -588,6 +596,7 @@ void DialogsRegex::loadOlder() {
+ 
+ void DialogsRegex::updateToggle() {
+ 	const auto shown = eligible();
++	DialogsSearchTypeBlock(_widget, _checked && shown);
+ 	_toggle->setChecked(_checked);
+ 	_toggle->setError(active() && _engine && !_engine->valid());
+ 	if (_toggleShown != shown) {
+@@ -598,30 +607,40 @@ void DialogsRegex::updateToggle() {
+ }
+ 
+ void DialogsRegex::updateGeometry() {
+-	const auto right = _from->toggled()
++	auto right = _from->toggled()
+ 		? _from->x()
+ 		: _date->toggled()
+ 		? _date->x()
+ 		: (_date->x() + _date->width());
+-	_toggle->move(
+-		right - _toggle->width(),
+-		_field->y() + (_field->height() - _toggle->height()) / 2);
++	const auto top = [&](QWidget *widget) {
++		return _field->y() + (_field->height() - widget->height()) / 2;
++	};
++	if (_type) {
++		_type->move(right - _type->width(), top(_type));
++		if (!_type->isHidden()) {
++			right = _type->x();
++		}
++	}
++	_toggle->move(right - _toggle->width(), top(_toggle.get()));
+ 	updateMargins();
+ }
+ 
+ void DialogsRegex::updateMargins() {
+-	if (!_toggleShown && !_appliedMargins) {
++	const auto typeShown = _type && !_type->isHidden();
++	const auto shown = _toggleShown || typeShown;
++	if (!shown && !_appliedMargins) {
+ 		return;
+ 	}
+ 	auto margins = QMargins();
+-	if (_toggleShown) {
+-		const auto right = _field->x() + _field->width() - _toggle->x();
++	if (shown) {
++		const auto left = _toggleShown ? _toggle->x() : _type->x();
++		const auto right = _field->x() + _field->width() - left;
+ 		margins.setRight(
+ 			std::max(right - _field->st().textMargins.right(), 0));
+ 	} else if (_from->toggled()) {
+ 		margins.setRight(_from->width());
+ 	}
+-	const auto applied = _toggleShown
++	const auto applied = shown
+ 		? std::make_optional(margins)
+ 		: std::nullopt;
+ 	if (!_marginsOverridden && _appliedMargins == applied) {
+diff --git a/Telegram/SourceFiles/tele/tele_regex_search.h b/Telegram/SourceFiles/tele/tele_regex_search.h
+index 6c1e947365734a33328e80ea35d6630a5908748d..dfcaf450685a9e052c2cc581b48aa88dbb17026d 100644
+--- a/Telegram/SourceFiles/tele/tele_regex_search.h
++++ b/Telegram/SourceFiles/tele/tele_regex_search.h
+@@ -25,6 +25,7 @@ struct DialogsRegexDescriptor {
+ 	not_null<Ui::InputField*> field;
+ 	not_null<Ui::FadeWrapScaled<Ui::IconButton>*> from;
+ 	not_null<Ui::FadeWrapScaled<Ui::IconButton>*> date;
++	Ui::RpWidget *type = nullptr;
+ 	Fn<void(std::vector<not_null<HistoryItem*>>, int)> apply;
+ 	Fn<void()> rerun;
+ 	Fn<void()> relayout;
+diff --git a/Telegram/SourceFiles/tele/tele_search_types.cpp b/Telegram/SourceFiles/tele/tele_search_types.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..46adec143ed8ae1a9264174eff0d2597b0b21f4d
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_search_types.cpp
+@@ -0,0 +1,923 @@
++#include "tele/tele_search_types.h"
++
++#include "base/event_filter.h"
++#include "base/flat_map.h"
++#include "data/data_peer.h"
++#include "data/data_session.h"
++#include "dialogs/dialogs_key.h"
++#include "dialogs/ui/chat_search_in.h"
++#include "history/history_item.h"
++#include "main/main_session.h"
++#include "storage/storage_shared_media.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_options.h"
++#include "ui/effects/ripple_animation.h"
++#include "ui/widgets/buttons.h"
++#include "ui/widgets/elastic_scroll.h"
++#include "ui/widgets/popup_menu.h"
++#include "ui/widgets/scroll_area.h"
++#include "ui/painter.h"
++#include "styles/style_dialogs.h"
++#include "styles/style_info.h"
++#include "styles/style_media_player.h"
++#include "styles/style_menu_icons.h"
++#include "styles/style_widgets.h"
++
++namespace Tele {
++namespace {
++
++using Filter = Api::SearchFilter;
++
++constexpr auto kComboPerPage = 100;
++constexpr auto kComboPages = 5;
++constexpr auto kComboTarget = 20;
++
++[[nodiscard]] int Count(const MTPmessages_Messages &result) {
++	return result.match([](const MTPDmessages_messages &data) {
++		return int(data.vmessages().v.size());
++	}, [](const MTPDmessages_messagesSlice &data) {
++		return data.vcount().v;
++	}, [](const MTPDmessages_channelMessages &data) {
++		return data.vcount().v;
++	}, [](const MTPDmessages_messagesNotModified &data) {
++		return data.vcount().v;
++	});
++}
++
++struct Type {
++	Filter filter = Filter::NoFilter;
++	const char *name = nullptr;
++};
++
++constexpr auto kTypes = std::array{
++	Type{ Filter::NoFilter, "All messages" },
++	Type{ Filter::Photo, "Photos" },
++	Type{ Filter::Video, "Videos" },
++	Type{ Filter::File, "Files" },
++	Type{ Filter::Music, "Music" },
++	Type{ Filter::Voice, "Voice messages" },
++	Type{ Filter::RoundVideo, "Round videos" },
++	Type{ Filter::Gif, "GIFs" },
++	Type{ Filter::Url, "Links" },
++};
++
++[[nodiscard]] const style::icon &Icon(Filter filter) {
++	switch (filter) {
++	case Filter::Photo: return st::infoIconMediaPhoto;
++	case Filter::Video:
++	case Filter::RoundVideo: return st::infoIconMediaVideo;
++	case Filter::File: return st::infoIconMediaFile;
++	case Filter::Music: return st::infoIconMediaAudio;
++	case Filter::Voice: return st::infoIconMediaVoice;
++	case Filter::Gif: return st::infoIconMediaGif;
++	case Filter::Url: return st::infoIconMediaLink;
++	case Filter::NoFilter:
++	case Filter::Pinned: break;
++	}
++	return st::menuIconTagFilter;
++}
++
++void FillMenu(
++		not_null<Ui::PopupMenu*> menu,
++		Filter current,
++		Fn<void(Filter)> choose) {
++	for (const auto &type : kTypes) {
++		const auto filter = type.filter;
++		menu->addAction(
++			Lower(QString::fromLatin1(type.name)),
++			[=] { choose(filter); },
++			(current == filter) ? &st::mediaPlayerMenuCheck : nullptr);
++	}
++}
++
++class DialogsTypeButton final : public Ui::AbstractButton {
++public:
++	explicit DialogsTypeButton(QWidget *parent);
++
++	void setFilter(Filter filter);
++
++protected:
++	void paintEvent(QPaintEvent *e) override;
++	void onStateChanged(State was, StateChangeSource source) override;
++
++private:
++	Filter _filter = Filter::NoFilter;
++
++};
++
++DialogsTypeButton::DialogsTypeButton(QWidget *parent)
++: AbstractButton(parent) {
++	resize(st::dialogsCalendar.width, st::dialogsCalendar.height);
++	setCursor(style::cur_pointer);
++}
++
++void DialogsTypeButton::setFilter(Filter filter) {
++	if (_filter != filter) {
++		_filter = filter;
++		update();
++	}
++}
++
++void DialogsTypeButton::paintEvent(QPaintEvent *e) {
++	auto p = QPainter(this);
++	const auto active = (_filter != Filter::NoFilter);
++	if (active) {
++		auto hq = PainterHighQualityEnabler(p);
++		const auto size = std::min(width(), height()) - 4 * st::lineWidth;
++		p.setPen(Qt::NoPen);
++		p.setBrush(st::lightButtonBgOver);
++		p.drawEllipse(QRect(
++			(width() - size) / 2,
++			(height() - size) / 2,
++			size,
++			size));
++	}
++	Icon(_filter).paintInCenter(
++		p,
++		rect(),
++		(active
++			? st::lightButtonFg
++			: isOver()
++			? st::dialogsMenuIconFgOver
++			: st::dialogsMenuIconFg)->c);
++}
++
++void DialogsTypeButton::onStateChanged(
++		State was,
++		StateChangeSource source) {
++	update();
++}
++
++class DialogsSearchType final {
++public:
++	explicit DialogsSearchType(DialogsSearchTypeDescriptor &&descriptor);
++	~DialogsSearchType();
++
++	[[nodiscard]] Ui::RpWidget *button() const;
++	void setState(const Dialogs::SearchState &state);
++	void setBlocked(bool blocked);
++	void reset();
++	[[nodiscard]] bool chosen() const;
++	[[nodiscard]] bool dirty() const;
++	void invalidate();
++	[[nodiscard]] bool combines(PeerData *from) const;
++	[[nodiscard]] bool local() const;
++	[[nodiscard]] MTPMessagesFilter takeFilter(PeerData *from);
++	[[nodiscard]] MTPMessagesFilter requestedFilter() const;
++	[[nodiscard]] bool sendsFrom() const;
++	[[nodiscard]] int limit(int fallback) const;
++	[[nodiscard]] bool more();
++	void probe(SearchTypeParams params);
++	[[nodiscard]] bool hold(const MTPmessages_Messages &result);
++	[[nodiscard]] bool holdFailed();
++	void cancel();
++	[[nodiscard]] SearchTypeReceived received(
++		std::vector<not_null<HistoryItem*>> &messages,
++		HistoryItem *&inject,
++		int &count,
++		bool migrated,
++		bool full);
++
++private:
++	[[nodiscard]] bool shown() const;
++	bool clear();
++	void choose(Filter filter);
++	void showMenu();
++	void updateVisibility();
++	void resume();
++
++	const not_null<QWidget*> _widget;
++	const Fn<void(bool)> _changed;
++	const Fn<void()> _more;
++	const SearchTypeCombo::Done _probed;
++	const base::unique_qptr<DialogsTypeButton> _button;
++	std::unique_ptr<SearchTypeCombo> _combo;
++	int _count = 0;
++	int _migratedCount = 0;
++	FullMsgId _inject;
++	bool _delivered = false;
++	base::unique_qptr<Ui::PopupMenu> _menu;
++	Dialogs::Key _key;
++	Filter _filter = Filter::NoFilter;
++	std::optional<Filter> _requested;
++	bool _eligible = false;
++	bool _blocked = false;
++	rpl::lifetime _lifetime;
++
++};
++
++[[nodiscard]] auto Registry()
++-> base::flat_map<not_null<QWidget*>, DialogsSearchType*> & {
++	static auto result = base::flat_map<
++		not_null<QWidget*>,
++		DialogsSearchType*>();
++	return result;
++}
++
++[[nodiscard]] DialogsSearchType *Lookup(not_null<QWidget*> widget) {
++	const auto &registry = Registry();
++	const auto i = registry.find(widget);
++	return (i != end(registry)) ? i->second : nullptr;
++}
++
++DialogsSearchType::DialogsSearchType(DialogsSearchTypeDescriptor &&descriptor)
++: _widget(descriptor.widget)
++, _changed(std::move(descriptor.changed))
++, _more(std::move(descriptor.more))
++, _probed(std::move(descriptor.probed))
++, _button(base::make_unique_q<DialogsTypeButton>(descriptor.parent)) {
++	Registry().emplace(_widget, this);
++
++	if (const auto scroll = descriptor.scroll) {
++		base::install_event_filter(_button.get(), scroll, [=](
++				not_null<QEvent*> e) {
++			if (e->type() == QEvent::Wheel) {
++				resume();
++			}
++			return base::EventFilterResult::Continue;
++		});
++		scroll->scrolls() | rpl::on_next([=] {
++			resume();
++		}, _lifetime);
++	}
++
++	_button->hide();
++	_button->setAccessibleName(Lower(u"Message type"_q));
++	_button->setClickedCallback([=] { showMenu(); });
++
++	SearchTypesValue(
++	) | rpl::skip(1) | rpl::on_next([=](bool enabled) {
++		if (!enabled && clear()) {
++			_changed(true);
++		}
++		updateVisibility();
++	}, _lifetime);
++}
++
++DialogsSearchType::~DialogsSearchType() {
++	Registry().remove(_widget);
++}
++
++Ui::RpWidget *DialogsSearchType::button() const {
++	return _button.get();
++}
++
++void DialogsSearchType::setState(const Dialogs::SearchState &state) {
++	using Tab = Dialogs::ChatSearchTab;
++	_eligible = state.inChat.owningHistory()
++		&& ((state.tab == Tab::ThisPeer) || (state.tab == Tab::ThisTopic));
++	if (_key != state.inChat || !_eligible) {
++		_key = state.inChat;
++		clear();
++	}
++	updateVisibility();
++}
++
++void DialogsSearchType::setBlocked(bool blocked) {
++	_blocked = blocked;
++	if (blocked && clear()) {
++		_changed(false);
++	}
++	updateVisibility();
++}
++
++void DialogsSearchType::reset() {
++	if (clear()) {
++		_changed(false);
++	}
++}
++
++bool DialogsSearchType::chosen() const {
++	return (_filter != Filter::NoFilter);
++}
++
++bool DialogsSearchType::dirty() const {
++	return shown() && (_requested != _filter);
++}
++
++void DialogsSearchType::invalidate() {
++	_requested = std::nullopt;
++}
++
++bool DialogsSearchType::combines(PeerData *from) const {
++	return shown() && SearchTypeCombines(from, _filter);
++}
++
++bool DialogsSearchType::local() const {
++	return (_combo != nullptr);
++}
++
++MTPMessagesFilter DialogsSearchType::takeFilter(PeerData *from) {
++	_requested = _filter;
++	_count = _migratedCount = 0;
++	_inject = FullMsgId();
++	_delivered = false;
++	if (SearchTypeCombines(from, _filter)) {
++		_combo = std::make_unique<SearchTypeCombo>(
++			not_null<PeerData*>(from),
++			_filter);
++		return _combo->filter();
++	}
++	_combo = nullptr;
++	return SearchTypeFilter(_filter);
++}
++
++MTPMessagesFilter DialogsSearchType::requestedFilter() const {
++	return _combo
++		? _combo->filter()
++		: SearchTypeFilter(_requested.value_or(Filter::NoFilter));
++}
++
++bool DialogsSearchType::sendsFrom() const {
++	return !_combo || _combo->sendsFrom();
++}
++
++int DialogsSearchType::limit(int fallback) const {
++	return _combo ? _combo->limit() : fallback;
++}
++
++bool DialogsSearchType::more() {
++	return !_combo || _combo->pages().take();
++}
++
++void DialogsSearchType::probe(SearchTypeParams params) {
++	if (_combo) {
++		_combo->probe(std::move(params), _probed);
++	}
++}
++
++bool DialogsSearchType::hold(const MTPmessages_Messages &result) {
++	return _combo && _combo->hold(result);
++}
++
++bool DialogsSearchType::holdFailed() {
++	return _combo && _combo->holdFailed();
++}
++
++void DialogsSearchType::cancel() {
++	if (_combo) {
++		_combo->cancel();
++	}
++}
++
++SearchTypeReceived DialogsSearchType::received(
++		std::vector<not_null<HistoryItem*>> &messages,
++		HistoryItem *&inject,
++		int &count,
++		bool migrated,
++		bool full) {
++	if (!_combo) {
++		return {};
++	}
++	const auto combo = _combo.get();
++	messages.erase(ranges::remove_if(messages, [&](
++			not_null<HistoryItem*> item) {
++		return !combo->matches(item);
++	}), end(messages));
++	const auto matches = int(messages.size());
++	auto &total = migrated ? _migratedCount : _count;
++	total += matches;
++	count = total;
++	const auto more = combo->pages().received(matches, full);
++	const auto defer = more && !migrated && !_count;
++	if (defer) {
++		if (inject) {
++			_inject = inject->fullId();
++		}
++		inject = nullptr;
++	} else if (!migrated && !_delivered) {
++		_delivered = true;
++		if (!inject && _inject) {
++			inject = combo->from()->owner().message(_inject);
++		}
++		_inject = FullMsgId();
++	}
++	return { .defer = defer, .more = more };
++}
++
++void DialogsSearchType::resume() {
++	if (_combo && _combo->pages().resume() && _more) {
++		_more();
++	}
++}
++
++bool DialogsSearchType::shown() const {
++	return SearchTypes() && _eligible && !_blocked;
++}
++
++bool DialogsSearchType::clear() {
++	_menu = nullptr;
++	_combo = nullptr;
++	if (_filter == Filter::NoFilter) {
++		return false;
++	}
++	_filter = Filter::NoFilter;
++	_button->setFilter(_filter);
++	return true;
++}
++
++void DialogsSearchType::choose(Filter filter) {
++	if (_filter == filter || !shown()) {
++		return;
++	}
++	_filter = filter;
++	_button->setFilter(filter);
++	_changed(true);
++}
++
++void DialogsSearchType::showMenu() {
++	_menu = base::make_unique_q<Ui::PopupMenu>(
++		_button.get(),
++		st::popupMenuWithIcons);
++	FillMenu(_menu.get(), _filter, [=](Filter filter) { choose(filter); });
++	_menu->popup(_button->mapToGlobal(QPoint(0, _button->height())));
++}
++
++void DialogsSearchType::updateVisibility() {
++	const auto visible = shown();
++	if (!visible) {
++		_menu = nullptr;
++	}
++	if (_button->isHidden() == visible) {
++		_button->setVisible(visible);
++	}
++}
++
++} // namespace
++
++class ComposeSearchType::Button final : public Ui::RippleButton {
++public:
++	explicit Button(QWidget *parent);
++
++	void setFilter(Filter filter);
++
++protected:
++	void paintEvent(QPaintEvent *e) override;
++
++	QImage prepareRippleMask() const override;
++	QPoint prepareRippleStartPosition() const override;
++
++private:
++	Filter _filter = Filter::NoFilter;
++
++};
++
++ComposeSearchType::Button::Button(QWidget *parent)
++: RippleButton(parent, st::dialogSearchFrom.ripple) {
++	resize(st::dialogSearchFrom.width, st::dialogSearchFrom.height);
++	setCursor(style::cur_pointer);
++}
++
++void ComposeSearchType::Button::setFilter(Filter filter) {
++	if (_filter != filter) {
++		_filter = filter;
++		update();
++	}
++}
++
++void ComposeSearchType::Button::paintEvent(QPaintEvent *e) {
++	auto p = QPainter(this);
++	const auto &st = st::dialogSearchFrom;
++	const auto active = (_filter != Filter::NoFilter);
++	if (active) {
++		auto hq = PainterHighQualityEnabler(p);
++		p.setPen(Qt::NoPen);
++		p.setBrush(st::lightButtonBgOver);
++		p.drawEllipse(QRect(
++			st.rippleAreaPosition,
++			QSize(st.rippleAreaSize, st.rippleAreaSize)));
++	}
++	paintRipple(p, st.rippleAreaPosition);
++	Icon(_filter).paintInCenter(
++		p,
++		rect(),
++		(isOver() ? st::lightButtonFgOver : st::lightButtonFg)->c);
++}
++
++QImage ComposeSearchType::Button::prepareRippleMask() const {
++	const auto size = st::dialogSearchFrom.rippleAreaSize;
++	return Ui::RippleAnimation::EllipseMask(QSize(size, size));
++}
++
++QPoint ComposeSearchType::Button::prepareRippleStartPosition() const {
++	return mapFromGlobal(QCursor::pos())
++		- st::dialogSearchFrom.rippleAreaPosition;
++}
++
++MTPMessagesFilter SearchTypeFilter(Api::SearchFilter filter) {
++	switch (filter) {
++	case Filter::Photo: return MTP_inputMessagesFilterPhotos();
++	case Filter::Video: return MTP_inputMessagesFilterVideo();
++	case Filter::File: return MTP_inputMessagesFilterDocument();
++	case Filter::Music: return MTP_inputMessagesFilterMusic();
++	case Filter::Voice: return MTP_inputMessagesFilterVoice();
++	case Filter::RoundVideo: return MTP_inputMessagesFilterRoundVideo();
++	case Filter::Gif: return MTP_inputMessagesFilterGif();
++	case Filter::Url: return MTP_inputMessagesFilterUrl();
++	case Filter::Pinned: return MTP_inputMessagesFilterPinned();
++	case Filter::NoFilter: break;
++	}
++	return MTP_inputMessagesFilterEmpty();
++}
++
++QString SearchTypeToken(Api::SearchFilter filter) {
++	return u"\ntype"_q + QString::number(int(filter));
++}
++
++bool MatchesSearchType(
++		not_null<HistoryItem*> item,
++		Api::SearchFilter filter) {
++	using Type = Storage::SharedMediaType;
++	const auto type = [&]() -> std::optional<Type> {
++		switch (filter) {
++		case Filter::Photo: return Type::Photo;
++		case Filter::Video: return Type::Video;
++		case Filter::File: return Type::File;
++		case Filter::Music: return Type::MusicFile;
++		case Filter::Voice: return Type::VoiceFile;
++		case Filter::RoundVideo: return Type::RoundFile;
++		case Filter::Gif: return Type::GIF;
++		case Filter::Url: return Type::Link;
++		case Filter::Pinned: return Type::Pinned;
++		case Filter::NoFilter: break;
++		}
++		return std::nullopt;
++	}();
++	return !type || item->sharedMediaTypes().test(*type);
++}
++
++bool SearchTypeCombines(PeerData *from, Api::SearchFilter filter) {
++	return from
++		&& (filter != Filter::NoFilter)
++		&& (filter != Filter::Pinned);
++}
++
++void SearchTypeUserScrolls(
++		not_null<Ui::ScrollArea*> scroll,
++		Fn<void()> callback) {
++	base::install_event_filter(scroll, scroll->viewport(), [=](
++			not_null<QEvent*> e) {
++		if (e->type() == QEvent::Wheel) {
++			callback();
++		}
++		return base::EventFilterResult::Continue;
++	});
++	scroll->scrolls() | rpl::on_next([=] {
++		callback();
++	}, scroll->lifetime());
++}
++
++void SearchTypePages::start() {
++	_pages = _found = 0;
++	_wanted = _full = false;
++}
++
++bool SearchTypePages::take() {
++	if (_full) {
++		return false;
++	} else if (_pages >= kComboPages) {
++		_wanted = true;
++		return false;
++	}
++	++_pages;
++	return true;
++}
++
++bool SearchTypePages::received(int matches, bool full) {
++	_found += matches;
++	_full = full;
++	if (full) {
++		return false;
++	} else if (_found >= kComboTarget) {
++		_pages = _found = 0;
++		return false;
++	}
++	return (_pages < kComboPages);
++}
++
++bool SearchTypePages::resume() {
++	_pages = _found = 0;
++	return base::take(_wanted) && !_full;
++}
++
++SearchTypeCombo::SearchTypeCombo(
++	not_null<PeerData*> from,
++	Api::SearchFilter filter)
++: _api(&from->session().mtp())
++, _from(from)
++, _filter(filter) {
++	_pages.start();
++	(void)_pages.take();
++}
++
++SearchTypeCombo::~SearchTypeCombo() = default;
++
++not_null<PeerData*> SearchTypeCombo::from() const {
++	return _from;
++}
++
++bool SearchTypeCombo::sendsFrom() const {
++	return !_typeOnServer;
++}
++
++MTPMessagesFilter SearchTypeCombo::filter() const {
++	return _typeOnServer
++		? SearchTypeFilter(_filter)
++		: MTP_inputMessagesFilterEmpty();
++}
++
++int SearchTypeCombo::limit() const {
++	return kComboPerPage;
++}
++
++bool SearchTypeCombo::matches(not_null<HistoryItem*> item) const {
++	return _typeOnServer
++		? (item->from() == _from)
++		: MatchesSearchType(item, _filter);
++}
++
++SearchTypePages &SearchTypeCombo::pages() {
++	return _pages;
++}
++
++void SearchTypeCombo::probe(SearchTypeParams params, Done done) {
++	_api.request(base::take(_typeRequest)).cancel();
++	_done = std::move(done);
++	_byFrom = _byType = std::nullopt;
++	_typeOnServer = false;
++	_probing = true;
++	_fromDone = _typeDone = false;
++
++	using Flag = MTPmessages_Search::Flag;
++	const auto saved = params.saved;
++	const auto topMsgId = params.topMsgId;
++	_typeRequest = _api.request(MTPmessages_Search(
++		MTP_flags((topMsgId ? Flag::f_top_msg_id : Flag())
++			| (saved ? Flag::f_saved_peer_id : Flag())
++			| (params.tags.empty() ? Flag() : Flag::f_saved_reaction)),
++		params.peer->input(),
++		MTP_string(params.query),
++		MTP_inputPeerEmpty(),
++		(saved ? saved->input() : MTP_inputPeerEmpty()),
++		MTP_vector_from_range(params.tags | ranges::views::transform(
++			Data::ReactionToMTP
++		)),
++		MTP_int(topMsgId),
++		SearchTypeFilter(_filter),
++		MTP_int(0), // min_date
++		MTP_int(0), // max_date
++		MTP_int(0), // offset_id
++		MTP_int(0), // add_offset
++		MTP_int(kComboPerPage),
++		MTP_int(0), // max_id
++		MTP_int(0), // min_id
++		MTP_long(0) // hash
++	)).done([=](const MTPmessages_Messages &result) {
++		_typeRequest = 0;
++		_typeDone = true;
++		_byType = result;
++		resolve();
++	}).fail([=] {
++		_typeRequest = 0;
++		_typeDone = true;
++		resolve();
++	}).send();
++}
++
++bool SearchTypeCombo::hold(const MTPmessages_Messages &result) {
++	if (!_probing || _fromDone) {
++		return false;
++	}
++	_fromDone = true;
++	_byFrom = result;
++	resolve();
++	return true;
++}
++
++bool SearchTypeCombo::holdFailed() {
++	if (!_probing || _fromDone) {
++		return false;
++	}
++	_fromDone = true;
++	resolve();
++	return true;
++}
++
++void SearchTypeCombo::cancel() {
++	_api.request(base::take(_typeRequest)).cancel();
++	if (_probing) {
++		_probing = false;
++		_done = nullptr;
++		_byFrom = _byType = std::nullopt;
++		_typeOnServer = false;
++	}
++}
++
++void SearchTypeCombo::resolve() {
++	if (!_fromDone || !_typeDone) {
++		return;
++	}
++	_probing = false;
++	auto chosen = std::optional<MTPmessages_Messages>();
++	if (_byFrom && (!_byType || Count(*_byFrom) <= Count(*_byType))) {
++		_typeOnServer = false;
++		chosen = base::take(_byFrom);
++	} else if (_byType) {
++		_typeOnServer = true;
++		chosen = base::take(_byType);
++	}
++	_byFrom = _byType = std::nullopt;
++	if (const auto done = base::take(_done)) {
++		done(chosen ? &*chosen : nullptr);
++	}
++}
++
++ComposeSearchType::ComposeSearchType(not_null<Ui::RpWidget*> bar) {
++	if (SearchTypes()) {
++		_button = base::make_unique_q<Button>(bar.get());
++		_button->setClickedCallback([=] { showMenu(); });
++	}
++}
++
++ComposeSearchType::~ComposeSearchType() = default;
++
++Ui::RpWidget *ComposeSearchType::button() const {
++	return _button.get();
++}
++
++rpl::producer<bool> ComposeSearchType::shownValue() const {
++	if (_button) {
++		return _button->shownValue();
++	}
++	return rpl::single(false);
++}
++
++Api::SearchFilter ComposeSearchType::filter() const {
++	return _filter;
++}
++
++rpl::producer<> ComposeSearchType::changes() const {
++	return _changes.events();
++}
++
++void ComposeSearchType::setAvailable(bool available) {
++	if (!_button) {
++		return;
++	}
++	if (!available) {
++		_menu = nullptr;
++		if (_filter != Filter::NoFilter) {
++			_filter = Filter::NoFilter;
++			_button->setFilter(_filter);
++		}
++	}
++	_button->setVisible(available);
++}
++
++void ComposeSearchType::showMenu() {
++	_menu = base::make_unique_q<Ui::PopupMenu>(
++		_button.get(),
++		st::popupMenuWithIcons);
++	FillMenu(_menu.get(), _filter, [=](Filter filter) { choose(filter); });
++	_menu->setForcedOrigin(Ui::PanelAnimation::Origin::BottomLeft);
++	_menu->popup(_button->mapToGlobal(QPoint()));
++}
++
++void ComposeSearchType::choose(Api::SearchFilter filter) {
++	if (_filter == filter) {
++		return;
++	}
++	_filter = filter;
++	_button->setFilter(filter);
++	_changes.fire({});
++}
++
++Ui::RpWidget *SetupDialogsSearchType(
++		DialogsSearchTypeDescriptor &&descriptor) {
++	const auto widget = descriptor.widget;
++	return widget->lifetime().make_state<DialogsSearchType>(
++		std::move(descriptor))->button();
++}
++
++void DialogsSearchTypeState(
++		not_null<QWidget*> widget,
++		const Dialogs::SearchState &state) {
++	if (const auto type = Lookup(widget)) {
++		type->setState(state);
++	}
++}
++
++void DialogsSearchTypeBlock(not_null<QWidget*> widget, bool blocked) {
++	if (const auto type = Lookup(widget)) {
++		type->setBlocked(blocked);
++	}
++}
++
++void DialogsSearchTypeReset(not_null<QWidget*> widget) {
++	if (const auto type = Lookup(widget)) {
++		type->reset();
++	}
++}
++
++bool DialogsSearchTypeChosen(not_null<QWidget*> widget) {
++	const auto type = Lookup(widget);
++	return type && type->chosen();
++}
++
++bool DialogsSearchTypeChosenAbove(not_null<QWidget*> child) {
++	for (auto w = child->parentWidget(); w; w = w->parentWidget()) {
++		if (const auto type = Lookup(w)) {
++			return type->chosen();
++		}
++	}
++	return false;
++}
++
++bool DialogsSearchTypeDirty(not_null<QWidget*> widget) {
++	const auto type = Lookup(widget);
++	return type && type->dirty();
++}
++
++void DialogsSearchTypeInvalidate(not_null<QWidget*> widget) {
++	if (const auto type = Lookup(widget)) {
++		type->invalidate();
++	}
++}
++
++bool DialogsSearchTypeCombines(not_null<QWidget*> widget, PeerData *from) {
++	const auto type = Lookup(widget);
++	return type && type->combines(from);
++}
++
++bool DialogsSearchTypeLocal(not_null<QWidget*> widget) {
++	const auto type = Lookup(widget);
++	return type && type->local();
++}
++
++MTPMessagesFilter DialogsSearchTypeTake(
++		not_null<QWidget*> widget,
++		PeerData *from) {
++	const auto type = Lookup(widget);
++	return type ? type->takeFilter(from) : MTP_inputMessagesFilterEmpty();
++}
++
++MTPMessagesFilter DialogsSearchTypeRequested(not_null<QWidget*> widget) {
++	const auto type = Lookup(widget);
++	return type ? type->requestedFilter() : MTP_inputMessagesFilterEmpty();
++}
++
++bool DialogsSearchTypeSendsFrom(not_null<QWidget*> widget) {
++	const auto type = Lookup(widget);
++	return !type || type->sendsFrom();
++}
++
++int DialogsSearchTypeLimit(not_null<QWidget*> widget, int limit) {
++	const auto type = Lookup(widget);
++	return type ? type->limit(limit) : limit;
++}
++
++bool DialogsSearchTypeMore(not_null<QWidget*> widget) {
++	const auto type = Lookup(widget);
++	return !type || type->more();
++}
++
++void DialogsSearchTypeProbe(
++		not_null<QWidget*> widget,
++		SearchTypeParams params) {
++	if (const auto type = Lookup(widget)) {
++		type->probe(std::move(params));
++	}
++}
++
++bool DialogsSearchTypeHold(
++		not_null<QWidget*> widget,
++		const MTPmessages_Messages &result) {
++	const auto type = Lookup(widget);
++	return type && type->hold(result);
++}
++
++bool DialogsSearchTypeHoldFailed(not_null<QWidget*> widget) {
++	const auto type = Lookup(widget);
++	return type && type->holdFailed();
++}
++
++void DialogsSearchTypeCancel(not_null<QWidget*> widget) {
++	if (const auto type = Lookup(widget)) {
++		type->cancel();
++	}
++}
++
++SearchTypeReceived DialogsSearchTypeReceived(
++		not_null<QWidget*> widget,
++		std::vector<not_null<HistoryItem*>> &messages,
++		HistoryItem *&inject,
++		int &count,
++		bool migrated,
++		bool full) {
++	const auto type = Lookup(widget);
++	return type
++		? type->received(messages, inject, count, migrated, full)
++		: SearchTypeReceived();
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_search_types.h b/Telegram/SourceFiles/tele/tele_search_types.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..4b5997c5406f1ada725b0fe5a590b82636d9e9bc
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_search_types.h
+@@ -0,0 +1,174 @@
++#pragma once
++
++#include "api/api_messages_search.h"
++#include "base/unique_qptr.h"
++#include "mtproto/sender.h"
++
++class HistoryItem;
++class PeerData;
++
++namespace Dialogs {
++struct SearchState;
++} // namespace Dialogs
++
++namespace Ui {
++class RpWidget;
++class PopupMenu;
++class ElasticScroll;
++class ScrollArea;
++} // namespace Ui
++
++namespace Tele {
++
++[[nodiscard]] MTPMessagesFilter SearchTypeFilter(Api::SearchFilter filter);
++[[nodiscard]] QString SearchTypeToken(Api::SearchFilter filter);
++[[nodiscard]] bool MatchesSearchType(
++	not_null<HistoryItem*> item,
++	Api::SearchFilter filter);
++[[nodiscard]] bool SearchTypeCombines(
++	PeerData *from,
++	Api::SearchFilter filter);
++void SearchTypeUserScrolls(
++	not_null<Ui::ScrollArea*> scroll,
++	Fn<void()> callback);
++
++class SearchTypePages final {
++public:
++	void start();
++	[[nodiscard]] bool take();
++	[[nodiscard]] bool received(int matches, bool full);
++	[[nodiscard]] bool resume();
++
++private:
++	int _pages = 0;
++	int _found = 0;
++	bool _wanted = false;
++	bool _full = false;
++
++};
++
++struct SearchTypeParams {
++	not_null<PeerData*> peer;
++	QString query;
++	PeerData *saved = nullptr;
++	std::vector<Data::ReactionId> tags;
++	MsgId topMsgId = 0;
++};
++
++class SearchTypeCombo final {
++public:
++	using Done = Fn<void(const MTPmessages_Messages*)>;
++
++	SearchTypeCombo(not_null<PeerData*> from, Api::SearchFilter filter);
++	~SearchTypeCombo();
++
++	[[nodiscard]] not_null<PeerData*> from() const;
++	[[nodiscard]] bool sendsFrom() const;
++	[[nodiscard]] MTPMessagesFilter filter() const;
++	[[nodiscard]] int limit() const;
++	[[nodiscard]] bool matches(not_null<HistoryItem*> item) const;
++	[[nodiscard]] SearchTypePages &pages();
++
++	void probe(SearchTypeParams params, Done done);
++	[[nodiscard]] bool hold(const MTPmessages_Messages &result);
++	[[nodiscard]] bool holdFailed();
++	void cancel();
++
++private:
++	void resolve();
++
++	MTP::Sender _api;
++	const not_null<PeerData*> _from;
++	const Api::SearchFilter _filter;
++	SearchTypePages _pages;
++	Done _done;
++	std::optional<MTPmessages_Messages> _byFrom;
++	std::optional<MTPmessages_Messages> _byType;
++	mtpRequestId _typeRequest = 0;
++	bool _typeOnServer = false;
++	bool _probing = false;
++	bool _fromDone = false;
++	bool _typeDone = false;
++
++};
++
++struct SearchTypeReceived {
++	bool defer = false;
++	bool more = false;
++};
++
++class ComposeSearchType final {
++public:
++	explicit ComposeSearchType(not_null<Ui::RpWidget*> bar);
++	~ComposeSearchType();
++
++	[[nodiscard]] Ui::RpWidget *button() const;
++	[[nodiscard]] rpl::producer<bool> shownValue() const;
++	[[nodiscard]] Api::SearchFilter filter() const;
++	[[nodiscard]] rpl::producer<> changes() const;
++	void setAvailable(bool available);
++
++private:
++	class Button;
++
++	void showMenu();
++	void choose(Api::SearchFilter filter);
++
++	base::unique_qptr<Button> _button;
++	base::unique_qptr<Ui::PopupMenu> _menu;
++	Api::SearchFilter _filter = Api::SearchFilter::NoFilter;
++	rpl::event_stream<> _changes;
++
++};
++
++struct DialogsSearchTypeDescriptor {
++	not_null<Ui::RpWidget*> widget;
++	not_null<QWidget*> parent;
++	Fn<void(bool rerun)> changed;
++	Ui::ElasticScroll *scroll = nullptr;
++	Fn<void()> more;
++	SearchTypeCombo::Done probed;
++};
++
++[[nodiscard]] Ui::RpWidget *SetupDialogsSearchType(
++	DialogsSearchTypeDescriptor &&descriptor);
++void DialogsSearchTypeState(
++	not_null<QWidget*> widget,
++	const Dialogs::SearchState &state);
++void DialogsSearchTypeBlock(not_null<QWidget*> widget, bool blocked);
++void DialogsSearchTypeReset(not_null<QWidget*> widget);
++[[nodiscard]] bool DialogsSearchTypeChosen(not_null<QWidget*> widget);
++[[nodiscard]] bool DialogsSearchTypeChosenAbove(not_null<QWidget*> child);
++[[nodiscard]] bool DialogsSearchTypeDirty(not_null<QWidget*> widget);
++void DialogsSearchTypeInvalidate(not_null<QWidget*> widget);
++[[nodiscard]] bool DialogsSearchTypeCombines(
++	not_null<QWidget*> widget,
++	PeerData *from);
++[[nodiscard]] bool DialogsSearchTypeLocal(not_null<QWidget*> widget);
++[[nodiscard]] MTPMessagesFilter DialogsSearchTypeTake(
++	not_null<QWidget*> widget,
++	PeerData *from);
++[[nodiscard]] MTPMessagesFilter DialogsSearchTypeRequested(
++	not_null<QWidget*> widget);
++[[nodiscard]] bool DialogsSearchTypeSendsFrom(not_null<QWidget*> widget);
++[[nodiscard]] int DialogsSearchTypeLimit(
++	not_null<QWidget*> widget,
++	int limit);
++[[nodiscard]] bool DialogsSearchTypeMore(not_null<QWidget*> widget);
++void DialogsSearchTypeProbe(
++	not_null<QWidget*> widget,
++	SearchTypeParams params);
++[[nodiscard]] bool DialogsSearchTypeHold(
++	not_null<QWidget*> widget,
++	const MTPmessages_Messages &result);
++[[nodiscard]] bool DialogsSearchTypeHoldFailed(not_null<QWidget*> widget);
++void DialogsSearchTypeCancel(not_null<QWidget*> widget);
++[[nodiscard]] SearchTypeReceived DialogsSearchTypeReceived(
++	not_null<QWidget*> widget,
++	std::vector<not_null<HistoryItem*>> &messages,
++	HistoryItem *&inject,
++	int &count,
++	bool migrated,
++	bool full);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 82f68120e9727bf3bbdf9fac19d60b7d1721026c..7bad191dd27d76a0ed95b1f99c8a4d544cce1abc 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -118,6 +118,7 @@ struct Spec {
+ 		Toggle(kOptionGroupQuickReplies),
+ 		Toggle(kOptionQuickRepliesByName),
+ 		Toggle(kOptionRegexSearch),
++		Toggle(kOptionSearchTypes),
+ 		Toggle(kOptionBubbleBadges),
+ 		Toggle(kOptionOnlineInBigGroups),
+ 		Toggle(kOptionLowercase),

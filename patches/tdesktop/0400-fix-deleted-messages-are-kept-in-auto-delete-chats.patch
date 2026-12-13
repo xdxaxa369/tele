@@ -1,0 +1,191 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Mon, 7 Dec 2026 03:24:21 +0300
+Subject: [PATCH] fix: deleted messages are kept in auto-delete chats
+
+---
+ Telegram/SourceFiles/tele/tele_deleted.cpp    | 33 +++++++++++++-
+ Telegram/SourceFiles/tele/tele_kept_store.cpp | 43 +++++++++++++++++--
+ Telegram/SourceFiles/tele/tele_kept_store.h   |  1 +
+ 3 files changed, 72 insertions(+), 5 deletions(-)
+
+diff --git a/Telegram/SourceFiles/tele/tele_deleted.cpp b/Telegram/SourceFiles/tele/tele_deleted.cpp
+index ae721258d44a9805b816eb729bda75be6db9524b..401dee2a1ce6fba70da8ed430b3376c7066ce3b4 100644
+--- a/Telegram/SourceFiles/tele/tele_deleted.cpp
++++ b/Telegram/SourceFiles/tele/tele_deleted.cpp
+@@ -1,5 +1,7 @@
+ #include "tele/tele_deleted.h"
+ 
++#include "base/call_delayed.h"
++#include "base/unixtime.h"
+ #include "core/application.h"
+ #include "data/data_channel.h"
+ #include "data/data_histories.h"
+@@ -34,6 +36,8 @@ namespace Tele {
+ namespace {
+ 
+ constexpr auto kFadeOpacity = 0.5;
++constexpr auto kExpiryMargin = TimeId(60);
++constexpr auto kExpiryCheckLimit = TimeId(86400);
+ 
+ using Items = base::flat_map<MsgId, not_null<HistoryItem*>>;
+ 
+@@ -286,16 +290,38 @@ void Forget(
+ 	return MarkedDeleted(item) && !WholeDeleted(item);
+ }
+ 
++[[nodiscard]] bool ExpiresSoon(not_null<HistoryItem*> item) {
++	const auto expires = item->ttlDestroyAt();
++	return expires && (expires <= base::unixtime::now() + kExpiryMargin);
++}
++
+ [[nodiscard]] bool Keepable(not_null<HistoryItem*> item) {
+ 	const auto media = item->media();
+ 	return item->isRegular()
+ 		&& !item->isSending()
+ 		&& !item->hasFailed()
+ 		&& !item->isSponsored()
+-		&& !item->ttlDestroyAt()
++		&& !ExpiresSoon(item)
+ 		&& !(media && media->ttlSeconds());
+ }
+ 
++void ScheduleExpiry(
++		not_null<Main::Session*> session,
++		FullMsgId id,
++		TimeId expires) {
++	const auto left = expires - base::unixtime::now();
++	const auto wait = std::clamp(left, TimeId(1), kExpiryCheckLimit);
++	base::call_delayed(crl::time(wait) * 1000, session, [=] {
++		if (expires > base::unixtime::now()) {
++			ScheduleExpiry(session, id, expires);
++		} else if (const auto item = session->data().message(id)) {
++			if (IsKeptDeleted(item)) {
++				session->data().destroyMessageWithCacheCleanup(item);
++			}
++		}
++	});
++}
++
+ [[nodiscard]] bool WantedIn(not_null<History*> history) {
+ 	const auto peer = history->peer;
+ 	if (peer->isSelf()) {
+@@ -392,12 +418,15 @@ void Restore(not_null<History*> history) {
+ 	const auto session = not_null<Main::Session*>(&history->session());
+ 	auto &items = SessionItems(session)[history];
+ 	auto &fromDisk = Get().restored[session];
+-	for (const auto &[item, withChat] : restored) {
++	for (const auto &[item, withChat, expires] : restored) {
+ 		items.emplace(item->id, item);
+ 		fromDisk.emplace(item);
+ 		if (withChat) {
+ 			Get().withChat[session][history].emplace(item->id);
+ 		}
++		if (expires) {
++			ScheduleExpiry(session, item->fullId(), expires);
++		}
+ 	}
+ 	Get().changes.fire_copy(history);
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_kept_store.cpp b/Telegram/SourceFiles/tele/tele_kept_store.cpp
+index 2541d66f3b3c1c6af210033ee3bbee8f10270dd5..2903034324b6fcb9f81b22ff266e6b38de2628e6 100644
+--- a/Telegram/SourceFiles/tele/tele_kept_store.cpp
++++ b/Telegram/SourceFiles/tele/tele_kept_store.cpp
+@@ -91,6 +91,7 @@ constexpr auto kOutgoing = quint32(1);
+ constexpr auto kPost = quint32(2);
+ constexpr auto kHasFrom = quint32(4);
+ constexpr auto kRecoveredTag = quint32(0x7E1E4652);
++constexpr auto kExpiresTag = quint32(0x7E1E5454);
+ 
+ struct Entry {
+ 	TimeId stamp = 0;
+@@ -496,9 +497,27 @@ void WriteContent(QDataStream &stream, not_null<const HistoryItem*> item) {
+ 			<< qint64(source->msgId.bare)
+ 			<< source->name;
+ 	}
++	if (const auto expires = item->ttlDestroyAt()) {
++		stream << kExpiresTag << qint32(expires);
++	}
+ 	return result;
+ }
+ 
++[[nodiscard]] TimeId ExpiresAt(const QByteArray &blob) {
++	constexpr auto kSize = int(sizeof(quint32) + sizeof(qint32));
++	if (blob.size() < kSize) {
++		return 0;
++	}
++	auto stream = QDataStream(blob.mid(blob.size() - kSize));
++	Prepared(stream);
++	auto tag = quint32();
++	auto expires = qint32();
++	stream >> tag >> expires;
++	return (stream.status() == QDataStream::Ok && tag == kExpiresTag)
++		? TimeId(expires)
++		: TimeId(0);
++}
++
+ [[nodiscard]] std::optional<RecoveredSource> ReadRecovered(
+ 		QDataStream &stream) {
+ 	if (stream.atEnd()) {
+@@ -1282,8 +1301,17 @@ void Store::prune() {
+ 		return;
+ 	}
+ 	auto removed = false;
++	const auto now = base::unixtime::now();
++	for (auto i = begin(_deleted); i != end(_deleted);) {
++		const auto expires = ExpiresAt(i->second.blob);
++		if (expires && expires <= now) {
++			i = erase(EntryKind::Deleted, i);
++			removed = true;
++		} else {
++			++i;
++		}
++	}
+ 	if (const auto retention = Retention()) {
+-		const auto now = base::unixtime::now();
+ 		for (const auto kind : kAllKinds) {
+ 			auto &entries = list(kind);
+ 			for (auto i = begin(entries); i != end(entries);) {
+@@ -1531,11 +1559,16 @@ std::vector<KeptDeletedRestored> Store::restoreDeleted(
+ 	auto &owner = history->owner();
+ 	auto result = std::vector<KeptDeletedRestored>();
+ 	auto broken = std::vector<FullMsgId>();
++	const auto now = base::unixtime::now();
+ 	for (auto i = _deleted.lower_bound(FullMsgId(peer, MsgId()))
+ 		; i != end(_deleted) && i->first.peer == peer
+ 		; ++i) {
+ 		const auto &[id, entry] = *i;
+-		if ((entry.own && !own) || owner.message(id)) {
++		const auto expires = ExpiresAt(entry.blob);
++		if (expires && expires <= now) {
++			broken.push_back(id);
++			continue;
++		} else if ((entry.own && !own) || owner.message(id)) {
+ 			continue;
+ 		}
+ 		const auto item = DeserializeDeleted(
+@@ -1548,7 +1581,11 @@ std::vector<KeptDeletedRestored> Store::restoreDeleted(
+ 			continue;
+ 		}
+ 		restoreMedia(entry, item);
+-		result.push_back({ .item = item, .withChat = entry.withChat });
++		result.push_back({
++			.item = item,
++			.withChat = entry.withChat,
++			.expires = expires,
++		});
+ 	}
+ 	for (const auto &id : broken) {
+ 		erase(EntryKind::Deleted, _deleted.find(id));
+diff --git a/Telegram/SourceFiles/tele/tele_kept_store.h b/Telegram/SourceFiles/tele/tele_kept_store.h
+index 7fd6d1cd2e0699e150622646e834c093866d7121..8fd90904772250d641f0b54d1a37a90229499022 100644
+--- a/Telegram/SourceFiles/tele/tele_kept_store.h
++++ b/Telegram/SourceFiles/tele/tele_kept_store.h
+@@ -32,6 +32,7 @@ struct KeptThreadRecord {
+ struct KeptDeletedRestored {
+ 	not_null<HistoryItem*> item;
+ 	bool withChat = false;
++	TimeId expires = 0;
+ };
+ 
+ void SetupKeptStore(not_null<Main::Session*> session);

@@ -1,0 +1,609 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 15:45:44 +0100
+Subject: [PATCH] fix: stop recording contacts' activity timestamps
+
+---
+ Telegram/CMakeLists.txt                       |   2 -
+ Telegram/SourceFiles/api/api_who_reacted.cpp  |  12 -
+ .../data/data_message_reactions.cpp           |   5 -
+ Telegram/SourceFiles/data/data_user.cpp       |   2 -
+ .../view/history_view_top_bar_widget.cpp      |   6 +-
+ .../profile/info_profile_status_label.cpp     |   6 +-
+ Telegram/SourceFiles/main/main_session.cpp    |   2 -
+ .../SourceFiles/settings/settings_tele.cpp    |   4 -
+ .../tele/tele_observed_activity.cpp           | 299 ------------------
+ .../SourceFiles/tele/tele_observed_activity.h |  26 --
+ Telegram/SourceFiles/tele/tele_options.cpp    |  22 --
+ Telegram/SourceFiles/tele/tele_options.h      |   3 -
+ .../SourceFiles/tele/tele_settings_io.cpp     |   1 -
+ 13 files changed, 2 insertions(+), 388 deletions(-)
+ delete mode 100644 Telegram/SourceFiles/tele/tele_observed_activity.cpp
+ delete mode 100644 Telegram/SourceFiles/tele/tele_observed_activity.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 06e38c7e4332442ee41c88fd936b8699f258cc8d..28f2a75dafd0c8209e117c5cd541643a7e5a551c 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3404,8 +3404,6 @@ PRIVATE
+     tele/tele_notices_mentions.h
+     tele/tele_notices_section.cpp
+     tele/tele_notices_section.h
+-    tele/tele_observed_activity.cpp
+-    tele/tele_observed_activity.h
+     tele/tele_online_notify.cpp
+     tele/tele_online_notify.h
+     tele/tele_onlines.cpp
+diff --git a/Telegram/SourceFiles/api/api_who_reacted.cpp b/Telegram/SourceFiles/api/api_who_reacted.cpp
+index 91802c0f1b0411290e77d99fe036ee0e08d85bd4..9a3b5701ffc1e70a2090b41b0f335cc23c23cb59 100644
+--- a/Telegram/SourceFiles/api/api_who_reacted.cpp
++++ b/Telegram/SourceFiles/api/api_who_reacted.cpp
+@@ -29,8 +29,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "main/main_session.h"
+ #include "ui/controls/who_reacted_context_action.h"
+ #include "tele/tele_who_reacted.h"
+-#include "tele/tele_observed_activity.h"
+-#include "tele/tele_options.h"
+ 
+ #include "styles/style_chat_helpers.h"
+ 
+@@ -673,16 +671,6 @@ rpl::producer<Ui::WhoReadContent> WhoReacted(
+ 			state->current.state = peers.state;
+ 			state->current.fullReadCount = int(peers.read.size());
+ 			state->current.fullReactionsCount = peers.fullReactionsCount;
+-			if (Tele::ObservedActivity()) {
+-				const auto &owner = item->history()->owner();
+-				for (const auto &read : peers.read) {
+-					if (const auto peer = owner.peerLoaded(read.peer)) {
+-						if (const auto user = peer->asUser()) {
+-							Tele::NoteActivity(user, read.date);
+-						}
+-					}
+-				}
+-			}
+ 			if (whoReadIds) {
+ 				const auto reacted = peers.list.size() - ranges::count(
+ 					peers.list,
+diff --git a/Telegram/SourceFiles/data/data_message_reactions.cpp b/Telegram/SourceFiles/data/data_message_reactions.cpp
+index 6888d5d90c49aeea9ef4bff3fee841b45d92e76c..af789187b400d36fbce0b5f5b9c58dd49aceda77 100644
+--- a/Telegram/SourceFiles/data/data_message_reactions.cpp
++++ b/Telegram/SourceFiles/data/data_message_reactions.cpp
+@@ -38,7 +38,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/image/image_location_factory.h"
+ #include "ui/animated_icon.h"
+ #include "tele/tele_ghost.h"
+-#include "tele/tele_observed_activity.h"
+ #include "tele/tele_who_reacted.h"
+ 
+ #include "styles/style_chat.h"
+@@ -2235,10 +2234,6 @@ bool MessageReactions::change(
+ 	auto parsed = base::flat_map<ReactionId, std::vector<RecentReaction>>();
+ 	for (const auto &reaction : recent) {
+ 		reaction.match([&](const MTPDmessagePeerReaction &data) {
+-			Tele::NoteReactionActivity(
+-				&owner,
+-				peerFromMTP(data.vpeer_id()),
+-				data.vdate().v);
+ 			const auto id = ReactionFromMTP(data.vreaction());
+ 			const auto i = ranges::find(_list, id, &MessageReaction::id);
+ 			if (i == end(_list)) {
+diff --git a/Telegram/SourceFiles/data/data_user.cpp b/Telegram/SourceFiles/data/data_user.cpp
+index 75741133cbc5c42d3c8e082aa8e15dda490262a3..d9f350362134961267041b6adc2a2264d82bb476 100644
+--- a/Telegram/SourceFiles/data/data_user.cpp
++++ b/Telegram/SourceFiles/data/data_user.cpp
+@@ -44,7 +44,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_badges.h"
+ #include "tele/tele_invisible.h"
+ #include "tele/tele_local_names.h"
+-#include "tele/tele_observed_activity.h"
+ #include "wallet/wallet_own_card.h"
+ #include "wallet/wallet_session.h"
+ #include "window/notifications_manager.h"
+@@ -628,7 +627,6 @@ void UserData::madeAction(TimeId when) {
+ 	if (isBot() || isServiceUser() || when <= 0) {
+ 		return;
+ 	}
+-	Tele::NoteActivity(this, when);
+ 	const auto till = lastseen().onlineTill();
+ 	if (till < when + 1
+ 		&& updateLastseen(
+diff --git a/Telegram/SourceFiles/history/view/history_view_top_bar_widget.cpp b/Telegram/SourceFiles/history/view/history_view_top_bar_widget.cpp
+index 2a8f6439ab0ce8a4b6289dc0f710937db6b43d5a..c76b77dbb95ccfe080eeffb92e2f03364791cd47 100644
+--- a/Telegram/SourceFiles/history/view/history_view_top_bar_widget.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_top_bar_widget.cpp
+@@ -70,7 +70,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_calls.h"
+ #include "tele/tele_invisible.h"
+ #include "tele/tele_lowercase.h"
+-#include "tele/tele_observed_activity.h"
+ #include "tele/tele_onlines.h"
+ #include "tele/tele_peek.h"
+ #include "tele/tele_phones.h"
+@@ -2023,10 +2022,7 @@ void TopBarWidget::updateOnlineDisplay() {
+ 		} else {
+ 			text = Tele::WithPeekedStatus(
+ 				user,
+-				Tele::WithObservedActivity(
+-					user,
+-					Data::OnlineText(user, now),
+-					now),
++				Data::OnlineText(user, now),
+ 				now);
+ 			titlePeerTextOnline = Data::OnlineTextActive(user, now);
+ 		}
+diff --git a/Telegram/SourceFiles/info/profile/info_profile_status_label.cpp b/Telegram/SourceFiles/info/profile/info_profile_status_label.cpp
+index 51bcf0064a44802d2e540999c04c3f3147a6fb62..429d31171cebeedf2cc0c985706ee127c1d6fb75 100644
+--- a/Telegram/SourceFiles/info/profile/info_profile_status_label.cpp
++++ b/Telegram/SourceFiles/info/profile/info_profile_status_label.cpp
+@@ -20,7 +20,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/text/text_utilities.h"
+ #include "ui/widgets/labels.h"
+ #include "tele/tele_communities.h"
+-#include "tele/tele_observed_activity.h"
+ #include "tele/tele_onlines.h"
+ 
+ #include "styles/style_info.h"
+@@ -139,10 +138,7 @@ void StatusLabel::refresh() {
+ 		using namespace Ui::Text;
+ 		auto currentTime = base::unixtime::now();
+ 		if (auto user = _peer->asUser()) {
+-			const auto result = Tele::WithObservedActivity(
+-				user,
+-				Data::OnlineTextFull(user, currentTime),
+-				currentTime);
++			const auto result = Data::OnlineTextFull(user, currentTime);
+ 			const auto showOnline = Data::OnlineTextActive(
+ 				user,
+ 				currentTime);
+diff --git a/Telegram/SourceFiles/main/main_session.cpp b/Telegram/SourceFiles/main/main_session.cpp
+index cb0a2d87daebbcfbd85ec5992da867abeffcd87b..aeb7b8e07ee8ea4dd341fd723dd3dc87395f4c07 100644
+--- a/Telegram/SourceFiles/main/main_session.cpp
++++ b/Telegram/SourceFiles/main/main_session.cpp
+@@ -78,7 +78,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_mute.h"
+ #include "tele/tele_no_ai.h"
+ #include "tele/tele_notices.h"
+-#include "tele/tele_observed_activity.h"
+ #include "tele/tele_online_notify.h"
+ #include "tele/tele_past_limit.h"
+ #include "tele/tele_peek.h"
+@@ -309,7 +308,6 @@ Session::Session(
+ 	Tele::SetupNoAi(this);
+ 	Tele::SetupOnlineNotify(this);
+ 	Tele::SetupPeekLastSeen(this);
+-	Tele::SetupObservedActivity(this);
+ 	Tele::SetupNotices(this);
+ 	Tele::SetupMute(this);
+ 	Tele::SetupMediaPastLimit(this);
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 1330b43e3f8dfb141c100a69e40a473fbff974a1..7c28a3f8e160e116e29c80f0fc061de90fea1547 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -4301,10 +4301,6 @@ void FillProfiles(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionPeekLastSeen,
+ 		{ u"last seen"_q, u"online"_q, u"status"_q, u"privacy"_q });
+-	AddOptionToggle(
+-		builder,
+-		::Tele::kOptionObservedActivity,
+-		{ u"last seen"_q, u"online"_q, u"status"_q, u"activity"_q });
+ 	AddOptionToggle(
+ 		builder,
+ 		::Tele::kOptionTypingHiddenLastSeen,
+diff --git a/Telegram/SourceFiles/tele/tele_observed_activity.cpp b/Telegram/SourceFiles/tele/tele_observed_activity.cpp
+deleted file mode 100644
+index f014ce54ae904fd74e200c9f36d7981cf80f4caf..0000000000000000000000000000000000000000
+--- a/Telegram/SourceFiles/tele/tele_observed_activity.cpp
++++ /dev/null
+@@ -1,299 +0,0 @@
+-#include "tele/tele_observed_activity.h"
+-
+-#include "base/timer.h"
+-#include "base/unixtime.h"
+-#include "data/data_changes.h"
+-#include "data/data_session.h"
+-#include "data/data_user.h"
+-#include "lang/lang_keys.h"
+-#include "main/main_session.h"
+-#include "storage/details/storage_file_utilities.h"
+-#include "storage/storage_account.h"
+-#include "tele/secret/secret_chats.h"
+-#include "tele/tele_badges.h"
+-#include "tele/tele_changelog_chat.h"
+-#include "tele/tele_options.h"
+-
+-#include <QtCore/QDir>
+-#include <QtCore/QFile>
+-#include <QtCore/QFileInfo>
+-#include <QtCore/QSaveFile>
+-
+-namespace Tele {
+-namespace {
+-
+-using namespace Storage::details;
+-
+-constexpr auto kMagic = quint32(0x7E1E4163);
+-constexpr auto kVersion = qint32(1);
+-constexpr auto kMaxEntries = 5000;
+-constexpr auto kSaveDelay = 10 * crl::time(1000);
+-
+-class Store final {
+-public:
+-	explicit Store(not_null<Main::Session*> session);
+-	~Store();
+-
+-	void note(not_null<UserData*> user, TimeId when);
+-	[[nodiscard]] TimeId lookup(not_null<UserData*> user);
+-
+-private:
+-	[[nodiscard]] QString path() const;
+-	void ensureLoaded();
+-	void read();
+-	void write();
+-	void trim();
+-	void refreshShown();
+-
+-	const not_null<Main::Session*> _session;
+-	base::flat_map<UserId, TimeId> _times;
+-	base::Timer _saveTimer;
+-	bool _loaded = false;
+-	bool _dirty = false;
+-	rpl::lifetime _lifetime;
+-
+-};
+-
+-[[nodiscard]] base::flat_map<not_null<Main::Session*>, Store*> &Registry() {
+-	static auto result = base::flat_map<not_null<Main::Session*>, Store*>();
+-	return result;
+-}
+-
+-[[nodiscard]] Store *Find(not_null<Main::Session*> session) {
+-	const auto &registry = Registry();
+-	const auto i = registry.find(session);
+-	return (i != end(registry)) ? i->second : nullptr;
+-}
+-
+-[[nodiscard]] bool Tracked(not_null<UserData*> user) {
+-	return !user->isSelf()
+-		&& !user->isBot()
+-		&& !user->isServiceUser()
+-		&& !user->isSupport()
+-		&& !user->isNotificationsUser()
+-		&& !SupportText(user)
+-		&& !Secret::IsSecretPeer(user)
+-		&& !IsChangelogPeer(user)
+-		&& user->lastseen().isHidden();
+-}
+-
+-[[nodiscard]] QString FormatWhen(TimeId when, TimeId now) {
+-	const auto full = base::unixtime::parse(when);
+-	const auto today = base::unixtime::parse(now).date();
+-	const auto locale = QLocale();
+-	const auto time = locale.toString(full.time(), QLocale::ShortFormat);
+-	if (full.date() == today) {
+-		return time;
+-	} else if (full.date().addDays(1) == today) {
+-		return tr::lng_mediaview_yesterday(tr::now, lt_time, time);
+-	}
+-	return tr::lng_mediaview_date_time(
+-		tr::now,
+-		lt_date,
+-		locale.toString(full.date(), QLocale::ShortFormat),
+-		lt_time,
+-		time);
+-}
+-
+-Store::Store(not_null<Main::Session*> session)
+-: _session(session)
+-, _saveTimer([=] { write(); }) {
+-	Registry().emplace(session, this);
+-
+-	session->data().sessionDataAboutToBeCleared(
+-	) | rpl::on_next([=] {
+-		write();
+-	}, _lifetime);
+-
+-	ObservedActivityValue(
+-	) | rpl::skip(1) | rpl::on_next([=](bool) {
+-		refreshShown();
+-	}, _lifetime);
+-}
+-
+-Store::~Store() {
+-	write();
+-	Registry().remove(_session);
+-}
+-
+-QString Store::path() const {
+-	const auto support = _session->local().supportModePath();
+-	return QFileInfo(support).absolutePath() + u"/tele_activity"_q;
+-}
+-
+-void Store::ensureLoaded() {
+-	if (!_loaded) {
+-		_loaded = true;
+-		read();
+-	}
+-}
+-
+-void Store::read() {
+-	const auto key = _session->local().peekLegacyLocalKey();
+-	auto file = QFile(path());
+-	if (!key || !file.open(QIODevice::ReadOnly)) {
+-		return;
+-	}
+-	auto stream = QDataStream(&file);
+-	stream.setVersion(QDataStream::Qt_5_1);
+-	auto magic = quint32();
+-	auto version = qint32();
+-	auto encrypted = QByteArray();
+-	stream >> magic >> version >> encrypted;
+-	auto data = EncryptedDescriptor();
+-	if (stream.status() != QDataStream::Ok
+-		|| magic != kMagic
+-		|| version != kVersion
+-		|| !DecryptLocal(data, encrypted, key)) {
+-		return;
+-	}
+-	auto count = qint32();
+-	data.stream >> count;
+-	if (data.stream.status() != QDataStream::Ok
+-		|| count < 0
+-		|| count > kMaxEntries) {
+-		return;
+-	}
+-	auto times = base::flat_map<UserId, TimeId>();
+-	for (auto i = 0; i != count; ++i) {
+-		auto id = quint64();
+-		auto when = qint32();
+-		data.stream >> id >> when;
+-		if (data.stream.status() != QDataStream::Ok) {
+-			return;
+-		} else if (id && when > 0) {
+-			times.emplace(UserId(id), TimeId(when));
+-		}
+-	}
+-	for (const auto &[id, when] : _times) {
+-		auto &existing = times[id];
+-		existing = std::max(existing, when);
+-	}
+-	_times = std::move(times);
+-}
+-
+-void Store::write() {
+-	_saveTimer.cancel();
+-	if (!_dirty) {
+-		return;
+-	}
+-	const auto key = _session->local().peekLegacyLocalKey();
+-	if (!key) {
+-		return;
+-	}
+-	auto data = EncryptedDescriptor(uint32(sizeof(qint32)
+-		+ _times.size() * (sizeof(quint64) + sizeof(qint32))));
+-	data.stream << qint32(_times.size());
+-	for (const auto &[id, when] : _times) {
+-		data.stream << quint64(id.bare) << qint32(when);
+-	}
+-	const auto path = this->path();
+-	QDir().mkpath(QFileInfo(path).absolutePath());
+-	auto file = QSaveFile(path);
+-	if (!file.open(QIODevice::WriteOnly)) {
+-		return;
+-	}
+-	auto stream = QDataStream(&file);
+-	stream.setVersion(QDataStream::Qt_5_1);
+-	stream << kMagic << kVersion << PrepareEncrypted(data, key);
+-	if (stream.status() == QDataStream::Ok && file.commit()) {
+-		_dirty = false;
+-	}
+-}
+-
+-void Store::trim() {
+-	while (int(_times.size()) > kMaxEntries) {
+-		_times.erase(ranges::min_element(
+-			_times,
+-			ranges::less(),
+-			[](const auto &pair) { return pair.second; }));
+-	}
+-}
+-
+-void Store::note(not_null<UserData*> user, TimeId when) {
+-	ensureLoaded();
+-	const auto id = peerToUser(user->id);
+-	const auto i = _times.find(id);
+-	if (i != end(_times) && i->second >= when) {
+-		return;
+-	}
+-	_times[id] = when;
+-	trim();
+-	_dirty = true;
+-	if (!_saveTimer.isActive()) {
+-		_saveTimer.callOnce(kSaveDelay);
+-	}
+-	_session->changes().peerUpdated(
+-		user,
+-		Data::PeerUpdate::Flag::OnlineStatus);
+-}
+-
+-TimeId Store::lookup(not_null<UserData*> user) {
+-	ensureLoaded();
+-	const auto i = _times.find(peerToUser(user->id));
+-	return (i != end(_times)) ? i->second : TimeId();
+-}
+-
+-void Store::refreshShown() {
+-	if (ObservedActivity()) {
+-		ensureLoaded();
+-	}
+-	auto users = std::vector<not_null<UserData*>>();
+-	for (const auto &[id, when] : _times) {
+-		if (const auto user = _session->data().userLoaded(id)) {
+-			users.push_back(user);
+-		}
+-	}
+-	for (const auto &user : users) {
+-		_session->changes().peerUpdated(
+-			user,
+-			Data::PeerUpdate::Flag::OnlineStatus);
+-	}
+-}
+-
+-} // namespace
+-
+-void SetupObservedActivity(not_null<Main::Session*> session) {
+-	session->lifetime().make_state<Store>(session);
+-}
+-
+-void NoteActivity(not_null<UserData*> user, TimeId when) {
+-	if (!ObservedActivity() || when <= 0 || !Tracked(user)) {
+-		return;
+-	} else if (const auto store = Find(&user->session())) {
+-		store->note(user, std::min(when, base::unixtime::now()));
+-	}
+-}
+-
+-void NoteReactionActivity(
+-		not_null<Data::Session*> owner,
+-		PeerId peerId,
+-		TimeId when) {
+-	if (!ObservedActivity() || when <= 0 || !peerIsUser(peerId)) {
+-		return;
+-	}
+-	const auto user = owner->userLoaded(peerToUser(peerId));
+-	if (!user || !Tracked(user)) {
+-		return;
+-	} else if (const auto store = Find(&owner->session())) {
+-		store->note(user, std::min(when, base::unixtime::now()));
+-	}
+-}
+-
+-QString WithObservedActivity(
+-		not_null<UserData*> user,
+-		const QString &status,
+-		TimeId now) {
+-	if (!ObservedActivity()
+-		|| !Tracked(user)
+-		|| user->lastseen().isOnline(now)) {
+-		return status;
+-	}
+-	const auto store = Find(&user->session());
+-	const auto when = store ? store->lookup(user) : TimeId();
+-	return when
+-		? (status + u" ("_q + FormatWhen(when, now) + u")"_q)
+-		: status;
+-}
+-
+-} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_observed_activity.h b/Telegram/SourceFiles/tele/tele_observed_activity.h
+deleted file mode 100644
+index ab40d4f71dbf49fb9d8b629d251c2b2cf261fb14..0000000000000000000000000000000000000000
+--- a/Telegram/SourceFiles/tele/tele_observed_activity.h
++++ /dev/null
+@@ -1,26 +0,0 @@
+-#pragma once
+-
+-class UserData;
+-
+-namespace Data {
+-class Session;
+-} // namespace Data
+-
+-namespace Main {
+-class Session;
+-} // namespace Main
+-
+-namespace Tele {
+-
+-void SetupObservedActivity(not_null<Main::Session*> session);
+-void NoteActivity(not_null<UserData*> user, TimeId when);
+-void NoteReactionActivity(
+-	not_null<Data::Session*> owner,
+-	PeerId peerId,
+-	TimeId when);
+-[[nodiscard]] QString WithObservedActivity(
+-	not_null<UserData*> user,
+-	const QString &status,
+-	TimeId now);
+-
+-} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 608482f7e4b23dc05a5bcc77acb5f70c104c6e0e..ff46742fb6b496fc00bd4255fd38ef0a051f54a4 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -228,7 +228,6 @@ const char kOptionSilentByDefault[] = "tele-silent-by-default";
+ const char kOptionSilentPerChat[] = "tele-silent-per-chat";
+ const char kOptionOnlineNotify[] = "tele-online-notify";
+ const char kOptionPeekLastSeen[] = "tele-peek-last-seen";
+-const char kOptionObservedActivity[] = "tele-observed-activity";
+ const char kOptionTypingHiddenLastSeen[] = "tele-typing-hidden-last-seen";
+ const char kOptionNoticesLimits[] = "tele-notices-limits";
+ const char kOptionSilenceChats[] = "tele-silence-chats";
+@@ -1673,13 +1672,6 @@ base::options::toggle PeekLastSeenOption({
+ 		"then undoes it.",
+ });
+ 
+-base::options::toggle ObservedActivityOption({
+-	.id = kOptionObservedActivity,
+-	.name = "Last activity next to a hidden last seen",
+-	.description = "Remembered from the messages, typing, reads and "
+-		"reactions tele sees.",
+-});
+-
+ base::options::toggle TypingHiddenLastSeenOption({
+ 	.id = kOptionTypingHiddenLastSeen,
+ 	.name = "Typing in the chat list with a hidden last seen",
+@@ -4040,20 +4032,6 @@ bool PeekLastSeen() {
+ 	return PeekLastSeenOption.value();
+ }
+ 
+-bool ObservedActivity() {
+-	return ObservedActivityOption.value();
+-}
+-
+-rpl::producer<bool> ObservedActivityValue() {
+-	return rpl::single(
+-		rpl::empty
+-	) | rpl::then(
+-		ObservedActivityOption.changes()
+-	) | rpl::map([] {
+-		return ObservedActivityOption.value();
+-	});
+-}
+-
+ bool TypingHiddenLastSeen() {
+ 	return TypingHiddenLastSeenOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 052367e36cd42c078a35372b7b6bcdade2f96d1a..cd9bb5fb0caa3b6ec5c53e16e6364e5ea430d1d4 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -223,7 +223,6 @@ extern const char kOptionSilentByDefault[];
+ extern const char kOptionSilentPerChat[];
+ extern const char kOptionOnlineNotify[];
+ extern const char kOptionPeekLastSeen[];
+-extern const char kOptionObservedActivity[];
+ extern const char kOptionTypingHiddenLastSeen[];
+ extern const char kOptionNoticesLimits[];
+ extern const char kOptionSilenceChats[];
+@@ -656,8 +655,6 @@ void SetMergeCustomSeparator(const QString &value);
+ [[nodiscard]] rpl::producer<> SilentPerChatChanges();
+ [[nodiscard]] bool OnlineNotify();
+ [[nodiscard]] bool PeekLastSeen();
+-[[nodiscard]] bool ObservedActivity();
+-[[nodiscard]] rpl::producer<bool> ObservedActivityValue();
+ [[nodiscard]] bool TypingHiddenLastSeen();
+ [[nodiscard]] bool NoticesCentre();
+ [[nodiscard]] rpl::producer<bool> NoticesCentreValue();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index c312e413f634d28dc7cfd6281cf457652622eb94..a88537025c6bcd714c620d3baf12ce07f002880a 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -343,7 +343,6 @@ struct Spec {
+ 		Toggle(kOptionSilentPerChat),
+ 		Toggle(kOptionOnlineNotify),
+ 		Toggle(kOptionPeekLastSeen),
+-		Toggle(kOptionObservedActivity),
+ 		Toggle(kOptionTypingHiddenLastSeen),
+ 		Toggle(kOptionNoticesLimits),
+ 		Toggle(kOptionSilenceChats),

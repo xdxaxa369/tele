@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Sun, 4 Oct 2026 17:35:33 +0300
+Subject: [PATCH] feat: skip the mini app terms box for trusted apps
+
+---
+ .../SourceFiles/inline_bots/bot_attach_web_view.cpp   |  4 ++++
+ Telegram/SourceFiles/settings/settings_tele.cpp       |  4 ++++
+ Telegram/SourceFiles/tele/tele_options.cpp            | 11 +++++++++++
+ Telegram/SourceFiles/tele/tele_options.h              |  2 ++
+ Telegram/SourceFiles/tele/tele_settings_io.cpp        |  1 +
+ 5 files changed, 22 insertions(+)
+
+diff --git a/Telegram/SourceFiles/inline_bots/bot_attach_web_view.cpp b/Telegram/SourceFiles/inline_bots/bot_attach_web_view.cpp
+index 746fab972ce82fddcfedbcf2689ffcbe867f9d44..1922e07b3c2d45bfab731d1c945d7e764aaaec10 100644
+--- a/Telegram/SourceFiles/inline_bots/bot_attach_web_view.cpp
++++ b/Telegram/SourceFiles/inline_bots/bot_attach_web_view.cpp
+@@ -68,6 +68,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "payments/payments_non_panel_process.h"
+ #include "settings/sections/settings_premium.h"
+ #include "storage/storage_account.h"
++#include "tele/tele_options.h"
+ #include "storage/storage_domain.h"
+ #include "ui/boxes/confirm_box.h"
+ #include "ui/chat/attach/attach_bot_webview.h"
+@@ -1026,6 +1027,9 @@ void WebViewInstance::resolve() {
+ 			data.token,
+ 			(_context.maySkipConfirmation
+ 				? ConfirmType::None
++				: (Tele::TrustedAppLinks()
++					&& _session->local().isPeerTrustedOpenWebView(_bot->id))
++				? ConfirmType::Once
+ 				: ConfirmType::Always));
+ 	}, [&](WebViewSourceLinkBotProfile) {
+ 		confirmOpen([=] {
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index e005667226ffefe5419e89a3dc53e952fa8a7ad8..0cc4602994a5752d99f855f4a0715b4e8cfa2edc 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3616,6 +3616,10 @@ void FillBots(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionHideBotEdited,
+ 		{ u"edited"_q, u"bot"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionTrustedAppLinks,
++		{ u"mini app"_q, u"terms"_q, u"confirm"_q });
+ 	AddSkip(builder);
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 9bb63c31d16843d0df25640a5faba25e70b3eb7e..9ebe0265fae9170256a43c52433cf6d0a3eea1b5 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -135,6 +135,7 @@ const char kOptionInlineWithoutVia[] = "tele-inline-without-via";
+ const char kOptionInlineAsText[] = "tele-inline-as-text";
+ const char kOptionStartParam[] = "tele-start-param";
+ const char kOptionHideBotEdited[] = "tele-hide-bot-edited";
++const char kOptionTrustedAppLinks[] = "tele-trusted-app-links";
+ const char kOptionNoRichPastePrompt[] = "tele-no-rich-paste-prompt";
+ const char kOptionHideGiftButton[] = "tele-hide-gift-button";
+ const char kOptionSilentByDefault[] = "tele-silent-by-default";
+@@ -1005,6 +1006,12 @@ base::options::toggle StartParamOption({
+ 	.description = "On the start button of a bot opened by a link.",
+ });
+ 
++base::options::toggle TrustedAppLinksOption({
++	.id = kOptionTrustedAppLinks,
++	.name = "Don't ask again for trusted mini apps",
++	.description = "Links to a mini app you've opened before skip the terms box.",
++});
++
+ base::options::toggle HideBotEditedOption({
+ 	.id = kOptionHideBotEdited,
+ 	.name = "No edited mark on bot messages",
+@@ -2520,6 +2527,10 @@ rpl::producer<> ShowStartParamChanges() {
+ 	return StartParamOption.changes();
+ }
+ 
++bool TrustedAppLinks() {
++	return TrustedAppLinksOption.value();
++}
++
+ bool HideBotEdited() {
+ 	return HideBotEditedOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index c53134b1eb54207c7fac622b62414af51d8e71cf..73747718f20fd3920b3c7af0828301bc838f2ef5 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -130,6 +130,7 @@ extern const char kOptionInlineWithoutVia[];
+ extern const char kOptionInlineAsText[];
+ extern const char kOptionStartParam[];
+ extern const char kOptionHideBotEdited[];
++extern const char kOptionTrustedAppLinks[];
+ extern const char kOptionNoRichPastePrompt[];
+ extern const char kOptionHideGiftButton[];
+ extern const char kOptionSilentByDefault[];
+@@ -412,6 +413,7 @@ void ClearMessageMenuLegacy();
+ [[nodiscard]] rpl::producer<> ShowStartParamChanges();
+ [[nodiscard]] bool HideBotEdited();
+ [[nodiscard]] rpl::producer<> HideBotEditedChanges();
++[[nodiscard]] bool TrustedAppLinks();
+ [[nodiscard]] bool NoRichPastePrompt();
+ [[nodiscard]] bool HideGiftButton();
+ [[nodiscard]] rpl::producer<> HideGiftButtonChanges();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 9844df8da80c09d2cba50e713c325c4102f0d785..b07cbfdf1f0765941cc1a807f490166c305fc73a 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -111,6 +111,7 @@ struct Spec {
+ 		Toggle(kOptionInlineAsText),
+ 		Toggle(kOptionStartParam),
+ 		Toggle(kOptionHideBotEdited),
++		Toggle(kOptionTrustedAppLinks),
+ 		Toggle(kOptionAutoUpdate),
+ 		Toggle(kOptionShowChangelog),
+ 		Toggle(kOptionGroupQuickReplies),

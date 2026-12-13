@@ -1,0 +1,739 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Wed, 30 Sep 2026 07:51:04 +0300
+Subject: [PATCH] feat: unsorted folder
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ .../SourceFiles/boxes/choose_filter_box.cpp   |  12 +-
+ .../boxes/filters/edit_filter_box.cpp         |   4 +
+ .../SourceFiles/data/data_chat_filters.cpp    |   6 +
+ .../dialogs/dialogs_inner_widget.cpp          |   4 +-
+ .../settings/sections/settings_folders.cpp    |   3 +-
+ .../SourceFiles/settings/settings_tele.cpp    |   1 +
+ .../SourceFiles/tele/tele_local_folders.cpp   |  77 ++++++--
+ Telegram/SourceFiles/tele/tele_options.cpp    |  22 +++
+ Telegram/SourceFiles/tele/tele_options.h      |   3 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |   1 +
+ .../SourceFiles/tele/tele_unsorted_folder.cpp | 178 ++++++++++++++++++
+ .../SourceFiles/tele/tele_unsorted_folder.h   |  35 ++++
+ Telegram/SourceFiles/tele/tele_view_tl.cpp    |   3 +-
+ .../ui/widgets/chat_filters_tabs_strip.cpp    |   5 +-
+ .../window/window_filters_menu.cpp            |   5 +-
+ .../SourceFiles/window/window_peer_menu.cpp   |   3 +
+ 17 files changed, 342 insertions(+), 22 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_unsorted_folder.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_unsorted_folder.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 34987e49a6c80064f8cb81151b0872c76d8658ed..8beb15ae3cf1ea5c14b68455ad00b4b2d160d72b 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3180,6 +3180,8 @@ PRIVATE
+     tele/tele_title_template.h
+     tele/tele_translate_out.cpp
+     tele/tele_translate_out.h
++    tele/tele_unsorted_folder.cpp
++    tele/tele_unsorted_folder.h
+     tele/tele_updater.cpp
+     tele/tele_updater.h
+     tele/tele_uploads.h
+diff --git a/Telegram/SourceFiles/boxes/choose_filter_box.cpp b/Telegram/SourceFiles/boxes/choose_filter_box.cpp
+index cb1dbed7a36d35a22b5d7231c7f83bcc6aec19f6..4311c34ae07196488cb8d8cb7ba759e60a71f9df 100644
+--- a/Telegram/SourceFiles/boxes/choose_filter_box.cpp
++++ b/Telegram/SourceFiles/boxes/choose_filter_box.cpp
+@@ -35,6 +35,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "window/window_controller.h"
+ #include "window/window_session_controller.h"
+ #include "tele/tele_local_folders.h"
++#include "tele/tele_unsorted_folder.h"
+ 
+ #include "styles/style_media_player.h" // mediaPlayerMenuCheck
+ #include "styles/style_menu_icons.h"
+@@ -270,7 +271,9 @@ bool ChooseFilterValidator::canAdd() const {
+ 		return false;
+ 	}
+ 	for (const auto &filter : _history->owner().chatsFilters().list()) {
+-		if (filter.id() && !filter.contains(_history)) {
++		if (filter.id()
++			&& !Tele::IsUnsortedFolder(filter.id())
++			&& !filter.contains(_history)) {
+ 			return true;
+ 		}
+ 	}
+@@ -286,7 +289,7 @@ bool ChooseFilterValidator::canAdd(FilterId filterId) const {
+ 	const auto list = _history->owner().chatsFilters().list();
+ 	const auto i = ranges::find(list, filterId, &Data::ChatFilter::id);
+ 	if (i != end(list)) {
+-		return !i->contains(_history);
++		return !Tele::IsUnsortedFolder(filterId) && !i->contains(_history);
+ 	}
+ 	return false;
+ }
+@@ -338,7 +341,7 @@ void FillChooseFilterMenu(
+ 	const auto suppressClose = menu->lifetime().make_state<bool>(false);
+ 	for (const auto &filter : list) {
+ 		const auto id = filter.id();
+-		if (!id) {
++		if (!id || Tele::IsUnsortedFolder(id)) {
+ 			continue;
+ 		}
+ 
+@@ -399,7 +402,8 @@ void FillChooseFilterMenu(
+ 
+ 	const auto limit = [session = &controller->session()] {
+ 		return Tele::FolderCountLimit(
+-			Data::PremiumLimits(session).dialogFiltersCurrent());
++			Data::PremiumLimits(session).dialogFiltersCurrent())
++			+ Tele::LocalFolderTabs(session);
+ 	};
+ 	if ((list.size() - 1) < limit()) {
+ 		menu->addAction(tr::lng_filters_create(tr::now), [=] {
+diff --git a/Telegram/SourceFiles/boxes/filters/edit_filter_box.cpp b/Telegram/SourceFiles/boxes/filters/edit_filter_box.cpp
+index ca1cc3f2f168a4584f3855f99d55756d44c6ad89..68f85c337cff696dcf24cd55da2a6b09804e670b 100644
+--- a/Telegram/SourceFiles/boxes/filters/edit_filter_box.cpp
++++ b/Telegram/SourceFiles/boxes/filters/edit_filter_box.cpp
+@@ -54,6 +54,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "window/window_controller.h"
+ #include "window/window_session_controller.h"
+ #include "tele/tele_local_folders.h"
++#include "tele/tele_unsorted_folder.h"
+ 
+ #include "styles/style_chat.h"
+ #include "styles/style_chat_helpers.h"
+@@ -1197,6 +1198,9 @@ void EditExistingFilter(
+ 		FilterId id) {
+ 	Expects(id != 0);
+ 
++	if (Tele::IsUnsortedFolder(id)) {
++		return;
++	}
+ 	const auto session = &window->session();
+ 	const auto &list = session->data().chatsFilters().list();
+ 	const auto i = ranges::find(list, id, &Data::ChatFilter::id);
+diff --git a/Telegram/SourceFiles/data/data_chat_filters.cpp b/Telegram/SourceFiles/data/data_chat_filters.cpp
+index eb76e5c59a0a5a1405213d45651bc9d2679bfd2c..a1d210f0f07ff9d9bd360608ce6f7e2403c58f7a 100644
+--- a/Telegram/SourceFiles/data/data_chat_filters.cpp
++++ b/Telegram/SourceFiles/data/data_chat_filters.cpp
+@@ -26,6 +26,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/ui_utility.h"
+ #include "tele/tele_folders.h"
+ #include "tele/tele_local_folders.h"
++#include "tele/tele_unsorted_folder.h"
+ 
+ namespace Data {
+ namespace {
+@@ -347,6 +348,11 @@ const base::flat_set<not_null<History*>> &ChatFilter::never() const {
+ bool ChatFilter::contains(
+ 		not_null<History*> history,
+ 		bool ignoreFakeUnread) const {
++	if (const auto unsorted = Tele::UnsortedFolderContains(
++			*this,
++			history)) {
++		return *unsorted;
++	}
+ 	const auto flag = [&] {
+ 		const auto peer = history->peer;
+ 		if (const auto user = peer->asUser()) {
+diff --git a/Telegram/SourceFiles/dialogs/dialogs_inner_widget.cpp b/Telegram/SourceFiles/dialogs/dialogs_inner_widget.cpp
+index 15da2cc086217dffdc9de9bb2f7efa37627b272e..38d77cc98c1891db294ea7f0fa1b3bc134ab0244 100644
+--- a/Telegram/SourceFiles/dialogs/dialogs_inner_widget.cpp
++++ b/Telegram/SourceFiles/dialogs/dialogs_inner_widget.cpp
+@@ -103,6 +103,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_list_previews.h"
+ #include "tele/tele_local_pins.h"
+ #include "tele/tele_options.h"
++#include "tele/tele_unsorted_folder.h"
+ #include "tele/tele_username_aliases.h"
+ 
+ #include "styles/style_boxes.h"
+@@ -5561,7 +5562,8 @@ void InnerWidget::refreshEmpty() {
+ 		: tr::lng_contacts_loading();
+ 	auto link = (state == EmptyState::NoContacts)
+ 		? tr::lng_add_contact_button()
+-		: (state == EmptyState::EmptyFolder)
++		: (state == EmptyState::EmptyFolder
++			&& !Tele::IsUnsortedFolder(_filterId))
+ 		? tr::lng_filters_context_edit()
+ 		: (state == EmptyState::EmptyForum)
+ 		? tr::lng_forum_create_topic()
+diff --git a/Telegram/SourceFiles/settings/sections/settings_folders.cpp b/Telegram/SourceFiles/settings/sections/settings_folders.cpp
+index 8dfcb1062a8dc0ecaa0fc760aabc2c84d0521445..045c72e040d63b89577d71c08e7cfd3eda65821e 100644
+--- a/Telegram/SourceFiles/settings/sections/settings_folders.cpp
++++ b/Telegram/SourceFiles/settings/sections/settings_folders.cpp
+@@ -46,6 +46,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "window/window_controller.h"
+ #include "window/window_session_controller.h"
+ #include "tele/tele_local_folders.h"
++#include "tele/tele_unsorted_folder.h"
+ 
+ #include "styles/style_boxes.h"
+ #include "styles/style_chat_helpers.h"
+@@ -584,7 +585,7 @@ not_null<Ui::VerticalLayout*> SetupFoldersList(
+ 	};
+ 	const auto &list = session->data().chatsFilters().list();
+ 	for (const auto &filter : list) {
+-		if (filter.id()) {
++		if (filter.id() && !Tele::IsUnsortedFolder(filter.id())) {
+ 			addFilter(filter);
+ 		}
+ 	}
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 57dad816eec6fc7dd69314359abe741d24ad2582..3c550a8d5cb5325ad806b3b7fc23fe5c4c8dfe72 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -1933,6 +1933,7 @@ void FillInterface(SectionBuilder &builder) {
+ 		{ u"compact"_q, u"dense"_q });
+ 	AddOptionToggle(builder, ::Tele::kOptionChatListNoReorderAnimation);
+ 	AddOptionToggle(builder, ::Tele::kOptionLocalFolders);
++	AddOptionToggle(builder, ::Tele::kOptionUnsortedFolder, { u"tab"_q });
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Unread counters"_q);
+ 	AddOptionToggle(
+diff --git a/Telegram/SourceFiles/tele/tele_local_folders.cpp b/Telegram/SourceFiles/tele/tele_local_folders.cpp
+index 68081d20c8884f9f406943b469b178e853dae95e..b095af590d6970719d8b9e0461833d12cd8cfba2 100644
+--- a/Telegram/SourceFiles/tele/tele_local_folders.cpp
++++ b/Telegram/SourceFiles/tele/tele_local_folders.cpp
+@@ -13,6 +13,7 @@
+ #include "storage/storage_account.h"
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_options.h"
++#include "tele/tele_unsorted_folder.h"
+ #include "ui/text/text.h"
+ #include "ui/wrap/slide_wrap.h"
+ #include "ui/wrap/vertical_layout.h"
+@@ -94,6 +95,7 @@ private:
+ 	[[nodiscard]] QString folder() const;
+ 	void read();
+ 	void write();
++	void toggleUnsorted(bool enabled);
+ 
+ 	const not_null<Main::Session*> _session;
+ 	std::vector<StoredFolder> _folders;
+@@ -430,6 +432,14 @@ Store::Store(not_null<Main::Session*> session)
+ 	) | rpl::skip(1) | rpl::on_next([=] {
+ 		_session->data().chatsFilters().reload();
+ 	}, _lifetime);
++	UnsortedFolderValue(
++	) | rpl::skip(1) | rpl::on_next([=](bool enabled) {
++		toggleUnsorted(enabled);
++	}, _lifetime);
++	_session->data().chatsFilters().changed(
++	) | rpl::on_next([=] {
++		RefreshUnsortedFolder(_session);
++	}, _lifetime);
+ }
+ 
+ not_null<Main::Session*> Store::session() const {
+@@ -533,7 +543,7 @@ FilterId Store::nextId(const std::vector<Data::ChatFilter> &list) {
+ 		_lastId = std::max(_lastId, folder.id);
+ 	}
+ 	for (const auto &filter : list) {
+-		if (IsLocalFolder(filter.id())) {
++		if (IsLocalFolder(filter.id()) && !IsUnsortedFolder(filter.id())) {
+ 			_lastId = std::max(_lastId, filter.id());
+ 		}
+ 	}
+@@ -657,6 +667,34 @@ void Store::write() {
+ 	file.writeEncrypted(data, key);
+ }
+ 
++void Store::toggleUnsorted(bool enabled) {
++	const auto filters = &_session->data().chatsFilters();
++	if (!filters->loaded()) {
++		return;
++	} else if (!enabled) {
++		filters->remove(kUnsortedFolderId);
++		return;
++	}
++	filters->set(UnsortedFolderFilter());
++	auto ids = std::vector<FilterId>();
++	auto locals = std::vector<FilterId>();
++	for (const auto &filter : filters->list()) {
++		const auto id = filter.id();
++		if (IsLocalFolder(id)) {
++			locals.push_back(id);
++		}
++		if (!IsUnsortedFolder(id)) {
++			ids.push_back(id);
++		}
++	}
++	auto order = QVector<MTPint>();
++	for (const auto id : MergeOrder(std::move(ids), locals, _order)) {
++		order.push_back(MTP_int(id));
++	}
++	filters->apply(MTP_updateDialogFilterOrder(
++		MTP_vector<MTPint>(std::move(order))));
++}
++
+ } // namespace
+ 
+ bool IsLocalFolder(FilterId id) {
+@@ -818,19 +856,21 @@ std::vector<Data::ChatFilter> WithLocalFolders(
+ 		result.push_back(std::move(parsed));
+ 	}
+ 	store.prune(ids);
+-	if (!LocalFolders()) {
+-		return result;
++	auto locals = std::vector<FilterId>();
++	if (LocalFolders()) {
++		for (auto &filter : result) {
++			filter = Merge(store, filter);
++		}
++		for (const auto &folder : store.folders()) {
++			locals.push_back(folder.id);
++		}
+ 	}
+-	for (auto &filter : result) {
+-		filter = Merge(store, filter);
++	if (UnsortedFolder()) {
++		locals.push_back(kUnsortedFolderId);
+ 	}
+-	if (store.folders().empty()) {
++	if (locals.empty()) {
+ 		return result;
+ 	}
+-	auto locals = std::vector<FilterId>();
+-	for (const auto &folder : store.folders()) {
+-		locals.push_back(folder.id);
+-	}
+ 	const auto order = MergeOrder(
+ 		ranges::views::all(
+ 			result
+@@ -845,6 +885,8 @@ std::vector<Data::ChatFilter> WithLocalFolders(
+ 		const auto i = ranges::find(result, id, &Data::ChatFilter::id);
+ 		if (i != end(result)) {
+ 			merged.push_back(std::move(*i));
++		} else if (IsUnsortedFolder(id)) {
++			merged.push_back(UnsortedFolderFilter());
+ 		} else {
+ 			const auto j = ranges::find(
+ 				store.folders(),
+@@ -874,7 +916,7 @@ Data::ChatFilter WithLocalPart(
+ QVector<MTPint> WithLocalOrder(
+ 		not_null<Data::Session*> owner,
+ 		const QVector<MTPint> &order) {
+-	if (!LocalFolders()) {
++	if (!LocalFolders() && !UnsortedFolder()) {
+ 		return order;
+ 	}
+ 	auto locals = std::vector<FilterId>();
+@@ -898,14 +940,23 @@ QVector<MTPint> WithLocalOrder(
+ 	for (const auto id : merged) {
+ 		result.push_back(MTP_int(id));
+ 	}
+-	store.setOrder(std::move(merged));
++	for (const auto &folder : store.folders()) {
++		if (!ranges::contains(locals, folder.id)) {
++			locals.push_back(folder.id);
++		}
++	}
++	if (ranges::contains(store.order(), kUnsortedFolderId)
++		&& !ranges::contains(locals, kUnsortedFolderId)) {
++		locals.push_back(kUnsortedFolderId);
++	}
++	store.setOrder(MergeOrder(std::move(merged), locals, store.order()));
+ 	return result;
+ }
+ 
+ void KeepFolder(
+ 		not_null<Data::Session*> owner,
+ 		const Data::ChatFilter &filter) {
+-	if (IsLocalFolder(filter.id())) {
++	if (IsLocalFolder(filter.id()) && !IsUnsortedFolder(filter.id())) {
+ 		Lookup(&owner->session()).setFolder(ToStored(filter));
+ 	}
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 72f345f16d539e8685afb08c522a65abd58bf06f..a018048a065f6fab0aab79bc0da883e6de5cbd52 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -130,6 +130,7 @@ const char kOptionDockedGrid[] = "tele-docked-grid";
+ const char kOptionResizableField[] = "tele-resizable-field";
+ const char kOptionFieldHeight[] = "tele-field-height";
+ const char kOptionLocalFolders[] = "tele-local-folders";
++const char kOptionUnsortedFolder[] = "tele-unsorted-folder";
+ const char kOptionBookmarks[] = "tele-bookmarks";
+ const char kOptionReturnPoint[] = "tele-return-point";
+ const char kOptionNoGestures[] = "tele-no-gestures";
+@@ -897,6 +898,13 @@ base::options::toggle LocalFoldersOption({
+ 		"device.",
+ });
+ 
++base::options::toggle UnsortedFolderOption({
++	.id = kOptionUnsortedFolder,
++	.name = "Unsorted folder",
++	.description = "Every chat that isn't in another folder, except "
++		"archived ones.",
++});
++
+ base::options::toggle BookmarksOption({
+ 	.id = kOptionBookmarks,
+ 	.name = "Message bookmarks",
+@@ -1980,6 +1988,20 @@ rpl::producer<bool> LocalFoldersValue() {
+ 	});
+ }
+ 
++bool UnsortedFolder() {
++	return UnsortedFolderOption.value();
++}
++
++rpl::producer<bool> UnsortedFolderValue() {
++	return rpl::single(
++		rpl::empty
++	) | rpl::then(
++		UnsortedFolderOption.changes()
++	) | rpl::map([] {
++		return UnsortedFolderOption.value();
++	});
++}
++
+ bool MessageBookmarks() {
+ 	return BookmarksOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 08f20044cef8b1a8ec44eb66fd5b16d72f6de1bb..6249429716c2ed352836d337db85fdac96bb904a 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -125,6 +125,7 @@ extern const char kOptionDockedGrid[];
+ extern const char kOptionResizableField[];
+ extern const char kOptionFieldHeight[];
+ extern const char kOptionLocalFolders[];
++extern const char kOptionUnsortedFolder[];
+ extern const char kOptionBookmarks[];
+ extern const char kOptionReturnPoint[];
+ extern const char kOptionNoGestures[];
+@@ -334,6 +335,8 @@ void SetFieldHeight(int height);
+ [[nodiscard]] rpl::producer<> FieldHeightChanges();
+ [[nodiscard]] bool LocalFolders();
+ [[nodiscard]] rpl::producer<bool> LocalFoldersValue();
++[[nodiscard]] bool UnsortedFolder();
++[[nodiscard]] rpl::producer<bool> UnsortedFolderValue();
+ [[nodiscard]] bool MessageBookmarks();
+ [[nodiscard]] rpl::producer<> MessageBookmarksChanges();
+ [[nodiscard]] bool ReturnPoint();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 323493ec5725f082370f8d9fe3264d647bc17de1..8585ff928a2961c5bb0f7dc72a047f6cee42dbf3 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -124,6 +124,7 @@ struct Spec {
+ 		Toggle(kOptionChatListNoReorderAnimation),
+ 		Toggle(kOptionReduceMotion),
+ 		Toggle(kOptionLocalFolders),
++		Toggle(kOptionUnsortedFolder),
+ 		Toggle(kOptionStaticUserpicsChats),
+ 		Toggle(kOptionHideMentionsButton),
+ 		Toggle(kOptionHideReactionsButton),
+diff --git a/Telegram/SourceFiles/tele/tele_unsorted_folder.cpp b/Telegram/SourceFiles/tele/tele_unsorted_folder.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..ca87d5a7754a62966203279c6cad5e39c5c3cd3a
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_unsorted_folder.cpp
+@@ -0,0 +1,178 @@
++#include "tele/tele_unsorted_folder.h"
++
++#include "data/data_channel.h"
++#include "data/data_chat_filters.h"
++#include "data/data_folder.h"
++#include "data/data_session.h"
++#include "data/data_user.h"
++#include "dialogs/dialogs_indexed_list.h"
++#include "dialogs/dialogs_main_list.h"
++#include "history/history.h"
++#include "main/main_session.h"
++#include "menu/menu_mark_as_read.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_mute.h"
++#include "window/window_session_controller.h"
++
++namespace Tele {
++namespace {
++
++using Flag = Data::ChatFilter::Flag;
++
++struct Covered {
++	Flag type = Flag();
++	bool covered = false;
++};
++
++using CoveredCache = std::unordered_map<not_null<History*>, Covered>;
++
++[[nodiscard]] std::map<
++		not_null<Main::Session*>,
++		CoveredCache> &Caches() {
++	static auto result = std::map<
++		not_null<Main::Session*>,
++		CoveredCache>();
++	return result;
++}
++
++[[nodiscard]] CoveredCache &CacheFor(not_null<Main::Session*> session) {
++	auto &caches = Caches();
++	const auto i = caches.find(session);
++	if (i != end(caches)) {
++		return i->second;
++	}
++	session->lifetime().add([=] {
++		Caches().erase(session);
++	});
++	return caches[session];
++}
++
++[[nodiscard]] Flag TypeFlag(not_null<History*> history) {
++	const auto peer = history->peer;
++	if (const auto user = peer->asUser()) {
++		return user->isBot()
++			? Flag::Bots
++			: user->isContact()
++			? Flag::Contacts
++			: Flag::NonContacts;
++	} else if (const auto channel = peer->asChannel()) {
++		return channel->isBroadcast() ? Flag::Channels : Flag::Groups;
++	}
++	return Flag::Groups;
++}
++
++[[nodiscard]] bool CoveredByOther(
++		not_null<History*> history,
++		Flag type) {
++	for (const auto &other : history->owner().chatsFilters().list()) {
++		const auto id = other.id();
++		if (!id
++			|| IsUnsortedFolder(id)
++			|| other.never().contains(history)) {
++			continue;
++		} else if ((other.flags() & type)
++			|| other.always().contains(history)) {
++			return true;
++		}
++	}
++	return false;
++}
++
++} // namespace
++
++bool IsUnsortedFolder(FilterId id) {
++	return (id == kUnsortedFolderId);
++}
++
++Data::ChatFilter UnsortedFolderFilter() {
++	return Data::ChatFilter(
++		kUnsortedFolderId,
++		{ TextWithEntities{ Lower(u"Unsorted"_q) } },
++		QString(),
++		std::nullopt,
++		Data::ChatFilter::Flag::NoArchived,
++		{},
++		{},
++		{});
++}
++
++std::optional<bool> UnsortedFolderContains(
++		const Data::ChatFilter &filter,
++		not_null<History*> history) {
++	if (!IsUnsortedFolder(filter.id())) {
++		return std::nullopt;
++	} else if (!(filter.flags() & Data::ChatFilter::Flag::NoArchived)
++		|| !history->folderKnown()
++		|| history->folder()) {
++		return false;
++	}
++	const auto channel = history->peer->asChannel();
++	if (channel && channel->isCommunity()) {
++		return false;
++	}
++	const auto type = TypeFlag(history);
++	auto &cache = CacheFor(&history->session());
++	const auto i = cache.find(history);
++	if (i != end(cache) && i->second.type == type) {
++		return !i->second.covered;
++	}
++	const auto covered = CoveredByOther(history, type);
++	cache[history] = Covered{ .type = type, .covered = covered };
++	return !covered;
++}
++
++void RefreshUnsortedFolder(not_null<Main::Session*> session) {
++	CacheFor(session).clear();
++	const auto owner = &session->data();
++	const auto filters = &owner->chatsFilters();
++	const auto &list = filters->list();
++	const auto i = ranges::find(
++		list,
++		kUnsortedFolderId,
++		&Data::ChatFilter::id);
++	const auto filter = (i != end(list)) ? &*i : nullptr;
++	auto changed = false;
++	const auto feed = [&](not_null<Dialogs::MainList*> source) {
++		for (const auto &row : *source->indexed()) {
++			const auto history = row->history();
++			if (!history) {
++				continue;
++			}
++			const auto now = filter && filter->contains(history);
++			if (now == history->inChatList(kUnsortedFolderId)) {
++				continue;
++			}
++			const auto chats = filters->chatsList(kUnsortedFolderId);
++			if (now) {
++				history->addToChatList(kUnsortedFolderId, chats);
++			} else {
++				history->removeFromChatList(kUnsortedFolderId, chats);
++			}
++			changed = true;
++		}
++	};
++	feed(owner->chatsList());
++	if (const auto folder = owner->folderLoaded(Data::Folder::kId)) {
++		feed(folder->chatsList());
++	}
++	if (changed) {
++		owner->chatsListChanged(nullptr);
++	}
++}
++
++void AddUnsortedFolderActions(
++		not_null<Window::SessionController*> controller,
++		const Ui::Menu::MenuCallback &addAction) {
++	const auto session = &controller->session();
++	MarkAsReadMenu::AddChatListAction(
++		controller,
++		MarkAsReadMenu::ChatListKind::Folder,
++		[=] {
++			return session->data().chatsFilters().chatsList(
++				kUnsortedFolderId);
++		},
++		addAction);
++	AddMuteFolderAction(session, kUnsortedFolderId, addAction);
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_unsorted_folder.h b/Telegram/SourceFiles/tele/tele_unsorted_folder.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..03f28aff6a7711dcc39e4ef3cf121efd7abe9722
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_unsorted_folder.h
+@@ -0,0 +1,35 @@
++#pragma once
++
++class History;
++
++namespace Data {
++class ChatFilter;
++} // namespace Data
++
++namespace Main {
++class Session;
++} // namespace Main
++
++namespace Ui::Menu {
++struct MenuCallback;
++} // namespace Ui::Menu
++
++namespace Window {
++class SessionController;
++} // namespace Window
++
++namespace Tele {
++
++inline constexpr auto kUnsortedFolderId = FilterId(0x7FFFFF00);
++
++[[nodiscard]] bool IsUnsortedFolder(FilterId id);
++[[nodiscard]] Data::ChatFilter UnsortedFolderFilter();
++[[nodiscard]] std::optional<bool> UnsortedFolderContains(
++	const Data::ChatFilter &filter,
++	not_null<History*> history);
++void RefreshUnsortedFolder(not_null<Main::Session*> session);
++void AddUnsortedFolderActions(
++	not_null<Window::SessionController*> controller,
++	const Ui::Menu::MenuCallback &addAction);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_view_tl.cpp b/Telegram/SourceFiles/tele/tele_view_tl.cpp
+index e82fb44d6ef6764bc7a10750f864f2e1eff70ab5..34257d131d66d2bebcea81d25d9be97d1813c61e 100644
+--- a/Telegram/SourceFiles/tele/tele_view_tl.cpp
++++ b/Telegram/SourceFiles/tele/tele_view_tl.cpp
+@@ -24,6 +24,7 @@
+ #include "tele/tele_launch_flags.h"
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_options.h"
++#include "tele/tele_unsorted_folder.h"
+ #include "tele/tele_view_tl_window.h"
+ #include "ui/basic_click_handlers.h"
+ #include "window/themes/window_theme.h"
+@@ -380,7 +381,7 @@ void AddViewFolderTlAction(
+ 		const Ui::Menu::MenuCallback &addAction,
+ 		std::shared_ptr<Main::SessionShow> show,
+ 		FilterId id) {
+-	if (!ViewAsTl()) {
++	if (!ViewAsTl() || IsUnsortedFolder(id)) {
+ 		return;
+ 	}
+ 	const auto extract = [=](const MTPmessages_DialogFilters &result) {
+diff --git a/Telegram/SourceFiles/ui/widgets/chat_filters_tabs_strip.cpp b/Telegram/SourceFiles/ui/widgets/chat_filters_tabs_strip.cpp
+index ce695cb30ef072431331499544cb65db342dd2db..8db8615c18b24b81850a79eaf49ebb76a61e1d36 100644
+--- a/Telegram/SourceFiles/ui/widgets/chat_filters_tabs_strip.cpp
++++ b/Telegram/SourceFiles/ui/widgets/chat_filters_tabs_strip.cpp
+@@ -27,6 +27,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_folders.h"
+ #include "tele/tele_local_folders.h"
+ #include "tele/tele_mute.h"
++#include "tele/tele_unsorted_folder.h"
+ #include "tele/tele_view_tl.h"
+ #include "ui/widgets/menu/menu_action.h"
+ #include "ui/widgets/menu/menu_add_action_callback_factory.h"
+@@ -88,7 +89,9 @@ void ShowMenu(
+ 	const auto addAction = Ui::Menu::CreateAddActionCallback(
+ 		state->menu.get());
+ 
+-	if (id) {
++	if (Tele::IsUnsortedFolder(id)) {
++		Tele::AddUnsortedFolderActions(controller, addAction);
++	} else if (id) {
+ 		addAction(
+ 			tr::lng_filters_context_edit(tr::now),
+ 			[=] { EditExistingFilter(controller, id); },
+diff --git a/Telegram/SourceFiles/window/window_filters_menu.cpp b/Telegram/SourceFiles/window/window_filters_menu.cpp
+index f607bf4e9ff457a9a9ab027f1334c8e5f61adf76..4e5049822e9eb5da8af1efddb99e1e734288076c 100644
+--- a/Telegram/SourceFiles/window/window_filters_menu.cpp
++++ b/Telegram/SourceFiles/window/window_filters_menu.cpp
+@@ -48,6 +48,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_folders.h"
+ #include "tele/tele_local_folders.h"
+ #include "tele/tele_mute.h"
++#include "tele/tele_unsorted_folder.h"
+ #include "tele/tele_view_tl.h"
+ 
+ #include <QtGui/QtEvents>
+@@ -788,7 +789,9 @@ void FiltersMenu::showMenu(QPoint position, FilterId id) {
+ 		i->second.get(),
+ 		st::popupMenuWithIcons);
+ 	const auto addAction = Ui::Menu::CreateAddActionCallback(_popupMenu);
+-	if (id) {
++	if (Tele::IsUnsortedFolder(id)) {
++		Tele::AddUnsortedFolderActions(_session, addAction);
++	} else if (id) {
+ 		addAction(
+ 			tr::lng_filters_context_edit(tr::now),
+ 			crl::guard(&_outer, [=] { EditExistingFilter(_session, id); }),
+diff --git a/Telegram/SourceFiles/window/window_peer_menu.cpp b/Telegram/SourceFiles/window/window_peer_menu.cpp
+index fedf0e5e2caf45938a666912bb1c650f4b98d6c4..612745cccf32e88acd8caad20c278cd59304fb9b 100644
+--- a/Telegram/SourceFiles/window/window_peer_menu.cpp
++++ b/Telegram/SourceFiles/window/window_peer_menu.cpp
+@@ -147,6 +147,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_online_notify.h"
+ #include "tele/tele_show_pinned.h"
+ #include "tele/tele_silent.h"
++#include "tele/tele_unsorted_folder.h"
+ #include "tele/tele_username_aliases.h"
+ #include "tele/tele_view_tl.h"
+ #include "styles/style_chat.h"
+@@ -587,6 +588,8 @@ void Filler::addTogglePin() {
+ 	const auto entry = _thread ? (Dialogs::Entry*)_thread : _sublist;
+ 	if (!entry || entry->fixedOnTopIndex()) {
+ 		return;
++	} else if (Tele::IsUnsortedFolder(filterId)) {
++		return;
+ 	}
+ 	const auto community = _peer ? _peer->asChannel() : nullptr;
+ 	if (community

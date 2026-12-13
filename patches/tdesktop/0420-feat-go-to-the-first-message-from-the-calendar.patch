@@ -1,0 +1,302 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Fri, 11 Dec 2026 14:41:57 +0300
+Subject: [PATCH] feat: go to the first message from the calendar
+
+---
+ Telegram/Resources/tele/translations/ru.json  |  3 +
+ Telegram/Resources/tele/translations/uk.json  |  3 +
+ .../SourceFiles/settings/settings_tele.cpp    |  4 ++
+ Telegram/SourceFiles/tele/tele_options.cpp    | 10 +++
+ Telegram/SourceFiles/tele/tele_options.h      |  2 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |  1 +
+ .../SourceFiles/ui/boxes/calendar_box.cpp     | 13 ++++
+ Telegram/SourceFiles/ui/boxes/calendar_box.h  |  4 ++
+ .../window/window_session_controller.cpp      | 69 ++++++++++++++-----
+ 9 files changed, 90 insertions(+), 19 deletions(-)
+
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index 0ec3d0ffefae7b0cfe0c1d1075e8fe1ba14d161a..520d8b3a375de4ddaff469413bd1ebcb014f227d 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -1126,6 +1126,7 @@
+ 		"Fill the whole profile": "Заполнять весь профиль фоном",
+ 		"Filter by date": "Фильтр по дате",
+ 		"Filter stickers and emoji by format": "Фильтровать стикеры и эмодзи по формату",
++		"First message": "Первое сообщение",
+ 		"Fit to 64 KB": "Уложить в 64 КБ",
+ 		"Fix fonts picked in chat settings": "Исправить шрифты, выбранные в настройках чатов",
+ 		"Fix the pattern first.": "Сначала исправьте выражение.",
+@@ -1190,6 +1191,8 @@
+ 		"Gifts": "Подарки",
+ 		"Gifts and stars stop asking for a password.": "Пароль больше не будет запрашиваться при операциях с подарками и звёздами.",
+ 		"Global search in Latin too": "Глобальный поиск и на латинице",
++		"Go to the first message": "Перейти к первому сообщению",
++		"Go to the first message from the calendar": "Перейти к первому сообщению из календаря",
+ 		"Google Maps": "Google Maps",
+ 		"Grid": "Сетка",
+ 		"Grid saved.": "Сетка сохранена.",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index 83b0668cba6d70ade1a4dee6e4abb6cca5727267..b9cbbfa0015fc26d298a9ac9254149af2e7541b8 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -1126,6 +1126,7 @@
+ 		"Fill the whole profile": "Заповнювати весь профіль",
+ 		"Filter by date": "Фільтр за датою",
+ 		"Filter stickers and emoji by format": "Фільтрувати стікери й емодзі за форматом",
++		"First message": "Перше повідомлення",
+ 		"Fit to 64 KB": "Вмістити в 64 КБ",
+ 		"Fix fonts picked in chat settings": "Виправити шрифти, вибрані в налаштуваннях чатів",
+ 		"Fix the pattern first.": "Спочатку виправте вираз.",
+@@ -1190,6 +1191,8 @@
+ 		"Gifts": "Подарунки",
+ 		"Gifts and stars stop asking for a password.": "Подарунки та зірки більше не запитуватимуть пароль.",
+ 		"Global search in Latin too": "Глобальний пошук і латиницею",
++		"Go to the first message": "Перейти до першого повідомлення",
++		"Go to the first message from the calendar": "Перейти до першого повідомлення з календаря",
+ 		"Google Maps": "Google Maps",
+ 		"Grid": "Сітка",
+ 		"Grid saved.": "Сітку збережено.",
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index f5e52eec73c861353c2ac5f6b64169337b9315ca..98cc96d5c8749433f5703602c05a6f503b0fe2f9 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3250,6 +3250,10 @@ void FillChats(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionPlainSearchCalendar,
+ 		{ u"calendar"_q, u"thumbnails"_q, u"date"_q });
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionCalendarFirstMessage,
++		{ u"calendar"_q, u"beginning"_q, u"start"_q, u"date"_q });
+ 	AddOptionToggle(
+ 		builder,
+ 		::Tele::kOptionTranslitGlobalSearch,
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 4545b2ed39dd2da93fb1941c2f69ee5a668b1d48..672e041045534cdd6c1eb06216b9c23cfa034715 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -32,6 +32,7 @@ const char kOptionQuickRepliesByName[] = "tele-quick-replies-by-name";
+ const char kOptionRegexSearch[] = "tele-regex-search";
+ const char kOptionSearchTypes[] = "tele-search-types";
+ const char kOptionPlainSearchCalendar[] = "tele-plain-search-calendar";
++const char kOptionCalendarFirstMessage[] = "tele-calendar-first-message";
+ const char kOptionReturnAfterJumps[] = "tele-return-after-jumps";
+ const char kOptionTranslitGlobalSearch[] = "tele-translit-global-search";
+ const char kOptionBubbleBadges[] = "tele-bubble-badges";
+@@ -486,6 +487,11 @@ base::options::toggle PlainSearchCalendarOption({
+ 	.description = "Without photo and video thumbnails on its days.",
+ });
+ 
++base::options::toggle CalendarFirstMessageOption({
++	.id = kOptionCalendarFirstMessage,
++	.name = "Go to the first message from the calendar",
++});
++
+ base::options::toggle ReturnAfterJumpsOption({
+ 	.id = kOptionReturnAfterJumps,
+ 	.name = "Return after jumps",
+@@ -2378,6 +2384,10 @@ bool PlainSearchCalendar() {
+ 	return PlainSearchCalendarOption.value();
+ }
+ 
++bool CalendarFirstMessage() {
++	return CalendarFirstMessageOption.value();
++}
++
+ bool ReturnAfterJumps() {
+ 	return ReturnAfterJumpsOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 18e37013453747320f13f9236f741468fcb85498..8b5266e79479d73a2a7068c50f2445d38f2e0a32 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -28,6 +28,7 @@ extern const char kOptionQuickRepliesByName[];
+ extern const char kOptionRegexSearch[];
+ extern const char kOptionSearchTypes[];
+ extern const char kOptionPlainSearchCalendar[];
++extern const char kOptionCalendarFirstMessage[];
+ extern const char kOptionReturnAfterJumps[];
+ extern const char kOptionTranslitGlobalSearch[];
+ extern const char kOptionBubbleBadges[];
+@@ -342,6 +343,7 @@ void SetKnownSettings(const QString &value);
+ [[nodiscard]] rpl::producer<bool> RegexSearchInChatsValue();
+ [[nodiscard]] bool SearchTypes();
+ [[nodiscard]] bool PlainSearchCalendar();
++[[nodiscard]] bool CalendarFirstMessage();
+ [[nodiscard]] bool ReturnAfterJumps();
+ [[nodiscard]] bool TranslitGlobalSearch();
+ [[nodiscard]] rpl::producer<bool> SearchTypesValue();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index d06da002c122a0f16138882312f1aa55c3391e22..d2d2637aa697e99b59adc031b288cc15ee0ff6c6 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -142,6 +142,7 @@ struct Spec {
+ 		Toggle(kOptionRegexSearch),
+ 		Toggle(kOptionSearchTypes),
+ 		Toggle(kOptionPlainSearchCalendar),
++		Toggle(kOptionCalendarFirstMessage),
+ 		Toggle(kOptionReturnAfterJumps),
+ 		Toggle(kOptionTranslitGlobalSearch),
+ 		Toggle(kOptionBubbleBadges),
+diff --git a/Telegram/SourceFiles/ui/boxes/calendar_box.cpp b/Telegram/SourceFiles/ui/boxes/calendar_box.cpp
+index f146fb22c483a73a26f6382029479e6905e2d1f6..48612735ab4b246bc56700449d4cd247322c5da1 100644
+--- a/Telegram/SourceFiles/ui/boxes/calendar_box.cpp
++++ b/Telegram/SourceFiles/ui/boxes/calendar_box.cpp
+@@ -1285,6 +1285,8 @@ CalendarBox::CalendarBox(QWidget*, CalendarBoxArgs &&args)
+ , _selectionChanged(std::move(args.selectionChanged)) {
+ 	_inner->setRequireImage(args.requireImage);
+ 	_context->setAllowsSelection(args.allowsSelection);
++	_jumpToStartText = std::move(args.jumpToStartText);
++	_jumpToStart = std::move(args.jumpToStart);
+ 
+ 	_title->setClickedCallback([=,
+ 			minDate = args.minDate,
+@@ -1502,10 +1504,21 @@ void CalendarBox::processScroll() {
+ }
+ 
+ void CalendarBox::createButtons() {
++	const auto addJumpToStart = [&] {
++		if (_jumpToStart) {
++			addButton(rpl::single(_jumpToStartText), [=] {
++				const auto jump = _jumpToStart;
++				closeBox();
++				jump();
++			});
++		}
++	};
+ 	if (!_context->allowsSelection()) {
+ 		addButton(tr::lng_close(), [=] { closeBox(); });
++		addJumpToStart();
+ 	} else if (!_context->selectionMode()) {
+ 		addButton(tr::lng_close(), [=] { closeBox(); });
++		addJumpToStart();
+ 		addLeftButton(tr::lng_calendar_select_days(), [=] {
+ 			_context->toggleSelectionMode(true);
+ 		});
+diff --git a/Telegram/SourceFiles/ui/boxes/calendar_box.h b/Telegram/SourceFiles/ui/boxes/calendar_box.h
+index e356acb10f81b9641225233e17265fe1872e34bd..5cc41492fb7227f718f1fb70924ed2a660a6953f 100644
+--- a/Telegram/SourceFiles/ui/boxes/calendar_box.h
++++ b/Telegram/SourceFiles/ui/boxes/calendar_box.h
+@@ -52,6 +52,8 @@ struct CalendarBoxArgs {
+ 	const style::CalendarColors &stColors = st::defaultCalendarColors;
+ 	Fn<void(QDate, CalendarImageSetter)> dynamicImageForDate;
+ 	bool requireImage = false;
++	QString jumpToStartText;
++	Fn<void()> jumpToStart;
+ };
+ 
+ class CalendarBox final : public BoxContent, private AbstractTooltipShower {
+@@ -115,6 +117,8 @@ private:
+ 
+ 	JumpCallback _callback;
+ 	FnMut<void(not_null<CalendarBox*>)> _finalize;
++	QString _jumpToStartText;
++	Fn<void()> _jumpToStart;
+ 	bool _watchScroll = false;
+ 
+ 	QPointer<IconButton> _tooltipButton;
+diff --git a/Telegram/SourceFiles/window/window_session_controller.cpp b/Telegram/SourceFiles/window/window_session_controller.cpp
+index 63ca485b75cd9869c894823a707b98125532f9bb..12f22a539f707402b2f92bdb05f52a3444027e36 100644
+--- a/Telegram/SourceFiles/window/window_session_controller.cpp
++++ b/Telegram/SourceFiles/window/window_session_controller.cpp
+@@ -133,12 +133,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "window/window_peer_menu.h"
+ #include "window/window_session_controller_link_info.h"
+ #include "tele/secret/secret_chats.h"
++#include "tele/tele_bookmarks.h"
+ #include "tele/tele_changelog_chat.h"
+ #include "tele/tele_communities.h"
+ #include "tele/tele_compact_folders.h"
+ #include "tele/tele_folders.h"
+ #include "tele/tele_local_folders.h"
+ #include "tele/tele_options.h"
++#include "tele/tele_lowercase.h"
+ #include "tele/tele_username_aliases.h"
+ 
+ #include "styles/style_chat_helpers.h"
+@@ -3340,29 +3342,50 @@ void SessionController::showCalendar(ShowCalendarDescriptor &&descriptor) {
+ 	}();
+ 	const auto weak = base::make_weak(this);
+ 	const auto weakThread = base::make_weak(chat.thread());
+-	const auto jump = [=](const QDate &date, Fn<void()> close) {
+-		const auto open = [=](not_null<PeerData*> peer, MsgId id) {
+-			if (const auto strong = weak.get()) {
+-				if (performJump) {
+-					performJump(FullMsgId(peer->id, id), close);
+-				} else if (!topic && !sublist) {
+-					strong->showPeerHistory(
+-						peer,
+-						SectionShow::Way::Forward,
+-						id);
+-				} else if (const auto strongThread = weakThread.get()) {
+-					strong->showThread(
+-						strongThread,
+-						id,
+-						SectionShow::Way::Forward);
+-					strong->hideLayer(anim::type::normal);
+-				}
++	const auto open = [=](
++			not_null<PeerData*> peer,
++			MsgId id,
++			Fn<void()> close) {
++		if (const auto strong = weak.get()) {
++			if (performJump) {
++				performJump(FullMsgId(peer->id, id), close);
++				return;
+ 			}
+-		};
++			auto params = SectionShow(SectionShow::Way::Forward);
++			Tele::AddReturnOrigin(params, weakThread.get());
++			if (!topic && !sublist) {
++				strong->showPeerHistory(peer, params, id);
++			} else if (const auto strongThread = weakThread.get()) {
++				strong->showThread(strongThread, id, params);
++				strong->hideLayer(anim::type::normal);
++			}
++		}
++	};
++	const auto jump = [=](const QDate &date, Fn<void()> close) {
+ 		if ((!topic && !sublist) || weakThread) {
+-			session().api().resolveJumpToDate(chat, date, open);
++			session().api().resolveJumpToDate(
++				chat,
++				date,
++				[=](not_null<PeerData*> peer, MsgId id) {
++					open(peer, id, close);
++				});
++		}
++	};
++	const auto rootId = topic ? topic->rootId() : MsgId();
++	const auto jumpToStart = [=] {
++		if (rootId) {
++			if (weakThread) {
++				open(history->peer, rootId, nullptr);
++			}
++		} else if (const auto from = history->peer->migrateFrom()) {
++			open(from, MsgId(1), nullptr);
++		} else {
++			open(history->peer, MsgId(1), nullptr);
+ 		}
+ 	};
++	const auto showJumpToStart = Tele::CalendarFirstMessage()
++		&& !performJump
++		&& !sublist;
+ 	const auto requireImage = !!searchCalendarResult.customJump;
+ 	show(Box<Ui::CalendarBox>(Ui::CalendarBoxArgs{
+ 		.month = highlighted,
+@@ -3376,6 +3399,14 @@ void SessionController::showCalendar(ShowCalendarDescriptor &&descriptor) {
+ 		.selectionChanged = selectionChanged,
+ 		.dynamicImageForDate = std::move(searchCalendarResult.factory),
+ 		.requireImage = requireImage,
++		.jumpToStartText = !showJumpToStart
++			? QString()
++			: history->peer->isUser()
++			? Tele::Lower(u"First message"_q)
++			: Tele::Lower(u"Go to the first message"_q),
++		.jumpToStart = showJumpToStart
++			? Fn<void()>(jumpToStart)
++			: Fn<void()>(),
+ 	}));
+ }
+ 

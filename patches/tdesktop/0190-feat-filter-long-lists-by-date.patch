@@ -1,0 +1,1494 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nitreojs <hello@starkow.dev>
+Date: Fri, 2 Oct 2026 21:10:05 +0300
+Subject: [PATCH] feat: filter long lists by date
+
+---
+ Telegram/CMakeLists.txt                       |    2 +
+ .../data/data_search_controller.cpp           |   10 +-
+ .../info/media/info_media_list_widget.cpp     |    4 +
+ .../info/media/info_media_widget.cpp          |    3 +
+ .../peer_gifts/info_peer_gifts_widget.cpp     |   35 +-
+ .../info_statistics_list_controllers.cpp      |   17 +-
+ .../SourceFiles/settings/settings_tele.cpp    |    4 +
+ Telegram/SourceFiles/tele/tele_list_dates.cpp | 1008 +++++++++++++++++
+ Telegram/SourceFiles/tele/tele_list_dates.h   |  119 ++
+ Telegram/SourceFiles/tele/tele_options.cpp    |   12 +
+ Telegram/SourceFiles/tele/tele_options.h      |    2 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |    1 +
+ 12 files changed, 1207 insertions(+), 10 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_list_dates.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_list_dates.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 909f156d3377bb0d0bebddf9837a12e57c02c83f..93f85dfada10a45207e304a47d640ea290b69a36 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3144,6 +3144,8 @@ PRIVATE
+     tele/tele_launch_flags.h
+     tele/tele_links.cpp
+     tele/tele_links.h
++    tele/tele_list_dates.cpp
++    tele/tele_list_dates.h
+     tele/tele_list_previews.cpp
+     tele/tele_list_previews.h
+     tele/tele_name_badges.cpp
+diff --git a/Telegram/SourceFiles/data/data_search_controller.cpp b/Telegram/SourceFiles/data/data_search_controller.cpp
+index aa1bebffae82e71d96262c56302088b0f5f72729..0683175c19d2d9d0ff9a310a7db9fb12021a6f7a 100644
+--- a/Telegram/SourceFiles/data/data_search_controller.cpp
++++ b/Telegram/SourceFiles/data/data_search_controller.cpp
+@@ -15,6 +15,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "history/history.h"
+ #include "history/history_item.h"
+ #include "main/main_session.h"
++#include "tele/tele_list_dates.h"
+ 
+ namespace Api {
+ namespace {
+@@ -215,6 +216,11 @@ std::optional<SearchRequest> PrepareSearchRequest(
+ 		offsetId.bare,
+ 		int64(0),
+ 		int64(0x3FFFFFFF)));
++	const auto teleDates = Tele::SharedMediaDates(
++		peer,
++		topicRootId,
++		monoforumPeerId,
++		type);
+ 	using Flag = MTPmessages_Search::Flag;
+ 	return MTPmessages_Search(
+ 		MTP_flags((topicRootId ? Flag::f_top_msg_id : Flag(0))
+@@ -228,8 +234,8 @@ std::optional<SearchRequest> PrepareSearchRequest(
+ 		MTPVector<MTPReaction>(), // saved_reaction
+ 		MTP_int(topicRootId),
+ 		filter,
+-		MTP_int(0), // min_date
+-		MTP_int(0), // max_date
++		MTP_int(teleDates.first), // min_date
++		MTP_int(teleDates.second), // max_date
+ 		MTP_int(mtpOffsetId),
+ 		MTP_int(addOffset),
+ 		MTP_int(limit),
+diff --git a/Telegram/SourceFiles/info/media/info_media_list_widget.cpp b/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
+index db2d07782c0669ed019252f21fb26bf184348316..8357c5e804b8d7cc91e6f78182784a01c1c7ec15 100644
+--- a/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
++++ b/Telegram/SourceFiles/info/media/info_media_list_widget.cpp
+@@ -72,6 +72,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "styles/style_chat.h"
+ #include "styles/style_chat_helpers.h"
+ #include "styles/style_credits.h" // giftBoxHiddenMark
++#include "tele/tele_list_dates.h"
+ #include "styles/style_info.h"
+ #include "styles/style_layers.h"
+ #include "styles/style_menu_icons.h"
+@@ -249,6 +250,9 @@ void ListWidget::start() {
+ 		) | rpl::on_next([this] {
+ 			restart();
+ 		}, lifetime());
++		Tele::SharedMediaDatesChanges(_controller) | rpl::on_next([this] {
++			restart();
++		}, lifetime());
+ 
+ 		if (dynamic_cast<Provider*>(_provider.get())
+ 			|| globalMediaProvider()) {
+diff --git a/Telegram/SourceFiles/info/media/info_media_widget.cpp b/Telegram/SourceFiles/info/media/info_media_widget.cpp
+index 5cf09d2c02af49a67873ca2ff85a4f946588478f..f9b5da3ccaff82671cd64ca4650ec42a94128987 100644
+--- a/Telegram/SourceFiles/info/media/info_media_widget.cpp
++++ b/Telegram/SourceFiles/info/media/info_media_widget.cpp
+@@ -22,6 +22,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/widgets/scroll_area.h"
+ #include "ui/ui_utility.h"
+ #include "window/window_session_controller.h"
++#include "tele/tele_list_dates.h"
+ 
+ #include "styles/style_menu_icons.h"
+ 
+@@ -143,6 +144,7 @@ Widget::Widget(QWidget *parent, not_null<Controller*> controller)
+ 		return (e->modifiers() & Qt::ControlModifier)
+ 			&& _inner->processZoomWheel(e);
+ 	});
++	Tele::SetupSharedMediaDates(this, controller);
+ }
+ 
+ rpl::producer<SelectedItems> Widget::selectedListValue() const {
+@@ -154,6 +156,7 @@ void Widget::selectionAction(SelectionAction action) {
+ }
+ 
+ void Widget::fillTopBarMenu(const Ui::Menu::MenuCallback &addAction) {
++	Tele::FillSharedMediaDatesMenu(this, controller(), addAction);
+ 	const auto type = controller()->section().mediaType();
+ 	if (HasVoiceFilter(type)) {
+ 		FillVoiceFilterMenu(
+diff --git a/Telegram/SourceFiles/info/peer_gifts/info_peer_gifts_widget.cpp b/Telegram/SourceFiles/info/peer_gifts/info_peer_gifts_widget.cpp
+index bd7efb827a65a5d900242f3bbaddb6d291a2a62a..4e9f10a886c0bd965e6560ee47f11b64c56e50db 100644
+--- a/Telegram/SourceFiles/info/peer_gifts/info_peer_gifts_widget.cpp
++++ b/Telegram/SourceFiles/info/peer_gifts/info_peer_gifts_widget.cpp
+@@ -29,6 +29,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "mtproto/sender.h"
+ #include "settings/settings_credits_graphics.h"
+ #include "tele/tele_gift_search.h"
++#include "tele/tele_list_dates.h"
+ #include "ui/boxes/confirm_box.h"
+ #include "ui/controls/sub_tabs.h"
+ #include "ui/effects/animations.h"
+@@ -278,6 +279,7 @@ private:
+ 	rpl::variable<Data::GiftsUpdate> _collectionChanges;
+ 	base::flat_set<Data::SavedStarGiftId> _inCollection;
+ 	std::unique_ptr<Tele::GiftListSearch> _teleSearch;
++	std::unique_ptr<Tele::GiftListDates> _teleDates;
+ 	Entries _teleFound;
+ 	int _teleTop = 0;
+ 
+@@ -425,6 +427,9 @@ InnerWidget::InnerWidget(
+ 		_teleSearch = Tele::MakeGiftListSearch(this, _peer, [=] {
+ 			teleShowFound();
+ 		});
++		_teleDates = Tele::MakeGiftListDates(this, _window, _peer, [=] {
++			teleShowFound();
++		});
+ 	}
+ 
+ 	_descriptor.value(
+@@ -434,7 +439,8 @@ InnerWidget::InnerWidget(
+ }
+ 
+ void InnerWidget::switchTo(int collectionId) {
+-	if (_teleSearch && _teleSearch->active()) {
++	if ((_teleSearch && _teleSearch->active())
++		|| (_teleDates && _teleDates->active())) {
+ 		teleShowFound();
+ 		return;
+ 	}
+@@ -455,7 +461,9 @@ void InnerWidget::switchTo(int collectionId) {
+ 
+ void InnerWidget::teleShowFound() {
+ 	const auto descriptor = _descriptor.current();
+-	if (!_teleSearch->active()) {
++	const auto searching = _teleSearch && _teleSearch->active();
++	const auto dating = _teleDates && _teleDates->active();
++	if (!searching && !dating) {
+ 		if (_entries == &_teleFound) {
+ 			_teleFound = Entries();
+ 			switchTo(descriptor.collectionId);
+@@ -465,10 +473,15 @@ void InnerWidget::teleShowFound() {
+ 	_collectionsLoadedCallback = nullptr;
+ 	_api.request(base::take(_loadMoreRequestId)).cancel();
+ 	const auto filter = descriptor.filter;
+-	auto found = _teleSearch->found(
+-		descriptor.collectionId,
+-		filter.skipSaved,
+-		filter.skipUnsaved);
++	auto found = !searching
++		? _teleDates->found(descriptor)
++		: _teleSearch->found(
++			descriptor.collectionId,
++			filter.skipSaved,
++			filter.skipUnsaved);
++	if (dating) {
++		_teleDates->filter(found);
++	}
+ 	_teleFound = Entries{
+ 		.filter = filter,
+ 		.total = int(found.size()),
+@@ -1382,7 +1395,9 @@ void InnerWidget::showGift(int index) {
+ void InnerWidget::refreshAbout() {
+ 	if (_entries == &_teleFound) {
+ 		_collectionEmpty = false;
+-		_about = _teleSearch->createAbout(this, _list->empty());
++		_about = (_teleSearch && _teleSearch->active())
++			? _teleSearch->createAbout(this, _list->empty())
++			: _teleDates->createAbout(this, _list->empty());
+ 		resizeToWidth(width());
+ 		return;
+ 	}
+@@ -1839,6 +1854,9 @@ int InnerWidget::resizeGetHeight(int width) {
+ 	auto result = _teleTop = _teleSearch
+ 		? _teleSearch->resizeGetHeight(width)
+ 		: 0;
++	if (_teleDates) {
++		result = _teleTop += _teleDates->resizeGetHeight(width, _teleTop);
++	}
+ 	if (_collectionsTabs && !_collectionsTabs->isHidden()) {
+ 		result += padding.top();
+ 		_collectionsTabs->resizeToWidth(width);
+@@ -1893,6 +1911,9 @@ void InnerWidget::restoreState(not_null<Memento*> memento) {
+ 
+ void InnerWidget::fillMenu(const Ui::Menu::MenuCallback &addAction) {
+ 	Tele::FillGiftSelectionMenu(this, addAction);
++	if (_teleDates) {
++		_teleDates->fillMenu(addAction);
++	}
+ 	const auto canManage = _peer->canManageGifts();
+ 	const auto descriptor = _descriptor.current();
+ 	const auto filter = descriptor.filter;
+diff --git a/Telegram/SourceFiles/info/statistics/info_statistics_list_controllers.cpp b/Telegram/SourceFiles/info/statistics/info_statistics_list_controllers.cpp
+index 093ef69b63f52aabce51ac6dec620019a6504ae4..feb3ce93d73c45728b7b717b628f07b1f17e704c 100644
+--- a/Telegram/SourceFiles/info/statistics/info_statistics_list_controllers.cpp
++++ b/Telegram/SourceFiles/info/statistics/info_statistics_list_controllers.cpp
+@@ -45,6 +45,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/painter.h"
+ #include "ui/rect.h"
+ #include "ui/vertical_list.h"
++#include "tele/tele_list_dates.h"
+ 
+ #include "styles/style_boxes.h"
+ #include "styles/style_channel_earn.h"
+@@ -1334,6 +1335,7 @@ void CreditsController::loadMoreRows() {
+ }
+ 
+ void CreditsController::applySlice(const Data::CreditsStatusSlice &slice) {
++	Tele::CreditsSliceStarted(delegate(), slice.allLoaded);
+ 	_allLoaded = slice.allLoaded;
+ 	_apiToken = _subscription ? slice.tokenSubscriptions : slice.token;
+ 	_loadedCount = _loadedCount.current()
+@@ -1570,7 +1572,7 @@ void AddCreditsHistoryList(
+ 	struct State final {
+ 		State(CreditsDescriptor d) : controller(std::move(d)) {
+ 		}
+-		std::optional<PeerListContentDelegateShow> creditsDelegate;
++		std::optional<Tele::ListDatesDelegate> creditsDelegate;
+ 		std::optional<PeerListWidgetsDelegate> subscriptionDelegate;
+ 		CreditsController controller;
+ 	};
+@@ -1630,6 +1632,19 @@ void AddCreditsHistoryList(
+ 		state->controller.showMoreShownValue(),
+ 		anim::type::instant);
+ 	wrap->entity()->setClickedCallback(showMore);
++	if (!subs) {
++		Tele::SetupCreditsDates({
++			.container = container,
++			.delegate = &*state->creditsDelegate,
++			.show = show,
++			.date = [](not_null<PeerListRow*> row) {
++				return static_cast<CreditsRow*>(row.get())->entry().date;
++			},
++			.skipRequest = [=] { return state->controller.skipRequest(); },
++			.requestNext = [=] { state->controller.requestNext(); },
++			.allLoaded = firstSlice.allLoaded,
++		});
++	}
+ }
+ 
+ not_null<Ui::SlideWrap<Ui::SettingsButton>*> AddShowMoreButton(
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index b3e1f684937520fd627da8447ad6925078c6d314..0c5301fa441250da99b670ff3d1cb87d5682fe24 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -2512,6 +2512,10 @@ void FillInterface(SectionBuilder &builder) {
+ 		{ u"peek"_q, u"read-only"_q, u"hold"_q, u"userpic"_q });
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Lists"_q);
++	AddOptionToggle(
++		builder,
++		::Tele::kOptionListDates,
++		{ u"calendar"_q, u"range"_q, u"transactions"_q, u"media"_q, u"gifts"_q });
+ 	AddOptionToggle(
+ 		builder,
+ 		::Tele::kOptionStarsTools,
+diff --git a/Telegram/SourceFiles/tele/tele_list_dates.cpp b/Telegram/SourceFiles/tele/tele_list_dates.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..f860bb2f6449c920cfcefe699338c091b22adbc4
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_list_dates.cpp
+@@ -0,0 +1,1008 @@
++#include "tele/tele_list_dates.h"
++
++#include "api/api_premium.h"
++#include "base/unixtime.h"
++#include "data/data_forum_topic.h"
++#include "data/data_peer.h"
++#include "data/data_saved_sublist.h"
++#include "data/data_session.h"
++#include "data/data_star_gift.h"
++#include "info/info_controller.h"
++#include "info/peer_gifts/info_peer_gifts_widget.h"
++#include "lang/lang_keys.h"
++#include "lang/lang_tag.h"
++#include "main/main_session.h"
++#include "mtproto/sender.h"
++#include "storage/storage_facade.h"
++#include "storage/storage_shared_media.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_options.h"
++#include "ui/boxes/calendar_box.h"
++#include "ui/widgets/labels.h"
++#include "ui/widgets/menu/menu_add_action_callback.h"
++#include "ui/wrap/vertical_layout.h"
++#include "ui/painter.h"
++#include "ui/rp_widget.h"
++#include "window/window_session_controller.h"
++#include "styles/style_credits.h"
++#include "styles/style_layers.h"
++#include "styles/style_menu_icons.h"
++#include "styles/style_widgets.h"
++
++namespace Tele {
++namespace {
++
++constexpr auto kGiftsPerPage = 100;
++
++struct DateRange {
++	QDate from;
++	QDate till;
++
++	[[nodiscard]] bool empty() const {
++		return !from.isValid();
++	}
++	[[nodiscard]] TimeId start() const {
++		return base::unixtime::serialize(QDateTime(from, QTime(0, 0)));
++	}
++	[[nodiscard]] TimeId end() const {
++		return base::unixtime::serialize(
++			QDateTime(till.addDays(1), QTime(0, 0)));
++	}
++	[[nodiscard]] bool contains(TimeId date) const {
++		return (date >= start()) && (date < end());
++	}
++
++	friend inline bool operator==(
++		const DateRange &,
++		const DateRange &) = default;
++};
++
++struct MediaKey {
++	Main::Session *session = nullptr;
++	PeerId peerId = 0;
++	MsgId topicRootId = 0;
++	PeerId monoforumPeerId = 0;
++	Storage::SharedMediaType type = Storage::SharedMediaType::kCount;
++
++	friend inline auto operator<=>(
++		const MediaKey &,
++		const MediaKey &) = default;
++	friend inline bool operator==(
++		const MediaKey &,
++		const MediaKey &) = default;
++};
++
++[[nodiscard]] QString FormatDay(QDate date, bool year) {
++	const auto month = Lang::MonthSmall(date.month())(tr::now);
++	const auto day = QString::number(date.day());
++	return year
++		? tr::lng_month_day_year(
++			tr::now,
++			lt_month,
++			month,
++			lt_day,
++			day,
++			lt_year,
++			QString::number(date.year()))
++		: tr::lng_month_day(tr::now, lt_month, month, lt_day, day);
++}
++
++[[nodiscard]] QString FormatRange(DateRange range) {
++	if (range.from == range.till) {
++		return FormatDay(range.from, true);
++	}
++	const auto sameYear = (range.from.year() == range.till.year());
++	return FormatDay(range.from, !sameYear)
++		+ QString::fromUtf8(" \xe2\x80\x93 ")
++		+ FormatDay(range.till, true);
++}
++
++void ChooseDateRange(
++		std::shared_ptr<Ui::Show> show,
++		DateRange current,
++		Fn<void(DateRange)> done) {
++	const auto today = QDate::currentDate();
++	const auto highlighted = current.empty() ? today : current.till;
++	const auto selected = std::make_shared<std::optional<bool>>();
++	const auto selectionChanged = [=](
++			not_null<Ui::CalendarBox*> box,
++			std::optional<int> count) {
++		if (!count.has_value()) {
++			*selected = std::nullopt;
++			return;
++		}
++		const auto has = (*count > 0);
++		if (*selected == has) {
++			return;
++		}
++		*selected = has;
++		box->clearButtons();
++		box->addButton(tr::lng_cancel() | rpl::map(Lower), [=] {
++			box->toggleSelectionMode(false);
++		});
++		if (has) {
++			box->addLeftButton(rpl::single(Lower(u"Show these days"_q)), [=] {
++				const auto from = box->selectedFirstDate();
++				const auto till = box->selectedLastDate();
++				if (from.isValid() && till.isValid()) {
++					done({ from, till });
++					box->closeBox();
++				}
++			});
++		}
++	};
++	show->show(Box<Ui::CalendarBox>(Ui::CalendarBoxArgs{
++		.month = highlighted,
++		.highlighted = highlighted,
++		.callback = [=](QDate date, Fn<void()> close) {
++			done({ date, date });
++			close();
++		},
++		.maxDate = today,
++		.allowsSelection = true,
++		.selectionChanged = selectionChanged,
++	}));
++}
++
++class DatesBar final : public Ui::RpWidget {
++public:
++	DatesBar(QWidget *parent, bool idleShown);
++
++	void setIdle();
++	void setLoading(int count, TimeId oldest);
++	void setActive(DateRange range);
++	[[nodiscard]] int naturalWidth() const;
++
++	Fn<void()> choose;
++	Fn<void()> cancel;
++	Fn<void()> clear;
++
++protected:
++	int resizeGetHeight(int newWidth) override;
++	void paintEvent(QPaintEvent *e) override;
++	void mouseMoveEvent(QMouseEvent *e) override;
++	void mousePressEvent(QMouseEvent *e) override;
++	void mouseReleaseEvent(QMouseEvent *e) override;
++	void leaveEventHook(QEvent *e) override;
++
++private:
++	enum class Mode {
++		Idle,
++		Loading,
++		Active,
++	};
++	enum class Part {
++		None,
++		Choose,
++		Cancel,
++		Clear,
++	};
++
++	void refresh();
++	void layout(int width);
++	void setOver(Part part);
++	[[nodiscard]] Part partAt(QPoint point) const;
++	[[nodiscard]] int chipHeight() const;
++
++	const bool _idleShown = false;
++	Mode _mode = Mode::Idle;
++	QString _text;
++	QString _link;
++	QString _cross;
++	QRect _icon;
++	QRect _textRect;
++	QRect _linkRect;
++	QRect _chipRect;
++	QRect _clearRect;
++	Part _over = Part::None;
++	Part _pressed = Part::None;
++
++};
++
++DatesBar::DatesBar(QWidget *parent, bool idleShown)
++: RpWidget(parent)
++, _idleShown(idleShown)
++, _cross(QString::fromUtf8("\xe2\x9c\x95")) {
++	setMouseTracking(true);
++	setIdle();
++}
++
++void DatesBar::setIdle() {
++	_mode = Mode::Idle;
++	_text = Lower(u"Filter by date"_q);
++	_link = QString();
++	refresh();
++}
++
++void DatesBar::setLoading(int count, TimeId oldest) {
++	_mode = Mode::Loading;
++	_text = oldest
++		? Lower(u"Loaded %1 \u00b7 now at %2"_q.arg(
++			Lang::FormatCountDecimal(count),
++			FormatDay(base::unixtime::parse(oldest).date(), true)))
++		: Lower(tr::lng_contacts_loading(tr::now));
++	_link = Lower(tr::lng_cancel(tr::now));
++	refresh();
++}
++
++void DatesBar::setActive(DateRange range) {
++	_mode = Mode::Active;
++	_text = FormatRange(range);
++	_link = QString();
++	refresh();
++}
++
++int DatesBar::chipHeight() const {
++	const auto padding = st::giftBoxTabPadding;
++	return st::normalFont->height + padding.top() + padding.bottom();
++}
++
++int DatesBar::naturalWidth() const {
++	const auto margin = st::giftBoxResaleTabsMargin;
++	const auto padding = st::giftBoxTabPadding;
++	const auto &font = st::normalFont;
++	auto result = margin.left() + margin.right();
++	switch (_mode) {
++	case Mode::Idle:
++		result += st::menuIconSchedule.width() + font->width(_text);
++		break;
++	case Mode::Loading:
++		result += font->width(_text) + font->spacew * 4 + font->width(_link);
++		break;
++	case Mode::Active:
++		result += padding.left()
++			+ font->width(_text)
++			+ font->spacew * 2
++			+ font->width(_cross)
++			+ padding.right();
++		break;
++	}
++	return result;
++}
++
++void DatesBar::refresh() {
++	setOver(Part::None);
++	resizeToWidth(width());
++	setVisible(height() > 0);
++	update();
++}
++
++int DatesBar::resizeGetHeight(int newWidth) {
++	if (_mode == Mode::Idle && !_idleShown) {
++		return 0;
++	}
++	layout(newWidth);
++	const auto margin = st::giftBoxResaleTabsMargin;
++	return margin.top() + chipHeight() + margin.top();
++}
++
++void DatesBar::layout(int width) {
++	const auto margin = st::giftBoxResaleTabsMargin;
++	const auto padding = st::giftBoxTabPadding;
++	const auto &font = st::normalFont;
++	const auto top = margin.top();
++	const auto height = chipHeight();
++	const auto left = margin.left();
++	const auto available = std::max(width - left - margin.right(), 0);
++	_icon = _textRect = _linkRect = _chipRect = _clearRect = QRect();
++	switch (_mode) {
++	case Mode::Idle: {
++		const auto &icon = st::menuIconSchedule;
++		_icon = QRect(
++			left,
++			top + (height - icon.height()) / 2,
++			icon.width(),
++			icon.height());
++		_textRect = QRect(
++			left + icon.width(),
++			top,
++			std::min(font->width(_text), available - icon.width()),
++			height);
++	} break;
++	case Mode::Loading: {
++		const auto linkWidth = font->width(_link);
++		_linkRect = QRect(
++			left + available - linkWidth,
++			top,
++			linkWidth,
++			height);
++		_textRect = QRect(
++			left,
++			top,
++			std::max(available - linkWidth - font->spacew * 4, 0),
++			height);
++	} break;
++	case Mode::Active: {
++		const auto crossWidth = font->spacew * 2
++			+ font->width(_cross)
++			+ padding.right();
++		const auto textWidth = std::min(
++			font->width(_text),
++			std::max(available - padding.left() - crossWidth, 0));
++		_chipRect = QRect(
++			left,
++			top,
++			padding.left() + textWidth + crossWidth,
++			height);
++		_textRect = QRect(left + padding.left(), top, textWidth, height);
++		_clearRect = QRect(
++			_textRect.x() + _textRect.width(),
++			top,
++			crossWidth,
++			height);
++	} break;
++	}
++}
++
++void DatesBar::paintEvent(QPaintEvent *e) {
++	auto p = QPainter(this);
++	auto hq = PainterHighQualityEnabler(p);
++	const auto &font = st::normalFont;
++	const auto drawText = [&](
++			const QRect &rect,
++			const QString &text,
++			bool underline,
++			style::align align) {
++		p.setFont(underline ? font->underline() : font);
++		p.drawText(rect, font->elided(text, rect.width()), align);
++	};
++	switch (_mode) {
++	case Mode::Idle: {
++		st::menuIconSchedule.paint(p, _icon.topLeft(), width());
++		p.setPen(st::windowActiveTextFg);
++		drawText(_textRect, _text, _over == Part::Choose, style::al_left);
++	} break;
++	case Mode::Loading: {
++		p.setPen(st::windowSubTextFg);
++		drawText(_textRect, _text, false, style::al_left);
++		p.setPen(st::windowActiveTextFg);
++		drawText(_linkRect, _link, _over == Part::Cancel, style::al_left);
++	} break;
++	case Mode::Active: {
++		p.setPen(Qt::NoPen);
++		p.setBrush(st::giftBoxTabBgActive);
++		const auto radius = _chipRect.height() / 2.;
++		p.drawRoundedRect(_chipRect, radius, radius);
++		p.setPen(st::giftBoxTabFgActive);
++		drawText(_textRect, _text, _over == Part::Choose, style::al_left);
++		p.setOpacity((_over == Part::Clear) ? 1. : 0.6);
++		drawText(
++			_clearRect.marginsRemoved(
++				{ 0, 0, st::giftBoxTabPadding.right(), 0 }),
++			_cross,
++			false,
++			style::al_right);
++	} break;
++	}
++}
++
++DatesBar::Part DatesBar::partAt(QPoint point) const {
++	switch (_mode) {
++	case Mode::Idle:
++		return _icon.united(_textRect).contains(point)
++			? Part::Choose
++			: Part::None;
++	case Mode::Loading:
++		return _linkRect.contains(point) ? Part::Cancel : Part::None;
++	case Mode::Active:
++		return _clearRect.contains(point)
++			? Part::Clear
++			: _chipRect.contains(point)
++			? Part::Choose
++			: Part::None;
++	}
++	return Part::None;
++}
++
++void DatesBar::setOver(Part part) {
++	if (_over == part) {
++		return;
++	}
++	_over = part;
++	setCursor((part == Part::None) ? style::cur_default : style::cur_pointer);
++	update();
++}
++
++void DatesBar::mouseMoveEvent(QMouseEvent *e) {
++	setOver(partAt(e->pos()));
++}
++
++void DatesBar::mousePressEvent(QMouseEvent *e) {
++	if (e->button() == Qt::LeftButton) {
++		_pressed = partAt(e->pos());
++	}
++}
++
++void DatesBar::mouseReleaseEvent(QMouseEvent *e) {
++	if (e->button() != Qt::LeftButton) {
++		return;
++	}
++	const auto pressed = std::exchange(_pressed, Part::None);
++	if (pressed == Part::None || pressed != partAt(e->pos())) {
++		return;
++	}
++	const auto callback = (pressed == Part::Choose)
++		? choose
++		: (pressed == Part::Cancel)
++		? cancel
++		: clear;
++	if (callback) {
++		callback();
++	}
++}
++
++void DatesBar::leaveEventHook(QEvent *e) {
++	setOver(Part::None);
++}
++
++[[nodiscard]] base::flat_map<MediaKey, DateRange> &MediaRanges() {
++	static auto result = base::flat_map<MediaKey, DateRange>();
++	return result;
++}
++
++[[nodiscard]] rpl::event_stream<MediaKey> &MediaChanges() {
++	static auto result = rpl::event_stream<MediaKey>();
++	return result;
++}
++
++[[nodiscard]] DateRange LookupMedia(const MediaKey &key) {
++	const auto &ranges = MediaRanges();
++	const auto i = ranges.find(key);
++	return (i != end(ranges)) ? i->second : DateRange();
++}
++
++[[nodiscard]] std::optional<MediaKey> MediaKeyFor(
++		not_null<Info::AbstractController*> controller) {
++	const auto section = controller->section();
++	const auto key = controller->key();
++	const auto peer = key.peer();
++	if (section.type() != Info::Section::Type::Media || !peer) {
++		return std::nullopt;
++	}
++	const auto topic = key.topic();
++	const auto sublist = key.sublist();
++	return MediaKey{
++		.session = &peer->session(),
++		.peerId = peer->id,
++		.topicRootId = topic ? topic->rootId() : MsgId(),
++		.monoforumPeerId = sublist ? sublist->sublistPeer()->id : PeerId(),
++		.type = section.mediaType(),
++	};
++}
++
++void SetMediaRange(const MediaKey &key, PeerId migratedId, DateRange range) {
++	auto &ranges = MediaRanges();
++	for (const auto peerId : { key.peerId, migratedId }) {
++		if (!peerId) {
++			continue;
++		}
++		auto copy = key;
++		copy.peerId = peerId;
++		if (range.empty()) {
++			ranges.remove(copy);
++		} else {
++			ranges[copy] = range;
++		}
++		key.session->storage().unload(Storage::SharedMediaUnloadThread(
++			peerId,
++			key.topicRootId,
++			key.monoforumPeerId));
++	}
++	MediaChanges().fire_copy(key);
++}
++
++void ChooseMediaRange(
++		not_null<Ui::RpWidget*> widget,
++		not_null<Info::AbstractController*> controller,
++		const MediaKey &key) {
++	const auto migratedId = controller->migratedPeerId();
++	ChooseDateRange(
++		controller->uiShow(),
++		LookupMedia(key),
++		crl::guard(widget, [=](DateRange range) {
++			SetMediaRange(key, migratedId, range);
++		}));
++}
++
++} // namespace
++
++void ListDatesDelegate::peerListSetRowHidden(
++		not_null<PeerListRow*> row,
++		bool hidden) {
++	if (hidden) {
++		_hiddenByOthers.emplace(row->id());
++	} else {
++		_hiddenByOthers.remove(row->id());
++	}
++	PeerListContentDelegateShow::peerListSetRowHidden(
++		row,
++		hidden || (_hides && _hides(row)));
++}
++
++void ListDatesDelegate::peerListRefreshRows() {
++	if (_hides) {
++		const auto count = peerListFullRowsCount();
++		for (auto i = 0; i != count; ++i) {
++			const auto row = peerListRowAt(i);
++			const auto hidden = _hiddenByOthers.contains(row->id())
++				|| _hides(row);
++			if (row->hidden() != hidden) {
++				PeerListContentDelegateShow::peerListSetRowHidden(
++					row,
++					hidden);
++			}
++		}
++	}
++	PeerListContentDelegateShow::peerListRefreshRows();
++	if (const auto pending = base::take(_slicePending)) {
++		if (_sliceDone) {
++			_sliceDone(*pending);
++		}
++	}
++}
++
++void ListDatesDelegate::setDatesFilter(
++		Fn<bool(not_null<PeerListRow*>)> hides,
++		Fn<void(bool)> sliceDone) {
++	_hides = std::move(hides);
++	_sliceDone = std::move(sliceDone);
++}
++
++void ListDatesDelegate::sliceStarted(bool allLoaded) {
++	_slicePending = allLoaded;
++}
++
++void SetupCreditsDates(CreditsDatesDescriptor &&descriptor) {
++	if (!ListDates()) {
++		return;
++	}
++	struct State {
++		DateRange range;
++		bool loading = false;
++		bool allLoaded = false;
++	};
++	const auto container = descriptor.container;
++	const auto delegate = descriptor.delegate;
++	const auto show = descriptor.show;
++	const auto date = descriptor.date;
++	const auto skipRequest = descriptor.skipRequest;
++	const auto requestNext = descriptor.requestNext;
++	const auto state = container->lifetime().make_state<State>();
++	state->allLoaded = descriptor.allLoaded;
++
++	const auto bar = container->insert(
++		std::max(container->count() - 2, 0),
++		object_ptr<DatesBar>(container, true));
++	const auto rowDate = [=](not_null<PeerListRow*> row) {
++		return base::unixtime::serialize(date(row));
++	};
++	const auto step = [=] {
++		if (!state->loading) {
++			return;
++		}
++		const auto count = delegate->peerListFullRowsCount();
++		const auto oldest = count
++			? rowDate(delegate->peerListRowAt(count - 1))
++			: TimeId();
++		if (state->allLoaded
++			|| (count && oldest < state->range.start())) {
++			state->loading = false;
++			bar->setActive(state->range);
++			return;
++		}
++		bar->setLoading(count, oldest);
++		if (!skipRequest()) {
++			requestNext();
++		}
++	};
++	const auto apply = [=](DateRange range) {
++		state->range = range;
++		state->loading = !range.empty();
++		delegate->peerListRefreshRows();
++		if (range.empty()) {
++			bar->setIdle();
++		} else {
++			step();
++		}
++	};
++	delegate->setDatesFilter([=](not_null<PeerListRow*> row) {
++		return !state->range.empty() && !state->range.contains(rowDate(row));
++	}, [=](bool allLoaded) {
++		state->allLoaded = allLoaded;
++		step();
++	});
++	bar->choose = [=] {
++		ChooseDateRange(show, state->range, crl::guard(bar, apply));
++	};
++	bar->cancel = bar->clear = [=] {
++		apply({});
++	};
++}
++
++void CreditsSliceStarted(
++		not_null<PeerListDelegate*> delegate,
++		bool allLoaded) {
++	if (const auto dated = dynamic_cast<ListDatesDelegate*>(delegate.get())) {
++		dated->sliceStarted(allLoaded);
++	}
++}
++
++struct GiftListDates::State {
++	State(
++		not_null<Ui::RpWidget*> parent,
++		not_null<Window::SessionController*> window,
++		not_null<PeerData*> peer,
++		Fn<void()> changed);
++
++	void choose();
++	void apply(DateRange value);
++	void reset();
++	void load();
++	void done(const MTPpayments_SavedStarGifts &result);
++	void applyUpdate(const Data::GiftUpdate &update);
++	void applyUpdate(const Data::GiftsUpdate &update);
++
++	const not_null<Window::SessionController*> window;
++	const not_null<PeerData*> peer;
++	const Fn<void()> changed;
++	MTP::Sender api;
++	DateRange range;
++	std::optional<Info::PeerGifts::Descriptor> descriptor;
++	std::vector<Data::SavedStarGift> items;
++	QString offset;
++	TimeId oldest = 0;
++	mtpRequestId requestId = 0;
++	bool loaded = false;
++	base::unique_qptr<DatesBar> bar;
++	rpl::lifetime lifetime;
++};
++
++GiftListDates::State::State(
++	not_null<Ui::RpWidget*> parent,
++	not_null<Window::SessionController*> window,
++	not_null<PeerData*> peer,
++	Fn<void()> changed)
++: window(window)
++, peer(peer)
++, changed(std::move(changed))
++, api(&peer->session().mtp())
++, bar(base::make_unique_q<DatesBar>(parent, false)) {
++	bar->choose = [=] {
++		choose();
++	};
++	bar->cancel = bar->clear = [=] {
++		apply({});
++	};
++	peer->owner().giftUpdates(
++	) | rpl::on_next([=](const Data::GiftUpdate &update) {
++		applyUpdate(update);
++	}, lifetime);
++	peer->owner().giftsUpdates(
++	) | rpl::on_next([=](const Data::GiftsUpdate &update) {
++		applyUpdate(update);
++	}, lifetime);
++}
++
++void GiftListDates::State::choose() {
++	ChooseDateRange(
++		window->uiShow(),
++		range,
++		crl::guard(bar.get(), [=](DateRange value) { apply(value); }));
++}
++
++void GiftListDates::State::apply(DateRange value) {
++	range = value;
++	reset();
++	if (range.empty()) {
++		bar->setIdle();
++	} else {
++		bar->setActive(range);
++	}
++	changed();
++}
++
++void GiftListDates::State::reset() {
++	api.request(base::take(requestId)).cancel();
++	items.clear();
++	offset = QString();
++	oldest = 0;
++	loaded = false;
++}
++
++void GiftListDates::State::load() {
++	if (requestId || loaded || range.empty() || !descriptor) {
++		return;
++	}
++	const auto filter = descriptor->filter;
++	const auto collectionId = descriptor->collectionId;
++	using Flag = MTPpayments_GetSavedStarGifts::Flag;
++	requestId = api.request(MTPpayments_GetSavedStarGifts(
++		MTP_flags((filter.sortByValue ? Flag::f_sort_by_value : Flag())
++			| (filter.skipLimited ? Flag::f_exclude_unupgradable : Flag())
++			| (filter.skipUpgradable ? Flag::f_exclude_upgradable : Flag())
++			| (filter.skipUnlimited ? Flag::f_exclude_unlimited : Flag())
++			| (filter.skipUnique ? Flag::f_exclude_unique : Flag())
++			| (filter.skipSaved ? Flag::f_exclude_saved : Flag())
++			| (filter.skipUnsaved ? Flag::f_exclude_unsaved : Flag())
++			| (collectionId ? Flag::f_collection_id : Flag())),
++		peer->input(),
++		MTP_int(collectionId),
++		MTP_string(offset),
++		MTP_int(kGiftsPerPage)
++	)).done([=](const MTPpayments_SavedStarGifts &result) {
++		requestId = 0;
++		done(result);
++	}).fail([=] {
++		requestId = 0;
++		loaded = true;
++		bar->setActive(range);
++		changed();
++	}).send();
++	bar->setLoading(int(items.size()), oldest);
++}
++
++void GiftListDates::State::done(const MTPpayments_SavedStarGifts &result) {
++	const auto &data = result.data();
++	const auto owner = &peer->owner();
++	owner->processUsers(data.vusers());
++	owner->processChats(data.vchats());
++
++	const auto &list = data.vgifts().v;
++	auto pageOldest = TimeId();
++	for (const auto &gift : list) {
++		auto parsed = Api::FromTL(peer, gift);
++		if (!parsed) {
++			continue;
++		}
++		if (!parsed->pinned
++			&& parsed->date
++			&& (!pageOldest || parsed->date < pageOldest)) {
++			pageOldest = parsed->date;
++		}
++		items.push_back(std::move(*parsed));
++	}
++	if (pageOldest) {
++		oldest = pageOldest;
++	}
++	const auto next = data.vnext_offset()
++		? qs(*data.vnext_offset())
++		: QString();
++	if (next.isEmpty() || list.isEmpty()) {
++		loaded = true;
++	} else {
++		offset = next;
++		if (!descriptor->filter.sortByValue
++			&& pageOldest
++			&& pageOldest < range.start()) {
++			loaded = true;
++		}
++	}
++	if (loaded) {
++		bar->setActive(range);
++	}
++	changed();
++}
++
++void GiftListDates::State::applyUpdate(const Data::GiftUpdate &update) {
++	const auto i = ranges::find_if(items, [&](const Data::SavedStarGift &gift) {
++		return update.id
++			? (gift.manageId == update.id)
++			: (gift.info.unique && gift.info.unique->slug == update.slug);
++	});
++	if (i == end(items)) {
++		return;
++	}
++	using Action = Data::GiftUpdate::Action;
++	switch (update.action) {
++	case Action::Convert:
++	case Action::Transfer:
++	case Action::Delete: items.erase(i); break;
++	case Action::Save: i->hidden = false; break;
++	case Action::Unsave: i->hidden = true; break;
++	case Action::Pin: i->pinned = true; break;
++	case Action::Unpin: i->pinned = false; break;
++	default: return;
++	}
++	if (!range.empty()) {
++		changed();
++	}
++}
++
++void GiftListDates::State::applyUpdate(const Data::GiftsUpdate &update) {
++	if (update.peer != peer) {
++		return;
++	}
++	const auto id = update.collectionId;
++	for (auto &gift : items) {
++		auto &list = gift.collectionIds;
++		if (ranges::contains(update.added, gift.manageId)) {
++			if (!ranges::contains(list, id)) {
++				list.push_back(id);
++			}
++		} else if (ranges::contains(update.removed, gift.manageId)) {
++			list.erase(ranges::remove(list, id), end(list));
++		}
++	}
++}
++
++GiftListDates::GiftListDates(
++	not_null<Ui::RpWidget*> parent,
++	not_null<Window::SessionController*> window,
++	not_null<PeerData*> peer,
++	Fn<void()> changed)
++: _state(std::make_unique<State>(
++	parent,
++	window,
++	peer,
++	std::move(changed))) {
++}
++
++GiftListDates::~GiftListDates() = default;
++
++bool GiftListDates::active() const {
++	return !_state->range.empty();
++}
++
++int GiftListDates::resizeGetHeight(int width, int top) {
++	const auto bar = _state->bar.get();
++	bar->resizeToWidth(width);
++	bar->moveToLeft(0, top);
++	return bar->isHidden() ? 0 : bar->height();
++}
++
++std::vector<Data::SavedStarGift> GiftListDates::found(
++		const Info::PeerGifts::Descriptor &descriptor) {
++	const auto state = _state.get();
++	if (!state->descriptor || *state->descriptor != descriptor) {
++		state->reset();
++		state->descriptor = descriptor;
++	}
++	state->load();
++	return state->items;
++}
++
++void GiftListDates::filter(std::vector<Data::SavedStarGift> &list) const {
++	const auto range = _state->range;
++	if (range.empty()) {
++		return;
++	}
++	list.erase(ranges::remove_if(list, [&](const Data::SavedStarGift &gift) {
++		return !range.contains(gift.date);
++	}), end(list));
++}
++
++void GiftListDates::fillMenu(const Ui::Menu::MenuCallback &addAction) {
++	const auto state = _state.get();
++	addAction(Lower(u"Date range"_q), [=] {
++		state->choose();
++	}, &st::menuIconSchedule);
++}
++
++std::unique_ptr<Ui::RpWidget> GiftListDates::createAbout(
++		not_null<Ui::RpWidget*> parent,
++		bool empty) const {
++	if (!empty || _state->requestId) {
++		return nullptr;
++	}
++	auto result = std::make_unique<Ui::FlatLabel>(
++		parent,
++		Lower(u"No gifts in this date range."_q),
++		st::giftListAbout);
++	result->show();
++	return result;
++}
++
++std::unique_ptr<GiftListDates> MakeGiftListDates(
++		not_null<Ui::RpWidget*> parent,
++		not_null<Window::SessionController*> window,
++		not_null<PeerData*> peer,
++		Fn<void()> changed) {
++	return ListDates()
++		? std::make_unique<GiftListDates>(
++			parent,
++			window,
++			peer,
++			std::move(changed))
++		: nullptr;
++}
++
++std::pair<TimeId, TimeId> SharedMediaDates(
++		not_null<PeerData*> peer,
++		MsgId topicRootId,
++		PeerId monoforumPeerId,
++		Storage::SharedMediaType type) {
++	if (MediaRanges().empty()) {
++		return {};
++	}
++	const auto range = LookupMedia({
++		.session = &peer->session(),
++		.peerId = peer->id,
++		.topicRootId = topicRootId,
++		.monoforumPeerId = monoforumPeerId,
++		.type = type,
++	});
++	return range.empty()
++		? std::pair<TimeId, TimeId>()
++		: std::pair<TimeId, TimeId>(range.start(), range.end() - 1);
++}
++
++rpl::producer<> SharedMediaDatesChanges(
++		not_null<Info::AbstractController*> controller) {
++	const auto key = MediaKeyFor(controller);
++	if (!key) {
++		return rpl::never<>();
++	}
++	return MediaChanges().events(
++	) | rpl::filter([=](const MediaKey &changed) {
++		return (changed == *key);
++	}) | rpl::to_empty;
++}
++
++void SetupSharedMediaDates(
++		not_null<Ui::RpWidget*> widget,
++		not_null<Info::AbstractController*> controller) {
++	if (!ListDates()) {
++		return;
++	}
++	const auto key = MediaKeyFor(controller);
++	if (!key) {
++		return;
++	}
++	const auto bar = Ui::CreateChild<DatesBar>(widget.get(), false);
++	const auto place = [=] {
++		const auto range = LookupMedia(*key);
++		if (range.empty()) {
++			bar->setIdle();
++			return;
++		}
++		bar->setActive(range);
++		const auto width = std::min(bar->naturalWidth(), widget->width());
++		bar->resizeToWidth(width);
++		bar->moveToLeft(
++			(widget->width() - width) / 2,
++			widget->height() - bar->height());
++		bar->raise();
++	};
++	widget->sizeValue(
++	) | rpl::on_next(place, bar->lifetime());
++	MediaChanges().events(
++	) | rpl::filter([=](const MediaKey &changed) {
++		return (changed == *key);
++	}) | rpl::on_next(place, bar->lifetime());
++
++	bar->choose = [=] {
++		ChooseMediaRange(widget, controller, *key);
++	};
++	const auto migratedId = controller->migratedPeerId();
++	bar->clear = [=] {
++		SetMediaRange(*key, migratedId, {});
++	};
++	widget->lifetime().add([
++			key = *key,
++			migratedId,
++			weak = base::make_weak(key->session)] {
++		crl::on_main([=] {
++			if (weak && !LookupMedia(key).empty()) {
++				SetMediaRange(key, migratedId, {});
++			}
++		});
++	});
++}
++
++void FillSharedMediaDatesMenu(
++		not_null<Ui::RpWidget*> widget,
++		not_null<Info::AbstractController*> controller,
++		const Ui::Menu::MenuCallback &addAction) {
++	if (!ListDates()) {
++		return;
++	}
++	const auto key = MediaKeyFor(controller);
++	if (!key) {
++		return;
++	}
++	addAction(Lower(u"Date range"_q), [=] {
++		ChooseMediaRange(widget, controller, *key);
++	}, &st::menuIconSchedule);
++}
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_list_dates.h b/Telegram/SourceFiles/tele/tele_list_dates.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..a08967625cbb615c7a7a343105763e912f904952
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_list_dates.h
+@@ -0,0 +1,119 @@
++#pragma once
++
++#include "boxes/peer_list_box.h"
++
++namespace Data {
++struct SavedStarGift;
++} // namespace Data
++
++namespace Info {
++class AbstractController;
++} // namespace Info
++
++namespace Info::PeerGifts {
++struct Descriptor;
++} // namespace Info::PeerGifts
++
++namespace Storage {
++enum class SharedMediaType : signed char;
++} // namespace Storage
++
++namespace Ui {
++class RpWidget;
++class VerticalLayout;
++} // namespace Ui
++
++namespace Ui::Menu {
++struct MenuCallback;
++} // namespace Ui::Menu
++
++namespace Window {
++class SessionController;
++} // namespace Window
++
++namespace Tele {
++
++class ListDatesDelegate final : public PeerListContentDelegateShow {
++public:
++	using PeerListContentDelegateShow::PeerListContentDelegateShow;
++
++	void peerListSetRowHidden(
++		not_null<PeerListRow*> row,
++		bool hidden) override;
++	void peerListRefreshRows() override;
++
++	void setDatesFilter(
++		Fn<bool(not_null<PeerListRow*>)> hides,
++		Fn<void(bool)> sliceDone);
++	void sliceStarted(bool allLoaded);
++
++private:
++	base::flat_set<PeerListRowId> _hiddenByOthers;
++	Fn<bool(not_null<PeerListRow*>)> _hides;
++	Fn<void(bool)> _sliceDone;
++	std::optional<bool> _slicePending;
++
++};
++
++struct CreditsDatesDescriptor {
++	not_null<Ui::VerticalLayout*> container;
++	not_null<ListDatesDelegate*> delegate;
++	std::shared_ptr<Main::SessionShow> show;
++	Fn<QDateTime(not_null<PeerListRow*>)> date;
++	Fn<bool()> skipRequest;
++	Fn<void()> requestNext;
++	bool allLoaded = false;
++};
++
++void SetupCreditsDates(CreditsDatesDescriptor &&descriptor);
++void CreditsSliceStarted(
++	not_null<PeerListDelegate*> delegate,
++	bool allLoaded);
++
++class GiftListDates final {
++public:
++	GiftListDates(
++		not_null<Ui::RpWidget*> parent,
++		not_null<Window::SessionController*> window,
++		not_null<PeerData*> peer,
++		Fn<void()> changed);
++	~GiftListDates();
++
++	[[nodiscard]] bool active() const;
++	[[nodiscard]] int resizeGetHeight(int width, int top);
++	[[nodiscard]] std::vector<Data::SavedStarGift> found(
++		const Info::PeerGifts::Descriptor &descriptor);
++	void filter(std::vector<Data::SavedStarGift> &list) const;
++	void fillMenu(const Ui::Menu::MenuCallback &addAction);
++	[[nodiscard]] std::unique_ptr<Ui::RpWidget> createAbout(
++		not_null<Ui::RpWidget*> parent,
++		bool empty) const;
++
++private:
++	struct State;
++	const std::unique_ptr<State> _state;
++
++};
++
++[[nodiscard]] std::unique_ptr<GiftListDates> MakeGiftListDates(
++	not_null<Ui::RpWidget*> parent,
++	not_null<Window::SessionController*> window,
++	not_null<PeerData*> peer,
++	Fn<void()> changed);
++
++[[nodiscard]] std::pair<TimeId, TimeId> SharedMediaDates(
++	not_null<PeerData*> peer,
++	MsgId topicRootId,
++	PeerId monoforumPeerId,
++	Storage::SharedMediaType type);
++[[nodiscard]] rpl::producer<> SharedMediaDatesChanges(
++	not_null<Info::AbstractController*> controller);
++void SetupSharedMediaDates(
++	not_null<Ui::RpWidget*> widget,
++	not_null<Info::AbstractController*> controller);
++void FillSharedMediaDatesMenu(
++	not_null<Ui::RpWidget*> widget,
++	not_null<Info::AbstractController*> controller,
++	const Ui::Menu::MenuCallback &addAction);
++
++} // namespace Tele
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index 9ec7c72080a38838234a9ca904b98d2ab27a079f..b8c9648e04f270cda173fb5466a7b39f13478db7 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -163,6 +163,7 @@ const char kOptionLocalFolders[] = "tele-local-folders";
+ const char kOptionUnsortedFolder[] = "tele-unsorted-folder";
+ const char kOptionSelectChats[] = "tele-select-chats";
+ const char kOptionFullChatPreview[] = "tele-full-chat-preview";
++const char kOptionListDates[] = "tele-list-dates";
+ const char kOptionBookmarks[] = "tele-bookmarks";
+ const char kOptionReturnPoint[] = "tele-return-point";
+ const char kOptionNoGestures[] = "tele-no-gestures";
+@@ -1149,6 +1150,13 @@ base::options::toggle FullChatPreviewOption({
+ 		"leaving messages unread.",
+ });
+ 
++base::options::toggle ListDatesOption({
++	.id = kOptionListDates,
++	.name = "Date filter in long lists",
++	.description = "Star and TON transactions, shared media and profile "
++		"gifts.",
++});
++
+ base::options::toggle BookmarksOption({
+ 	.id = kOptionBookmarks,
+ 	.name = "Message bookmarks",
+@@ -2556,6 +2564,10 @@ bool FullChatPreview() {
+ 	return FullChatPreviewOption.value();
+ }
+ 
++bool ListDates() {
++	return ListDatesOption.value();
++}
++
+ bool MessageBookmarks() {
+ 	return BookmarksOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index bb5f171e272769b4a1af20a54fb1ecf9959c3fd0..57b04d417f1a42fd0407647b0848ad06b0d13196 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -158,6 +158,7 @@ extern const char kOptionLocalFolders[];
+ extern const char kOptionUnsortedFolder[];
+ extern const char kOptionSelectChats[];
+ extern const char kOptionFullChatPreview[];
++extern const char kOptionListDates[];
+ extern const char kOptionBookmarks[];
+ extern const char kOptionReturnPoint[];
+ extern const char kOptionNoGestures[];
+@@ -428,6 +429,7 @@ void SetFieldHeight(int height);
+ [[nodiscard]] bool SelectChats();
+ [[nodiscard]] rpl::producer<bool> SelectChatsValue();
+ [[nodiscard]] bool FullChatPreview();
++[[nodiscard]] bool ListDates();
+ [[nodiscard]] bool MessageBookmarks();
+ [[nodiscard]] rpl::producer<> MessageBookmarksChanges();
+ [[nodiscard]] bool ReturnPoint();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 9bee3e8c6a8336bdf467451cab51b940d2a47be5..4765cae2f0cc15b44d266175c0a0b38494a91ffd 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -133,6 +133,7 @@ struct Spec {
+ 		Toggle(kOptionUnsortedFolder),
+ 		Toggle(kOptionSelectChats),
+ 		Toggle(kOptionFullChatPreview),
++		Toggle(kOptionListDates),
+ 		Toggle(kOptionStaticUserpicsChats),
+ 		Toggle(kOptionHideMentionsButton),
+ 		Toggle(kOptionHideReactionsButton),
