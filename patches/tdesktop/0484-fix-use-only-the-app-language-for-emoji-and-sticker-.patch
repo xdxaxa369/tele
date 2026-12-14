@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 20:21:53 +0100
+Subject: [PATCH] fix: use only the app language for emoji and sticker searches
+ with reduced details
+
+---
+ Telegram/SourceFiles/chat_helpers/emoji_keywords.cpp       | 4 ++++
+ Telegram/SourceFiles/chat_helpers/stickers_list_widget.cpp | 4 ++++
+ Telegram/SourceFiles/tele/tele_session_details.cpp         | 5 +++++
+ Telegram/SourceFiles/tele/tele_session_details.h           | 1 +
+ 4 files changed, 14 insertions(+)
+
+diff --git a/Telegram/SourceFiles/chat_helpers/emoji_keywords.cpp b/Telegram/SourceFiles/chat_helpers/emoji_keywords.cpp
+index 9d12dbd25e226c04cc9406ddb324bb916fc0fa4c..4ec7a9d6d5fcb9bc3bd5b7610d3c1ec6844afc90 100644
+--- a/Telegram/SourceFiles/chat_helpers/emoji_keywords.cpp
++++ b/Telegram/SourceFiles/chat_helpers/emoji_keywords.cpp
+@@ -17,6 +17,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "lang/lang_keys.h"
+ #include "main/main_domain.h"
+ #include "main/main_session.h"
++#include "tele/tele_session_details.h"
+ #include "ui/emoji_config.h"
+ 
+ #include <QtGui/QGuiApplication>
+@@ -562,6 +563,9 @@ std::vector<QString> EmojiKeywords::languages() {
+ 	if (!_api) {
+ 		return {};
+ 	}
++	if (Tele::ReducedSessionDetails()) {
++		return { Tele::SessionCloudLanguage() };
++	}
+ 	refreshInputLanguages();
+ 
+ 	auto result = std::vector<QString>();
+diff --git a/Telegram/SourceFiles/chat_helpers/stickers_list_widget.cpp b/Telegram/SourceFiles/chat_helpers/stickers_list_widget.cpp
+index 995a448539f4808f6cdfd8975649e9d1448a7cfc..c600a33eba2d1c4fd4764f0a2fcfa38f9ed195a4 100644
+--- a/Telegram/SourceFiles/chat_helpers/stickers_list_widget.cpp
++++ b/Telegram/SourceFiles/chat_helpers/stickers_list_widget.cpp
+@@ -56,6 +56,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/power_saving.h"
+ #include "ui/ui_utility.h"
+ #include "window/window_session_controller.h" // GifPauseReason.
++#include "tele/tele_session_details.h"
+ #include "tele/tele_sticker_zip.h"
+ #include "tele/tele_pin_sets.h"
+ #include "tele/tele_confirm_send.h"
+@@ -74,6 +75,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ namespace ChatHelpers {
+ 
+ [[nodiscard]] QVector<MTPstring> SearchStickersLangCodes() {
++	if (Tele::ReducedSessionDetails()) {
++		return { MTP_string(Tele::SessionCloudLanguage()) };
++	}
+ 	auto result = QVector<MTPstring>();
+ 	if (const auto method = QGuiApplication::inputMethod()) {
+ 		for (const auto &lang : method->locale().uiLanguages()) {
+diff --git a/Telegram/SourceFiles/tele/tele_session_details.cpp b/Telegram/SourceFiles/tele/tele_session_details.cpp
+index 8c63b6ba484aeb4da7ad1a56cddd9a699b23f4d0..6a87464037345a8bcf159578a1a30481d3ee60ee 100644
+--- a/Telegram/SourceFiles/tele/tele_session_details.cpp
++++ b/Telegram/SourceFiles/tele/tele_session_details.cpp
+@@ -1,6 +1,7 @@
+ #include "tele/tele_session_details.h"
+ 
+ #include "base/platform/base_platform_info.h"
++#include "lang/lang_instance.h"
+ #include "tele/tele_options.h"
+ 
+ #include <QtCore/QString>
+@@ -13,6 +14,10 @@ bool ReducedSessionDetails() {
+ 	return reduced;
+ }
+ 
++QString SessionCloudLanguage() {
++	return Lang::GetInstance().cloudLangCode(Lang::Pack::Current);
++}
++
+ QString SessionSystemVersion() {
+ 	static const auto hideVersion = HideSystemVersion();
+ 	if (!ReducedSessionDetails() && !hideVersion) {
+diff --git a/Telegram/SourceFiles/tele/tele_session_details.h b/Telegram/SourceFiles/tele/tele_session_details.h
+index b0c11696d3326bae3cbb30870b4c5ac0022f7208..637e918a50e58266fb260b090441e6dfcfa10e4b 100644
+--- a/Telegram/SourceFiles/tele/tele_session_details.h
++++ b/Telegram/SourceFiles/tele/tele_session_details.h
+@@ -5,6 +5,7 @@ class QString;
+ namespace Tele {
+ 
+ [[nodiscard]] bool ReducedSessionDetails();
++[[nodiscard]] QString SessionCloudLanguage();
+ [[nodiscard]] QString SessionSystemVersion();
+ 
+ }

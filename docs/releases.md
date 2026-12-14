@@ -1,8 +1,19 @@
 # releases
 
-all 502 patches, newest release first. [features](features.md) groups them by settings page.
+all 510 patches, newest release first. [features](features.md) groups them by settings page.
 
-### QT (Quantum-Tele) unreleased
+### QT (Quantum-Tele) v7.5.3.4
+
+Turn on **QT → Privacy → Offline translation**. Open **Language packs → Set up** and save the script. Run it once with Python 3.12 from the download folder. Setup downloads the engine and language detector outside QT’s proxy.
+
+- Windows — `py -3.12 -I QT-translate.py`
+- Linux and macOS — `python3.12 -I QT-translate.py`
+
+Choose a language in **Language packs** to see the size and download it. Each of the 38 packs works both ways with English. Translation between two other languages can go through English, which may affect wording. Existing Russian packs still work.
+
+Translation stays on your device. Missing packs stop translation. For decrypted messages, choose **Translate offline**. Regular cloud drafts still sync.
+
+QT asks before a Mini App reads the clipboard or an online service sees a calculation or Telegram object. Decrypted copies are blocked from Mini App clipboard requests and clear after one minute or on lock.
 
 On Windows x64, Linux x64 and macOS 10.15 or later, open **Settings → Advanced → Connection type → Use Tor**. Download the [Tor Expert Bundle](https://download.torproject.org/tor/) or choose the official 16.0.4 archive for your platform. QT checks the archive against a pinned SHA-256 digest before each launch. The first download uses your current connection. Choose a local archive to skip that request.
 
@@ -12,9 +23,22 @@ Telegram can still identify your account. External browsers and other programs u
 
 | # | what it does | where to toggle |
 |---|---|---|
+| [486](../patches/tdesktop/0486-feat-ask-before-sharing-clipboard-text-or-using-calc.patch) | ask before a Mini App reads the clipboard or a calculation or Telegram object goes to an external service | with Mini Apps, Calcmula or View as TL |
+| [485](../patches/tdesktop/0485-feat-protect-decrypted-copies-and-clear-them-after-o.patch) | block Mini App requests for protected copies and clear decrypted text from the clipboard after a minute or on lock | with encrypted messages |
+| [484](../patches/tdesktop/0484-fix-use-only-the-app-language-for-emoji-and-sticker-.patch) | use only the app language for emoji and sticker searches | QT → privacy → devices → reduce connection details, off |
+| [483](../patches/tdesktop/0483-feat-download-offline-translation-packs-for-38-langu.patch) | search and download 38 two-way language packs for offline translation | QT → privacy → translation → language packs, with 480 |
+| [482](../patches/tdesktop/0482-fix-group-encryption-controls-in-privacy-and-simplif.patch) | manage keys, protected chats and forwarding together and compare fingerprints in groups | QT → privacy → encryption |
+| [481](../patches/tdesktop/0481-fix-keep-tor-sessions-connected-and-show-telegram-la.patch) | keep healthy Tor sessions open during network changes, load fewer messages initially and show Telegram latency in proxy settings | with 476 |
+| [480](../patches/tdesktop/0480-feat-translate-english-and-russian-on-device-with-op.patch) | translate English and Russian locally with formatting and custom emoji | QT → privacy → translation → offline translation, off |
+| [479](../patches/tdesktop/0479-fix-reopen-the-same-visible-window-and-profile-after.patch) | reopen the same profile in a visible window after restarting QT on Windows | always on |
+
+### QT (Quantum-Tele) v7.5.3.3
+
+| # | what it does | where to toggle |
+|---|---|---|
 | [478](../patches/tdesktop/0478-feat-support-tor-on-intel-and-apple-silicon-macs.patch) | use the matching Tor bundle on Intel and Apple silicon Macs and block weather location requests while Tor is on | with 476 |
 | [477](../patches/tdesktop/0477-fix-keep-the-current-profile-and-privacy-flags-on-ma.patch) | keep the selected profile and network privacy flags when QT restarts on macOS | always on |
-| [476](../patches/tdesktop/0476-feat-add-optional-tor-routing-to-proxy-settings.patch) | route messages and media for all accounts through Tor and block calls, live streams and web apps | QT → privacy → devices → use Tor, off, needs a restart |
+| [476](../patches/tdesktop/0476-feat-add-optional-tor-routing-to-proxy-settings.patch) | route messages and media for all accounts through Tor and block calls, live streams and web apps | QT → privacy → connection → use Tor, off, needs a restart |
 | [1024](../patches/Telegram/lib_webview/0001-feat-block-embedded-browsers-in-tor-mode.patch) | prevent embedded browsers from opening outside Tor | with 476 |
 | [475](../patches/tdesktop/0475-fix-copy-decrypted-text-and-selections-across-encryp.patch) | copy a whole decrypted bubble or just the highlighted text, even across encrypted parts | with 435 |
 
@@ -35,8 +59,8 @@ Earlier rows describe the original patches. QT disables their diagnostic histori
 | [466](../patches/tdesktop/0466-fix-remove-tele-support-links-and-use-bundled-releas.patch) | use bundled release notes and remove Tele support links | always on |
 | [467](../patches/tdesktop/0467-fix-remove-remote-verification-badges-usernames-and-.patch) | disconnect the Tele badge and notice service | always on |
 | [468](../patches/tdesktop/0468-feat-reduce-device-and-time-zone-details-sent-at-con.patch) | send a generic desktop name, OS family and app language without the time zone or CPU type | QT → privacy → devices → reduce connection details, off, needs a restart |
-| [469](../patches/tdesktop/0469-feat-hide-your-ip-from-the-other-person-in-private-c.patch) | use relays for new private calls and stop the call if a relay is unavailable | QT → privacy → devices → hide IP in private calls, off |
-| [470](../patches/tdesktop/0470-feat-require-an-explicit-proxy-for-telegram-messages.patch) | keep Telegram messaging offline unless a selected proxy has an IP address | QT → privacy → devices → require a proxy for Telegram messages, off, needs a restart |
+| [469](../patches/tdesktop/0469-feat-hide-your-ip-from-the-other-person-in-private-c.patch) | use relays for new private calls and stop the call if a relay is unavailable | QT → privacy → connection → hide IP in private calls, off |
+| [470](../patches/tdesktop/0470-feat-require-an-explicit-proxy-for-telegram-messages.patch) | keep Telegram messaging offline unless a selected proxy has an IP address | QT → privacy → connection → require proxy for messages, off, needs a restart |
 | [471](../patches/tdesktop/0471-fix-silence-helper-and-passkey-errors-and-remove-the.patch) | silence helper and passkey diagnostics and remove the crash upload address | always on |
 | [472](../patches/tdesktop/0472-fix-keep-isolated-test-profiles-from-changing-window.patch) | keep Windows shortcuts unchanged for isolated profiles that skip URL registration | always on |
 | [473](../patches/tdesktop/0473-fix-translate-privacy-search-terms-and-update-errors.patch) | translate privacy search terms and updater errors in Russian and Ukrainian | always on |
@@ -92,7 +116,7 @@ Telegram Desktop 7.5.2 now includes Tele’s fix for wrapped text in tables.
 
 | # | what it does | where to toggle |
 |---|---|---|
-| [435](../patches/tdesktop/0435-feat-encrypt-private-messages-and-files.patch) | encrypt messages and files in private chats and saved messages, with verified keys, local search and password-protected backups | QT → debug → encrypted messages (experimental), off |
+| [435](../patches/tdesktop/0435-feat-encrypt-private-messages-and-files.patch) | encrypt messages and files in private chats and saved messages, with verified keys, local search and password-protected backups | QT → privacy → encryption → encrypted messages (experimental), off |
 | [436](../patches/tdesktop/0436-feat-run-quantum-tele-alongside-existing-windows-cli.patch) | run QT alongside other Windows clients with its own shortcuts, notifications, link handler and manual updates | always on |
 | [437](../patches/tdesktop/0437-feat-simplify-encryption-setup-and-key-backups.patch) | shorter encryption dialogs, fingerprint verification and direct password-protected key backup and restore | chat → ⋯ → encryption |
 | [464](../patches/tdesktop/0464-fix-keep-manually-deleted-messages-until-their-auto-.patch) | add local retention for messages in timed chats, extended by patch 465 | QT → messages → keep deleted messages |

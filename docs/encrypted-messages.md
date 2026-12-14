@@ -8,11 +8,11 @@ Quit Tele Sealed and back up your encryption keys. Extract QT into a new folder.
 
 ## using it
 
-1. Set a local app passcode, then enable **Settings → QT → Debug → Encrypted messages (experimental)**.
+1. Set a local app passcode, then enable **Settings → QT → Privacy → Encryption → Encrypted messages (experimental)**.
 2. Open a private chat's **⋮ → encryption → encryption keys**. On a new device, restore an existing encrypted backup before creating a new device key.
-3. Copy only the public key. For another person, use **verify encryption key**, paste their public key, and compare the displayed fingerprint in person or through another trusted channel. Check the confirmation only after comparing it. Saved Messages uses your own key and needs no contact verification.
-4. Choose **encryption → enable automatic encryption** in that chat's menu. New supported text, file and photo sends from the normal composer are encrypted before the normal Telegram transport. Turning this off requires a separate confirmation that future messages will be readable to Telegram.
-5. Authenticated text is decrypted locally as it becomes visible. A native lock beside the message date appears only after successful authentication with the expected key and context. Ordinary readable messages in the same chat do not receive the lock. Right-click a decrypted bubble and choose **Copy decrypted text** to copy the whole message, including all merged parts. To copy a passage, highlight it and use **Copy selected text** or the usual copy shortcut. These actions put readable text on the system clipboard, where clipboard history may keep it. Ordinary whole-message copy, drag and export keep the ciphertext.
+3. Copy only the public key. For another person, use **Verify public key**, paste their public key, and compare the displayed fingerprint in person or through another trusted channel. Check the confirmation only after comparing it. Saved Messages uses your own key and needs no contact verification.
+4. Choose **Encryption → Turn on auto-encryption** in that chat's menu. New supported text, file and photo sends from the normal composer are encrypted before the normal Telegram transport. Turning this off requires a separate confirmation that future messages will be readable to Telegram.
+5. Authenticated text is decrypted locally as it becomes visible. A native lock beside the message date appears only after successful authentication with the expected key and context. Ordinary readable messages in the same chat do not receive the lock. Right-click a decrypted bubble and choose **Copy decrypted text** to copy the whole message, including all merged parts. To copy a passage, highlight it and use **Copy selected text** or the usual copy shortcut. QT clears a protected copy after 60 seconds or when it locks, provided you have not copied something else. QT asks Windows to exclude it from clipboard history and cloud sync. Other apps can still read it. The manual decryption dialog copies the whole message. Ordinary whole-message copy, drag and export keep the ciphertext.
 
 New encrypted text appears as an expandable quote in Telegram clients that support it. Tap the quote to see the full ciphertext. QT can decrypt both older messages and these quotes with the same keys.
 
@@ -24,7 +24,7 @@ Choosing a sticker from the picker asks permission to send stickers without encr
 
 ### Forwarding into an encrypted chat
 
-Choose a default under **Settings → QT → Debug → Forwarding into encrypted chats**.
+Choose a default under **Settings → QT → Privacy → Encryption → Forwarding**.
 
 | Option | What the recipient sees |
 |---|---|
@@ -37,7 +37,7 @@ The source details identify the chat you copied from and are supplied by the per
 
 Automatic mode is account- and chat-specific and binds the selected identity and verified contact key. Missing, changed or unavailable keys block sending. Disabling the experimental master option also blocks already configured chats; explicitly turn off automatic encryption for a chat to return it to ordinary sending. The default empty configuration leaves ordinary Telegram behavior unchanged. Automatic-chat selections are local settings and are excluded from settings import/export.
 
-Protected drafts stay only in memory and are discarded on lock, account switch, mode removal or exit. New local/cloud draft serialization, compose scripts, inline queries, remote previews, translation and calculator requests are blocked for protected compose fields. Activation clears the ordinary cloud draft and removes the native persisted draft files; a failed cloud clear is reported. It cannot undo a draft already seen by Telegram, remove independently saved content or control another client.
+Protected drafts stay only in memory and are discarded on lock, account switch, mode removal or exit. New local/cloud draft serialization, compose scripts, inline queries, remote previews, online translation and calculator requests are blocked for protected compose fields. Activation clears the ordinary cloud draft and removes the native persisted draft files; a failed cloud clear is reported. It cannot undo a draft already seen by Telegram, remove independently saved content or control another client.
 
 The legacy plaintext text cache holds at most 64 messages and 128 KiB; the rich-text group cache has a separate 128 KiB bound. Six CPU decryption jobs are available: three reserved for normal viewing and three shared by viewing and search. Normal viewing uses the reserved slots first and can use all six when search is idle. Search cannot use the reserved slots. Only visible eligible messages are scheduled automatically; multipart messages can inspect up to 128 loaded neighbors to authenticate the complete group. Opening a chat does not scan its full history. Lock, logout, account switch, key changes, and option changes invalidate pending results and clear the local plaintext display/cache. The canonical history model remains ciphertext. Qt/OS allocations can retain copies; this is not a forensic-erasure guarantee.
 
@@ -60,6 +60,10 @@ Only visible eligible photos are scheduled, with one download/decryption pipelin
 The payload, including its filename and framing, is limited to 16 MiB. The encrypted upload can be roughly twice that size because it includes a sender copy and a recipient copy. Downloads may use a temporary file containing ciphertext only.
 
 **Remove metadata from photos** is checked in the send dialog. Supported photos are decoded with orientation applied, then written as a fresh PNG containing pixel data. EXIF, GPS, ICC, text and resolution chunks are omitted, and the inner filename becomes `photo.png`. Unsupported images, images reported as multiframe, excessive decoded sizes and oversized output fail before uploading. Frame recognition depends on the installed Qt image reader. The picture can still reveal location, identity, watermarks or other information in its pixels. Clear the checkbox to send videos, documents or other files with their internal metadata encrypted rather than sanitized. Saving a decrypted file deliberately creates plaintext on disk.
+
+## offline translation
+
+[Install language packs](releases.md) and enable **QT → Privacy → Offline translation**. Right-click decrypted text and choose **Translate offline**. The option appears only when copying is allowed. With **Translate before sending** enabled, you can also translate protected drafts locally. QT keeps formatting and custom emoji, but translating each formatted span separately can affect phrasing.
 
 ## keys and backups
 

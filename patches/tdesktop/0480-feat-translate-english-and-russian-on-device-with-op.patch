@@ -1,0 +1,2122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 16:41:06 +0100
+Subject: [PATCH] feat: translate english and russian on device with optional
+ language packs
+
+---
+ Telegram/CMakeLists.txt                       |   7 +
+ Telegram/Resources/qrc/telegram/telegram.qrc  |   2 +
+ Telegram/Resources/tele/translate/setup.py    | 150 ++++++++
+ Telegram/Resources/tele/translate/worker.py   | 239 ++++++++++++
+ Telegram/Resources/tele/translations/ru.json  |  11 +
+ Telegram/Resources/tele/translations/uk.json  |  11 +
+ Telegram/SourceFiles/api/api_transcribes.cpp  |   7 +-
+ .../boxes/peers/edit_bot_info_box.cpp         |   2 +-
+ Telegram/SourceFiles/boxes/translate_box.cpp  |   5 +-
+ Telegram/SourceFiles/core/application.cpp     |   1 +
+ Telegram/SourceFiles/data/data_peer.cpp       |   4 +
+ .../dialogs/dialogs_news_translate.cpp        |   7 +-
+ .../view/history_view_translate_tracker.cpp   |   2 +
+ .../SourceFiles/lang/translate_provider.cpp   |   3 +
+ .../media_view_recognition_translation.cpp    |   3 +
+ Telegram/SourceFiles/mtproto/mtp_instance.cpp |   4 +-
+ Telegram/SourceFiles/mtproto/session.cpp      |   4 +-
+ .../SourceFiles/mtproto/session_private.cpp   |   2 +
+ .../SourceFiles/settings/settings_tele.cpp    |  14 +
+ .../tele/scripting/tele_script_ai.cpp         |   9 +-
+ Telegram/SourceFiles/tele/tele_options.cpp    |  22 ++
+ Telegram/SourceFiles/tele/tele_options.h      |   3 +
+ Telegram/SourceFiles/tele/tele_sealed.cpp     |   9 +
+ .../SourceFiles/tele/tele_sealed_view.cpp     |  15 +
+ Telegram/SourceFiles/tele/tele_sealed_view.h  |   3 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |   1 +
+ .../SourceFiles/tele/tele_translate_local.cpp | 356 ++++++++++++++++++
+ .../SourceFiles/tele/tele_translate_local.h   |  35 ++
+ .../SourceFiles/tele/tele_translate_out.cpp   |  30 +-
+ .../SourceFiles/tele/tele_translate_test.cpp  |  85 +++++
+ .../SourceFiles/tele/tele_translate_test.h    |   9 +
+ .../SourceFiles/tele/tele_translate_text.cpp  | 130 +++++++
+ .../SourceFiles/tele/tele_translate_text.h    |  23 ++
+ .../tele/tele_translation_guard.cpp           |  75 ++++
+ .../SourceFiles/tele/tele_translation_guard.h |  25 ++
+ .../tele/tele_translation_policy.h            |  62 +++
+ .../SourceFiles/tests/test_core_settings.cc   |   2 +
+ Telegram/cmake/test_core_settings.cmake       |   2 +
+ 38 files changed, 1363 insertions(+), 11 deletions(-)
+ create mode 100644 Telegram/Resources/tele/translate/setup.py
+ create mode 100644 Telegram/Resources/tele/translate/worker.py
+ create mode 100644 Telegram/SourceFiles/tele/tele_translate_local.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_translate_local.h
+ create mode 100644 Telegram/SourceFiles/tele/tele_translate_test.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_translate_test.h
+ create mode 100644 Telegram/SourceFiles/tele/tele_translate_text.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_translate_text.h
+ create mode 100644 Telegram/SourceFiles/tele/tele_translation_guard.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_translation_guard.h
+ create mode 100644 Telegram/SourceFiles/tele/tele_translation_policy.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 8e20064476e573cabede43e29652a287b7966eb8..6dc94ecb9dbbc846faa2ffc3bd88cef0757a8b27 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3660,6 +3660,13 @@ PRIVATE
+     tele/tele_title_template.h
+     tele/tele_tl_runtime.cpp
+     tele/tele_tl_runtime.h
++    tele/tele_translation_guard.cpp
++    tele/tele_translation_guard.h
++    tele/tele_translation_policy.h
++    tele/tele_translate_local.cpp
++    tele/tele_translate_local.h
++    tele/tele_translate_text.cpp
++    tele/tele_translate_text.h
+     tele/tele_translate_out.cpp
+     tele/tele_translate_out.h
+     tele/tele_ton_links.cpp
+diff --git a/Telegram/Resources/qrc/telegram/telegram.qrc b/Telegram/Resources/qrc/telegram/telegram.qrc
+index 12d43d18f01db6887c90706b08c9e3d45c80a259..5976676ded4ccf0ac59ad6c447b1b50b93c6d0ee 100644
+--- a/Telegram/Resources/qrc/telegram/telegram.qrc
++++ b/Telegram/Resources/qrc/telegram/telegram.qrc
+@@ -105,6 +105,8 @@
+     <file alias="api.tl">../../../SourceFiles/mtproto/scheme/api.tl</file>
+     <file alias="mtproto.tl">../../../SourceFiles/mtproto/scheme/mtproto.tl</file>
+     <file alias="changelog_history.json">../../tele/changelog_history.json</file>
++    <file alias="translate/worker.py">../../tele/translate/worker.py</file>
++    <file alias="translate/setup.py">../../tele/translate/setup.py</file>
+     <file alias="translations/ru.json">../../tele/translations/ru.json</file>
+     <file alias="fonts/OpenSans-Regular.ttf">../../tele/fonts/OpenSans-Regular.ttf</file>
+     <file alias="fonts/OpenSans-Italic.ttf">../../tele/fonts/OpenSans-Italic.ttf</file>
+diff --git a/Telegram/Resources/tele/translate/setup.py b/Telegram/Resources/tele/translate/setup.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..d19c203d8273313b3009fb2fd5faca651bcae10a
+--- /dev/null
++++ b/Telegram/Resources/tele/translate/setup.py
+@@ -0,0 +1,150 @@
++import hashlib
++import os
++import platform
++import subprocess
++import sys
++import tempfile
++import urllib.request
++import venv
++from pathlib import Path
++
++WHEELS = {
++    "ctranslate2==4.8.2": (
++        "fedda669421a57f8164568ee86ea265727016988d310fcc2e24ca30e9ec457cd",
++        "5385f15493e7b6f41377da83d0d5afeb8e0f36188260722f3800c3c7121455af",
++        "554a0b2abf098a11c66ef7930c0a05b3de683a455e8ea3f2e6ab6966aaabc136",
++        "d94421d565d0de61c032998f737a18942b0f2bef40c0424b1846ec6f67300105",
++    ),
++    "sentencepiece==0.2.2": (
++        "1edb10e520e4bddf74d85b0f5ae74cc2d60c2b448885080bfb618bc2b3a49f6b",
++        "f7c06c751c19d923435a54bff4f7e66e728fad160e8da28254f133abc9725820",
++        "38111ed1f79268f399c505028023d5eaaf0ab4e5eafceb709468b0d3323e7838",
++        "c8a168b040bc61681293f79a949b5d911c8e25086f4260285b8d97ab5f1195da",
++        "7c6e7bf684dc12145bfa685d3060beaea55139134ba848289bee514ed42e7383",
++    ),
++    "fasttext-predict==0.9.2.4": (
++        "dcf8661da4f515551523470a745df246121f7e19736fcf3f48f04287963e6279",
++        "99dbfcc3f353da2639fd04fc574a65ff4195b018311f790583147cdc6eb122f4",
++        "11ef7af2a4431c76d2226e47334e86b9c4a78a98f6cb68b1ce9a1fc20e04c904",
++        "bd3c33971c241577b0767e55d97acfda790f77378f9d5ee7872b6ee4bd63130b",
++    ),
++    "numpy==2.4.6": (
++        "001fbb8e08d942dd57599e781f2472269ee7f2755fae407b4f67b2f0b17da3f1",
++        "ebfb099f8dcf083deef3ac1ca4c1503f387cf76296fcb3816b66f5ecb5f54fdb",
++        "3213d622a0283a39a93d188f3cf72b26862df52fbb4ca3697f51705016523d41",
++        "357cc07a6d7b0b182ff02249616a03742827ebb1277546b5c7cd7f7620a45698",
++        "90f9849678c75fe7afa2d348ac842c168b0a4d3d61919687216dfc547976d853",
++        "d8e8286dd7cea7895157318d1b91cdacac64c479f3cbc8dce548331728484751",
++    ),
++    "PyYAML==6.0.3": (
++        "7f047e29dcae44602496db43be01ad42fc6f1cc0d8cd6c83d342306c32270196",
++        "fc09d0aa354569bc501d4e787133afc08552722d3ab34836a80547331bb5d4a0",
++        "ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc",
++        "5fcd34e47f6e0b794d17de1b4ff496c00986e1c83f7ab2fb8fcfe9616ff7477b",
++    ),
++}
++
++FILES = (
++    ("Language detection", "https://dl.fbaipublicfiles.com/fasttext/supervised-models/lid.176.ftz",
++     938013, "8f3472cfe8738a7b6099e8e999c3cbfae0dcd15696aac7d7738a8039db603e83"),
++    ("English to Russian", "https://argos-net.com/v1/translate-en_ru-1_9.argosmodel",
++     195746693, "591d743ae103752b88ffc38785c50421320f4eff93c8967e0d3d2e14d4e27811"),
++    ("Russian to English", "https://argos-net.com/v1/translate-ru_en-1_9.argosmodel",
++     156239112, "e9ba8bf722d10a4a4c39f74289d5938fd47eac08dbe4ed0afd22d89445a5c3ac"),
++)
++
++
++def check_path(path):
++    if path.is_symlink() or path.is_junction():
++        raise RuntimeError(f"Expected a local path at {path}")
++
++
++def fetch(folder, title, url, size, expected):
++    path = folder / url.rsplit("/", 1)[1]
++    check_path(path)
++    if path.is_file() and path.stat().st_size == size:
++        with path.open("rb") as source:
++            if hashlib.file_digest(source, "sha256").hexdigest() == expected:
++                print(f"{title} verified.")
++                return
++    request = urllib.request.Request(url, headers={"User-Agent": "Quantum-Tele/1"})
++    print(f"Downloading {title} ({size / 1_000_000:.1f} MB)", flush=True)
++    temp = tempfile.NamedTemporaryFile(dir=folder, delete=False, suffix=".part")
++    partial = Path(temp.name)
++    try:
++        with temp, urllib.request.urlopen(request, timeout=90) as source:
++            if source.status != 200 or not source.url.startswith("https://"):
++                raise RuntimeError(f"Unexpected response for {title}.")
++            total = 0
++            digest = hashlib.sha256()
++            while chunk := source.read(1024 * 1024):
++                total += len(chunk)
++                if total > size:
++                    raise RuntimeError(f"Unexpected download size for {title}.")
++                digest.update(chunk)
++                temp.write(chunk)
++                print(f"\r{total * 100 // size}%", end="", flush=True)
++            print()
++            if total != size or digest.hexdigest() != expected:
++                raise RuntimeError(f"Verification failed for {title}.")
++        partial.replace(path)
++    finally:
++        partial.unlink(missing_ok=True)
++
++
++def install_engine(folder):
++    marker = folder / ".qt-translation"
++    check_path(folder)
++    check_path(marker)
++    if folder.exists():
++        if not marker.is_file() or marker.read_bytes() != b"QT":
++            raise RuntimeError(f"Another environment already exists at {folder}")
++    else:
++        folder.mkdir(mode=0o700)
++        marker.write_bytes(b"QT")
++    print("Preparing the offline translation engine.", flush=True)
++    venv.create(folder, with_pip=True)
++    python = folder / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
++    requirements = "\n".join(
++        name + "".join(f" --hash=sha256:{value}" for value in hashes)
++        for name, hashes in WHEELS.items())
++    with tempfile.TemporaryDirectory(dir=folder) as temp:
++        pins = Path(temp) / "requirements.txt"
++        pins.write_text(requirements, encoding="ascii")
++        subprocess.run([
++            str(python), "-I", "-B", "-m", "pip", "--isolated",
++            "--no-cache-dir", "--disable-pip-version-check",
++            "install", "--only-binary=:all:", "--require-hashes", "--no-deps",
++            "--index-url", "https://pypi.org/simple", "-r", str(pins),
++        ], env=dict(os.environ, PIP_CONFIG_FILE=os.devnull), check=True)
++        subprocess.run([
++            str(python), "-I", "-B", "-c",
++            "import ctranslate2, fasttext, sentencepiece, yaml, numpy",
++        ], check=True)
++
++
++def setup(home):
++    machine = platform.machine().lower()
++    supported = machine in ("amd64", "x86_64") or (
++        sys.platform == "darwin" and machine == "arm64")
++    if (sys.implementation.name != "cpython" or sys.version_info[:2] != (3, 12)
++            or sys.maxsize <= 2 ** 32 or not supported):
++        raise RuntimeError("Run with 64-bit Python 3.12 on Windows, Linux or macOS.")
++    root = home / ".quantum-tele" / "translation"
++    models = root / "models"
++    for directory in (root.parent, root, models):
++        check_path(directory)
++        directory.mkdir(mode=0o700, exist_ok=True)
++    install_engine(root / "venv")
++    for file in FILES:
++        fetch(models, *file)
++    print("English and Russian are ready. Return to QT to translate offline.")
++
++
++if __name__ == "__main__":
++    try:
++        setup(Path.home())
++    except KeyboardInterrupt:
++        sys.exit("\nSetup stopped. Run again to resume.")
++    except Exception as error:
++        sys.exit(f"Setup failed. {error}")
+diff --git a/Telegram/Resources/tele/translate/worker.py b/Telegram/Resources/tele/translate/worker.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e0be59892fe5df0c0cdbfc45f1516fcffb1b88b6
+--- /dev/null
++++ b/Telegram/Resources/tele/translate/worker.py
+@@ -0,0 +1,239 @@
++import hashlib
++import json
++import logging
++import os
++import re
++import sys
++import zipfile
++from functools import lru_cache
++from pathlib import Path
++
++MAX_LINE = 256 * 1024
++MAX_TEXT = 32768
++MAX_PIECES = 128
++MAX_REPLY = 1024 * 1024
++MAX_ARCHIVE = 512 * 1024 * 1024
++MAX_DECODE = 384
++DETECTOR_SHA256 = "8f3472cfe8738a7b6099e8e999c3cbfae0dcd15696aac7d7738a8039db603e83"
++
++
++class Missing(Exception):
++    pass
++
++
++def require(ok):
++    if not ok:
++        raise ValueError()
++
++
++def code(value):
++    return isinstance(value, str) and re.fullmatch("[a-z]{2,3}", value)
++
++
++def local_file(path, limit):
++    require(not path.is_symlink() and path.is_file())
++    stat = path.stat()
++    require(0 < stat.st_size <= limit)
++    return (path, stat.st_mtime_ns, stat.st_size)
++
++
++@lru_cache(maxsize=1)
++def detector(key):
++    import fasttext
++
++    path = key[0]
++    require(hashlib.sha256(path.read_bytes()).hexdigest() == DETECTOR_SHA256)
++    return fasttext.load_model(str(path))
++
++
++def language(texts):
++    path = Path("lid.176.ftz")
++    if not path.exists():
++        raise Missing()
++    sample = " ".join(texts).strip()
++    if len(sample) < 32 and sample.islower():
++        sample = sample.capitalize()
++    labels, _ = detector(local_file(path, 1024 * 1024)).predict(sample)
++    if not labels:
++        raise Missing()
++    result = labels[0].removeprefix("__label__")
++    return "nb" if result == "no" else result
++
++
++def read_member(archive, name, limit):
++    info = archive.getinfo(name)
++    require(info.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED))
++    require(0 < info.file_size <= limit and not (info.flag_bits & 1))
++    return archive.read(info)
++
++
++def metadata(archive):
++    names = archive.namelist()
++    require(len(names) <= 256 and len(names) == len(set(names)))
++    roots = [name for name in names if re.fullmatch(r"[\w.-]+/metadata\.json", name)]
++    require(len(roots) == 1)
++    root = roots[0].removesuffix("metadata.json")
++    require(root not in ("./", "../"))
++    data = json.loads(read_member(archive, roots[0], 64 * 1024))
++    source, target = data["from_code"], data["to_code"]
++    require(code(source) and code(target))
++    require(data.get("type", "translate") == "translate")
++    prefix = data.get("target_prefix", "")
++    require(isinstance(prefix, str) and len(prefix) <= 128)
++    return root, source, target, prefix
++
++
++@lru_cache(maxsize=128)
++def pair(key):
++    with zipfile.ZipFile(key[0]) as archive:
++        return metadata(archive)[1:3]
++
++
++def find_model(source, target):
++    for i, path in enumerate(Path(".").glob("*.argosmodel")):
++        require(i < 128)
++        try:
++            key = local_file(path, MAX_ARCHIVE)
++            if pair(key) == (source, target):
++                return key
++        except (OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile):
++            continue
++    raise Missing()
++
++
++@lru_cache(maxsize=2)
++def load(key):
++    import ctranslate2
++    import sentencepiece
++
++    ctranslate2.set_log_level(logging.CRITICAL)
++    with zipfile.ZipFile(key[0]) as archive:
++        root, source, target, prefix = metadata(archive)
++        require((source, target) == pair(key))
++        tokenizer = sentencepiece.SentencePieceProcessor(
++            model_proto=read_member(archive, root + "sentencepiece.model", 16 * 1024 * 1024))
++        files = {}
++        for name in ("config.json", "shared_vocabulary.json", "source_vocabulary.json",
++                     "target_vocabulary.json", "shared_vocabulary.txt", "source_vocabulary.txt",
++                     "target_vocabulary.txt", "model.bin"):
++            member = root + "model/" + name
++            if member in archive.namelist():
++                limit = MAX_ARCHIVE if name == "model.bin" else 16 * 1024 * 1024
++                files[name] = read_member(archive, member, limit)
++        require("model.bin" in files)
++    engine = ctranslate2.Translator(
++        "model", files=files, device="cpu", compute_type="auto",
++        inter_threads=1, intra_threads=3)
++    return tokenizer, engine, prefix
++
++
++def split(tokenizer, text):
++    start = 0
++    for boundary in re.finditer(r"(?<=[.!?…])\s+|(?<=[。！？])\s*(?=\S)", text):
++        yield from split_long(tokenizer, text[start:boundary.start()])
++        yield None, boundary.group()
++        start = boundary.end()
++    yield from split_long(tokenizer, text[start:])
++
++
++def split_long(tokenizer, text):
++    pieces = tokenizer.encode(text, out_type=str)
++    if len(pieces) <= MAX_PIECES:
++        yield pieces, ""
++        return
++    middle = len(text) // 2
++    require(middle > 0)
++    gaps = list(re.finditer(r"\s+", text))
++    if gaps:
++        gap = min(gaps, key=lambda m: abs(m.start() - middle))
++        left, right = gap.span()
++    else:
++        left = right = middle
++    require(0 < left and right < len(text))
++    yield from split_long(tokenizer, text[:left])
++    yield None, text[left:right]
++    yield from split_long(tokenizer, text[right:])
++
++
++def translate(texts, key):
++    tokenizer, engine, prefix = load(key)
++    inputs, layout = [], []
++    for index, text in enumerate(texts):
++        if not any(ch.isalpha() for ch in text):
++            layout.append((index, text))
++            continue
++        for pieces, gap in split(tokenizer, text):
++            if pieces is not None:
++                require(pieces and len(inputs) < 1024)
++                inputs.append(pieces)
++                layout.append((index, None))
++            else:
++                layout.append((index, gap))
++    results = engine.translate_batch(
++        inputs, target_prefix=[[prefix]] * len(inputs) if prefix else None,
++        max_batch_size=512, batch_type="tokens", beam_size=2, length_penalty=0.2,
++        max_input_length=0, max_decoding_length=MAX_DECODE, replace_unknowns=True)
++    require(len(results) == len(inputs))
++    output = [""] * len(texts)
++    answers = iter(results)
++    for index, value in layout:
++        if value is None:
++            tokens = next(answers).hypotheses[0]
++            require(0 < len(tokens) < MAX_DECODE)
++            if prefix and tokens[0] == prefix:
++                tokens = tokens[1:]
++            value = tokenizer.decode_pieces(tokens).strip()
++            require(value and not any(c in value for c in "\r\n\0"))
++        output[index] += value
++    return output
++
++
++def handle(line):
++    request = json.loads(line.decode("utf-8"))
++    target, texts = request["to"], request["texts"]
++    require(code(target) and isinstance(texts, list) and 0 < len(texts) <= 512)
++    require(all(isinstance(t, str) and not any(c in t for c in "\r\n\0") for t in texts))
++    require(sum(map(len, texts)) <= MAX_TEXT)
++    if not any(ch.isalpha() for t in texts for ch in t):
++        return texts
++    source = language(texts)
++    if source == target:
++        return texts
++    return translate(texts, find_model(source, target))
++
++
++def response(line):
++    try:
++        result = json.dumps({"texts": handle(line)}, ensure_ascii=False).encode("utf-8")
++        require(len(result) < MAX_REPLY)
++        return result
++    except Missing:
++        return b'{"error":"missing"}'
++    except Exception:
++        return b'{"error":"failed"}'
++
++
++def main():
++    require(len(sys.argv) == 2)
++    directory = Path(sys.argv[1])
++    require(directory.is_absolute() and not directory.is_symlink())
++    os.chdir(directory)
++    while True:
++        line = sys.stdin.buffer.readline(MAX_LINE + 1)
++        if not line:
++            return
++        if len(line) > MAX_LINE or not line.endswith(b"\n"):
++            sys.stdout.buffer.write(b'{"error":"failed"}\n')
++            return
++        sys.stdout.buffer.write(response(line) + b"\n")
++        sys.stdout.buffer.flush()
++        del line
++
++
++if __name__ == "__main__":
++    try:
++        main()
++    except KeyboardInterrupt:
++        pass
++    except Exception:
++        sys.exit(1)
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index 53569ac750292f3f39c9be741f27b25c0c65d80d..237d20c87a69cc799662c95b712bab6f8608b257 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -761,6 +761,7 @@
+ 		"Chats that forbid saving stay protected.": "Чаты, запрещающие сохранение, остаются защищёнными.",
+ 		"Chats with a background only you see, set in a chat's menu.": "Чаты с фоном, который видите только вы. Фон задаётся в меню чата.",
+ 		"Check for updates": "Проверить обновления",
++		"Check offline language packs.": "Проверьте языковые пакеты.",
+ 		"Check the connection or choose the official bundle.": "Проверьте соединение или выберите официальный пакет.",
+ 		"Checking Tor…": "Проверка Tor…",
+ 		"Checking app passcode…": "Проверка код-пароля приложения…",
+@@ -906,6 +907,7 @@
+ 		"Could not restart QT.": "Не удалось перезапустить QT.",
+ 		"Could not save proxy settings.": "Не удалось сохранить настройки прокси.",
+ 		"Could not save the encrypted backup.": "Не удалось сохранить зашифрованную резервную копию.",
++		"Could not save the script.": "Не удалось сохранить скрипт.",
+ 		"Could not start QT.": "Не удалось запустить QT.",
+ 		"Could not start tele!\nYou can see complete log below:": "Не удалось запустить tele!\nПолный журнал ниже:",
+ 		"Could not start the webview.": "Не удалось запустить встроенный браузер.",
+@@ -1465,6 +1467,7 @@
+ 		"Keys from generators may have been seen by others. After this the long key stops working, and your address and 12 new words restore the wallet.": "Ключ из генератора мог быть известен другим. После этого приватный ключ перестанет работать, а восстановить кошелёк можно будет по адресу и 12 новым словам.",
+ 		"Known settings": "Известные настройки",
+ 		"Language": "Язык",
++		"Language packs": "Языковые пакеты",
+ 		"Last activity next to a hidden last seen": "Последняя активность при скрытом времени захода",
+ 		"Last shown changelog": "Последний показанный список изменений",
+ 		"Last time tele crashed :(": "В прошлый раз tele вылетел :(",
+@@ -1719,6 +1722,8 @@
+ 		"Off for this launch: it downloads the parts from api.changes.tg.": "Отключено на этот запуск: для работы нужна загрузка компонентов с api.changes.tg.",
+ 		"Offers to buy your gifts, with their notifications.": "Предложения купить ваши подарки вместе с уведомлениями.",
+ 		"Offline": "Нет подключения",
++		"Offline engine installed.": "Офлайн-переводчик установлен.",
++		"Offline translation": "Офлайн-перевод",
+ 		"Older messages may still need the previous key.": "Для старых сообщений может понадобиться прежний ключ.",
+ 		"Older than the uploading media.": "Ответы на сообщения, которые старше загружающегося медиа.",
+ 		"On": "Вкл.",
+@@ -2050,6 +2055,7 @@
+ 		"Rows shrink to a single line.": "Каждый чат занимает одну строку.",
+ 		"Rows to export, up to %1": "Число рядов для экспорта, не более %1",
+ 		"Run any program on your computer, with your rights.": "Запускать любые программы на вашем компьютере с вашими правами.",
++		"Run the setup script with Python 3.12.": "Запустите скрипт установки с помощью Python 3.12.",
+ 		"Running": "Работает",
+ 		"SUPER MAGA PALANTIR ICE PETER THIEL AI DATA HARVESTER 9000 remover (opened links)": "SUPER MAGA PALANTIR ICE PETER THIEL AI DATA HARVESTER 9000 удалятор (открытые ссылки)",
+ 		"SUPER MAGA PALANTIR ICE PETER THIEL AI DATA HARVESTER 9000 remover (sent links)": "SUPER MAGA PALANTIR ICE PETER THIEL AI DATA HARVESTER 9000 удалятор (отправленные ссылки)",
+@@ -2090,6 +2096,7 @@
+ 		"Save one with Ctrl+S or a right-click on the send button.": "Сохраните черновик через Ctrl+S или правым кликом по кнопке отправки.",
+ 		"Save selected media": "Сохранение выбранных медиа",
+ 		"Save selected media folder": "Папка для выбранных медиа",
++		"Save setup script": "Сохранить скрипт",
+ 		"Save sheet": "Сохранить лист",
+ 		"Save shot": "Сохранить снимок",
+ 		"Save to favorites": "Сохранить в избранное",
+@@ -2277,6 +2284,7 @@
+ 		"Settings": "Настройки",
+ 		"Settings link previews": "Карточки ссылок на настройки",
+ 		"Settings page": "Раздел настроек",
++		"Setup downloads English and Russian outside QT’s proxy.": "Английский и русский пакеты загрузятся без прокси QT.",
+ 		"Shot": "Снимок",
+ 		"Shot copied to clipboard.": "Снимок скопирован в буфер обмена.",
+ 		"Shot in the message menu": "Снимок в меню сообщения",
+@@ -2667,9 +2675,11 @@
+ 		},
+ 		"Transferring gifts": "Передача подарков",
+ 		"Translate before sending": "Перевод перед отправкой",
++		"Translate offline": "Перевести офлайн",
+ 		"Translate selection…": "Перевести выделенное…",
+ 		"Translate your message to": "Переводить свои сообщения на",
+ 		"Translate…": "Перевести…",
++		"Translation": "Перевод",
+ 		"Transparent": "Прозрачный",
+ 		"Tray icon": "Значок в трее",
+ 		"Tray menu": "Меню в трее",
+@@ -2753,6 +2763,7 @@
+ 		"Use another link": "Использовать другую ссылку",
+ 		"Use another link…": "Использовать другую ссылку…",
+ 		"Use at least 16 characters and at most 1,024 UTF-8 bytes.": "От 16 символов и до 1 024 байт в UTF-8.",
++		"Use installed language packs only.": "Только установленные языковые пакеты.",
+ 		"Use link from the text": "Использовать ссылку из текста",
+ 		"Use saved bundle": "Использовать сохранённый пакет",
+ 		"Use the default folder": "Использовать папку по умолчанию",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index 6a3d421b0a8ac9c786e1aec60eeda00e62cd7578..38696e020b82df98a2b4f1eecb66bc407d5a6003 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -761,6 +761,7 @@
+ 		"Chats that forbid saving stay protected.": "Чати, що забороняють збереження, лишаються захищеними.",
+ 		"Chats with a background only you see, set in a chat's menu.": "Чати з фоном, який бачите лише ви; фон задається в меню чату.",
+ 		"Check for updates": "Перевірити оновлення",
++		"Check offline language packs.": "Перевірте мовні пакети.",
+ 		"Check the connection or choose the official bundle.": "Перевірте з’єднання або виберіть офіційний пакунок.",
+ 		"Checking Tor…": "Перевірка Tor…",
+ 		"Checking app passcode…": "Перевірка код-пароля застосунку…",
+@@ -906,6 +907,7 @@
+ 		"Could not restart QT.": "Не вдалося перезапустити QT.",
+ 		"Could not save proxy settings.": "Не вдалося зберегти налаштування проксі.",
+ 		"Could not save the encrypted backup.": "Не вдалося зберегти зашифровану резервну копію.",
++		"Could not save the script.": "Не вдалося зберегти скрипт.",
+ 		"Could not start QT.": "Не вдалося запустити QT.",
+ 		"Could not start tele!\nYou can see complete log below:": "Не вдалося запустити tele!\nПовний журнал нижче:",
+ 		"Could not start the webview.": "Не вдалося запустити webview.",
+@@ -1465,6 +1467,7 @@
+ 		"Keys from generators may have been seen by others. After this the long key stops working, and your address and 12 new words restore the wallet.": "Ключі з генераторів могли бачити інші. Після цього довгий ключ перестане працювати, а гаманець відновлюватимуть ваша адреса та 12 нових слів.",
+ 		"Known settings": "Відомі налаштування",
+ 		"Language": "Мова",
++		"Language packs": "Мовні пакети",
+ 		"Last activity next to a hidden last seen": "Остання дія поруч із прихованим часом активності",
+ 		"Last shown changelog": "Останній показаний список змін",
+ 		"Last time tele crashed :(": "Минулого разу tele аварійно завершив роботу :(",
+@@ -1719,6 +1722,8 @@
+ 		"Off for this launch: it downloads the parts from api.changes.tg.": "Вимкнено на цей запуск: завантажує частини з api.changes.tg.",
+ 		"Offers to buy your gifts, with their notifications.": "Пропозиції купити ваші подарунки разом зі сповіщеннями.",
+ 		"Offline": "Немає з’єднання",
++		"Offline engine installed.": "Офлайн-перекладач установлено.",
++		"Offline translation": "Офлайн-переклад",
+ 		"Older messages may still need the previous key.": "Для старих повідомлень може знадобитися попередній ключ.",
+ 		"Older than the uploading media.": "Старіші за медіа, яке ще завантажується.",
+ 		"On": "Увімкнено",
+@@ -2050,6 +2055,7 @@
+ 		"Rows shrink to a single line.": "Рядки стискаються до одного рядка.",
+ 		"Rows to export, up to %1": "Ряди для експорту, до %1",
+ 		"Run any program on your computer, with your rights.": "Запускати будь-які програми на вашому комп'ютері з вашими правами.",
++		"Run the setup script with Python 3.12.": "Запустіть скрипт установлення за допомогою Python 3.12.",
+ 		"Running": "Працює",
+ 		"SUPER MAGA PALANTIR ICE PETER THIEL AI DATA HARVESTER 9000 remover (opened links)": "SUPER MAGA PALANTIR ICE PETER THIEL AI DATA HARVESTER 9000 видалятор (відкриті посилання)",
+ 		"SUPER MAGA PALANTIR ICE PETER THIEL AI DATA HARVESTER 9000 remover (sent links)": "SUPER MAGA PALANTIR ICE PETER THIEL AI DATA HARVESTER 9000 видалятор (надіслані посилання)",
+@@ -2090,6 +2096,7 @@
+ 		"Save one with Ctrl+S or a right-click on the send button.": "Збережіть чернетку клавішами Ctrl+S або правим кліком на кнопці надсилання.",
+ 		"Save selected media": "Збереження вибраних медіа",
+ 		"Save selected media folder": "Папка для вибраних медіа",
++		"Save setup script": "Зберегти скрипт",
+ 		"Save sheet": "Зберегти аркуш",
+ 		"Save shot": "Зберегти знімок",
+ 		"Save to favorites": "Зберегти в обране",
+@@ -2277,6 +2284,7 @@
+ 		"Settings": "Налаштування",
+ 		"Settings link previews": "Картки посилань на налаштування",
+ 		"Settings page": "Розділ налаштувань",
++		"Setup downloads English and Russian outside QT’s proxy.": "Англійський і російський пакети завантажаться без проксі QT.",
+ 		"Shot": "Знімок",
+ 		"Shot copied to clipboard.": "Знімок скопійовано в буфер обміну.",
+ 		"Shot in the message menu": "Знімок у меню повідомлення",
+@@ -2667,9 +2675,11 @@
+ 		},
+ 		"Transferring gifts": "Передача подарунків",
+ 		"Translate before sending": "Переклад перед надсиланням",
++		"Translate offline": "Перекласти офлайн",
+ 		"Translate selection…": "Перекласти виділене…",
+ 		"Translate your message to": "Перекладати ваше повідомлення на",
+ 		"Translate…": "Перекласти…",
++		"Translation": "Переклад",
+ 		"Transparent": "Прозорий",
+ 		"Tray icon": "Значок у треї",
+ 		"Tray menu": "Меню в треї",
+@@ -2753,6 +2763,7 @@
+ 		"Use another link": "Використати інше посилання",
+ 		"Use another link…": "Використати інше посилання…",
+ 		"Use at least 16 characters and at most 1,024 UTF-8 bytes.": "Від 16 символів і до 1 024 байтів у UTF-8.",
++		"Use installed language packs only.": "Лише встановлені мовні пакети.",
+ 		"Use link from the text": "Використати посилання з тексту",
+ 		"Use saved bundle": "Використати збережений пакунок",
+ 		"Use the default folder": "Використовувати папку за замовчуванням",
+diff --git a/Telegram/SourceFiles/api/api_transcribes.cpp b/Telegram/SourceFiles/api/api_transcribes.cpp
+index 92f6992dce9ef92fbbbd45d24d1a7d9996cf229c..0628594453d3ccc64ae8b74d3095649b4115e3d6 100644
+--- a/Telegram/SourceFiles/api/api_transcribes.cpp
++++ b/Telegram/SourceFiles/api/api_transcribes.cpp
+@@ -415,7 +415,9 @@ void Transcribes::summarize(not_null<HistoryItem*> item) {
+ 	}
+ 
+ 	const auto id = item->fullId();
+-	const auto translatedTo = item->history()->translatedTo();
++	const auto translatedTo = Tele::OfflineTranslation()
++		? LanguageId()
++		: item->history()->translatedTo();
+ 	const auto langCode = translatedTo
+ 		? translatedTo.twoLetterCode()
+ 		: QString();
+@@ -464,6 +466,9 @@ void Transcribes::summarize(not_null<HistoryItem*> item) {
+ }
+ 
+ void Transcribes::checkSummaryToTranslate(FullMsgId id) {
++	if (Tele::OfflineTranslation()) {
++		return;
++	}
+ 	const auto i = _summaries.find(id);
+ 	if (i == _summaries.end() || i->second.result.empty() || Tele::NoAi()) {
+ 		return;
+diff --git a/Telegram/SourceFiles/boxes/peers/edit_bot_info_box.cpp b/Telegram/SourceFiles/boxes/peers/edit_bot_info_box.cpp
+index 7ff1badb8c3add8a742efda248eed68e5496a3fc..5c1757f699713a426645391375da1b7440191b6a 100644
+--- a/Telegram/SourceFiles/boxes/peers/edit_bot_info_box.cpp
++++ b/Telegram/SourceFiles/boxes/peers/edit_bot_info_box.cpp
+@@ -106,7 +106,7 @@ void EditBotInfoBox(
+ 			(*emoji)->attach(field);
+ 		},
+ 		.addAiButton = hideAi ? AddAi() : addAiButton,
+-		.noTranslate = Tele::NoAi(),
++		.noTranslate = Tele::NoAi() || Tele::OfflineTranslation(),
+ 		.chooseImportFile = [=](Fn<void(QByteArray, QString)> done) {
+ 			FileDialog::GetOpenPath(
+ 				box.get(),
+diff --git a/Telegram/SourceFiles/boxes/translate_box.cpp b/Telegram/SourceFiles/boxes/translate_box.cpp
+index 23a8158e7f7202e56c00835ddeca85ab61c1ebdb..c4dc5bd24e29f41730c7c36e0ff77cbb46f31f9c 100644
+--- a/Telegram/SourceFiles/boxes/translate_box.cpp
++++ b/Telegram/SourceFiles/boxes/translate_box.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "boxes/translate_box.h"
++#include "tele/tele_translate_local.h"
+ 
+ #include "base/weak_ptr.h"
+ #include "boxes/translate_box_content.h"
+@@ -458,6 +459,7 @@ void TranslateBox(
+ 		std::unique_ptr<TranslateProvider> provider;
+ 		rpl::variable<LanguageId> to;
+ 	};
++	Tele::WatchTranslationMode(box->lifetime(), [=] { box->closeBox(); });
+ 	const auto state = box->lifetime().make_state<State>(&peer->session());
+ 	if (IsServerMsgId(msgId) && state->provider->supportsMessageId()) {
+ 		if (const auto item = peer->owner().message(peer->id, msgId)) {
+@@ -499,6 +501,7 @@ void TranslateBox(
+ 				*request,
+ 				to,
+ 				[done = std::move(done)](TranslateProviderResult result) {
++					Tele::TranslationPopupError(result);
+ 					using ProviderError = TranslateProviderError;
+ 					using UiError = TranslateBoxContentError;
+ 					done(TranslateBoxContentResult{
+@@ -520,7 +523,7 @@ bool SkipTranslate(TextWithEntities textWithEntities) {
+ 	if (text.isEmpty()) {
+ 		return true;
+ 	}
+-	if (!Core::App().settings().translateButtonEnabled()) {
++	if (!Tele::ShowOfflineTranslate(text, Core::App().settings().translateButtonEnabled())) {
+ 		return true;
+ 	}
+ 	constexpr auto kFirstChunk = size_t(100);
+diff --git a/Telegram/SourceFiles/core/application.cpp b/Telegram/SourceFiles/core/application.cpp
+index 49a6d21457a21a7c253eead422a0dd44d44bce05..3d14ee031776f8a1b10db6cb198669eae44e6e17 100644
+--- a/Telegram/SourceFiles/core/application.cpp
++++ b/Telegram/SourceFiles/core/application.cpp
+@@ -337,6 +337,7 @@ void Application::run() {
+ 	// Depends on notifications settings.
+ 	_notifications = std::make_unique<Window::Notifications::System>();
+ 
++	Tele::TrackOfflineTranslation(_lifetime);
+ 	startLocalStorage();
+ 	Tele::StartTor();
+ 
+diff --git a/Telegram/SourceFiles/data/data_peer.cpp b/Telegram/SourceFiles/data/data_peer.cpp
+index a42c30b46ba84c88323d8863035f1f1b9db116d8..e0b81647cccbac302265925831d44c7fb23b9391 100644
+--- a/Telegram/SourceFiles/data/data_peer.cpp
++++ b/Telegram/SourceFiles/data/data_peer.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "data/data_peer.h"
++#include "tele/tele_options.h"
+ 
+ #include "api/api_chat_participants.h"
+ #include "api/api_sensitive_content.h"
+@@ -872,6 +873,9 @@ PeerData::TranslationFlag PeerData::translationFlag() const {
+ 
+ void PeerData::saveTranslationDisabled(bool disabled) {
+ 	setTranslationDisabled(disabled);
++	if (Tele::OfflineTranslation()) {
++		return;
++	}
+ 
+ 	using Flag = MTPmessages_TogglePeerTranslations::Flag;
+ 	session().api().request(MTPmessages_TogglePeerTranslations(
+diff --git a/Telegram/SourceFiles/dialogs/dialogs_news_translate.cpp b/Telegram/SourceFiles/dialogs/dialogs_news_translate.cpp
+index 196603bf2721b60c7cd8922823362087517c012d..6ef6e1a399931200564ed8862787a342567d6b95 100644
+--- a/Telegram/SourceFiles/dialogs/dialogs_news_translate.cpp
++++ b/Telegram/SourceFiles/dialogs/dialogs_news_translate.cpp
+@@ -16,6 +16,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "history/history_item_components.h"
+ #include "main/main_session.h"
+ #include "spellcheck/platform/platform_language.h"
++#include "tele/tele_options.h"
+ 
+ namespace Dialogs {
+ namespace {
+@@ -92,11 +93,11 @@ void NewsTranslator::setRules(const Api::NewsForYouSettings &settings) {
+ }
+ 
+ bool NewsTranslator::enabled() const {
+-	return !_to.isEmpty();
++	return !_to.isEmpty() && !Tele::OfflineTranslation();
+ }
+ 
+ NewsTranslation NewsTranslator::lookup(not_null<HistoryItem*> item) {
+-	const auto entry = _to.isEmpty() ? nullptr : current(item);
++	const auto entry = enabled() ? current(item) : nullptr;
+ 	if (!entry
+ 		|| (entry->language && ranges::contains(_skip, *entry->language))) {
+ 		return {};
+@@ -162,7 +163,7 @@ bool NewsTranslator::process(not_null<HistoryItem*> item) {
+ 	if (recognize) {
+ 		entry.language = Platform::Language::Recognize(entry.source.text);
+ 	}
+-	if (!_to.isEmpty() && !ranges::contains(_skip, *entry.language)) {
++	if (enabled() && !ranges::contains(_skip, *entry.language)) {
+ 		hold(item->fullId());
+ 	}
+ 	return recognize;
+diff --git a/Telegram/SourceFiles/history/view/history_view_translate_tracker.cpp b/Telegram/SourceFiles/history/view/history_view_translate_tracker.cpp
+index c30fdd15994ff2ef9c18f9362120398d4a3ce17a..31c5b4478d4da58a1bb47d37c299c73798ece72c 100644
+--- a/Telegram/SourceFiles/history/view/history_view_translate_tracker.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_translate_tracker.cpp
+@@ -26,6 +26,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "main/main_session.h"
+ #include "spellcheck/platform/platform_language.h"
+ #include "tele/scripting/tele_script_ai.h"
++#include "tele/tele_translate_local.h"
+ 
+ namespace HistoryView {
+ namespace {
+@@ -52,6 +53,7 @@ TranslateTracker::~TranslateTracker() {
+ }
+ 
+ void TranslateTracker::setup() {
++	Tele::WatchTranslationMode(_lifetime, [=] { stopAndRevert(); });
+ 	const auto peer = _history->peer;
+ 	peer->updateFull();
+ 
+diff --git a/Telegram/SourceFiles/lang/translate_provider.cpp b/Telegram/SourceFiles/lang/translate_provider.cpp
+index 1624b4fdf87bc6277d70db30b9008c1eb37cd61b..419d82ba9bc6e1fbee921b2a827bd010167dbc4e 100644
+--- a/Telegram/SourceFiles/lang/translate_provider.cpp
++++ b/Telegram/SourceFiles/lang/translate_provider.cpp
+@@ -18,6 +18,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "lang/translate_url_provider.h"
+ #include "platform/platform_translate_provider.h"
+ #include "tele/scripting/tele_script_ai.h"
++#include "tele/tele_translate_local.h"
+ 
+ namespace {
+ 
+@@ -34,6 +35,7 @@ namespace Ui {
+ 
+ std::unique_ptr<TranslateProvider> CreateTranslateProvider(
+ 		not_null<Main::Session*> session) {
++	return Tele::RouteTranslations([=]() -> std::unique_ptr<TranslateProvider> {
+ 	if (auto scripted = Tele::Scripting::AiTranslateProvider(session)) {
+ 		return scripted;
+ 	}
+@@ -47,6 +49,7 @@ std::unique_ptr<TranslateProvider> CreateTranslateProvider(
+ 		return Platform::CreateTranslateProvider();
+ 	}
+ 	return CreateMTProtoTranslateProvider(session);
++	});
+ }
+ 
+ TranslateProviderRequest PrepareTranslateProviderRequest(
+diff --git a/Telegram/SourceFiles/media/view/media_view_recognition_translation.cpp b/Telegram/SourceFiles/media/view/media_view_recognition_translation.cpp
+index 6311332b26da7f2ef61fe56e79245de5b33da093..07a3f68862f0669f018831a8d0b3d6f0d1a4b139 100644
+--- a/Telegram/SourceFiles/media/view/media_view_recognition_translation.cpp
++++ b/Telegram/SourceFiles/media/view/media_view_recognition_translation.cpp
+@@ -14,6 +14,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "history/history.h"
+ #include "lang/lang_keys.h"
+ #include "lang/translate_provider.h"
++#include "tele/tele_translate_local.h"
+ #include "ui/painter.h"
+ 
+ #include "styles/style_media_view.h"
+@@ -37,6 +38,7 @@ struct TranslationPart {
+ } // namespace
+ 
+ struct RecognitionTranslation::Request : base::has_weak_ptr {
++	rpl::lifetime lifetime;
+ 	std::deque<TranslationBatch> batches;
+ 	std::vector<TranslationPart> parts;
+ 	std::vector<RecognitionSpan> spans;
+@@ -125,6 +127,7 @@ void RecognitionTranslation::translate(
+ 		: Ui::ChooseTranslateTo(LanguageId());
+ 	i->toast = toast;
+ 	i->repaint = repaint;
++	Tele::WatchTranslationMode(i->lifetime, [=] { clear(); repaint(); });
+ 	sendBatch(i);
+ 	repaint();
+ 	toast(tr::lng_bot_languages_translating_title(tr::now));
+diff --git a/Telegram/SourceFiles/mtproto/mtp_instance.cpp b/Telegram/SourceFiles/mtproto/mtp_instance.cpp
+index d2fca410644ff250a90e5575bfa2f77806277e97..110bd4c1a4015a36e825c180719b671d6e9455b3 100644
+--- a/Telegram/SourceFiles/mtproto/mtp_instance.cpp
++++ b/Telegram/SourceFiles/mtproto/mtp_instance.cpp
+@@ -29,6 +29,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_ghost.h"
+ #include "tele/tele_options.h"
+ #include "tele/tele_sealed_search_gate.h"
++#include "tele/tele_translation_guard.h"
+ 
+ namespace MTP {
+ namespace {
+@@ -1120,7 +1121,8 @@ void Instance::Private::sendRequest(
+ 		mtpRequestId afterRequestId) {
+ 	const auto session = getSession(shiftedDcId);
+ 
+-	const auto held = Tele::HoldSealedSearchRequest(_instance, request, requestId) || Tele::Scripting::BeforeSend(
++	const auto held = Tele::HoldRemoteTranslation(_instance, request, requestId)
++		|| Tele::HoldSealedSearchRequest(_instance, request, requestId) || Tele::Scripting::BeforeSend(
+ 		_instance,
+ 		requestId,
+ 		request->constData() + SerializedRequest::kMessageBodyPosition,
+diff --git a/Telegram/SourceFiles/mtproto/session.cpp b/Telegram/SourceFiles/mtproto/session.cpp
+index eced50a8206148147932c8ed1cbfff592d904557..e1df5bd7d176d4ad20a35c16b386c60e87da82d5 100644
+--- a/Telegram/SourceFiles/mtproto/session.cpp
++++ b/Telegram/SourceFiles/mtproto/session.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "tele/tele_sealed_search_gate.h"
++#include "tele/tele_translation_guard.h"
+ #include "tele/tele_tor.h"
+ #include "mtproto/session.h"
+ 
+@@ -436,7 +437,8 @@ QString Session::transport() const {
+ void Session::sendPrepared(
+ 		const SerializedRequest &request,
+ 		crl::time msCanWait) {
+-	if (Tele::HoldSealedSearchRequest(_instance, request, request->requestId) || Test::HoldRequest(_instance, request)) {
++	if (Tele::HoldRemoteTranslation(_instance, request, request->requestId)
++		|| Tele::HoldSealedSearchRequest(_instance, request, request->requestId) || Test::HoldRequest(_instance, request)) {
+ 		return;
+ 	}
+ 	DEBUG_LOG(("MTP Info: adding request to toSendMap, msCanWait %1"
+diff --git a/Telegram/SourceFiles/mtproto/session_private.cpp b/Telegram/SourceFiles/mtproto/session_private.cpp
+index 636096023c7e8e6d0333ab5ac7321c3d9db67739..e11fb2a131139503f1fb68939df16796e6c1cfbd 100644
+--- a/Telegram/SourceFiles/mtproto/session_private.cpp
++++ b/Telegram/SourceFiles/mtproto/session_private.cpp
+@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "base/options.h"
+ #include "mtproto/session_private.h"
+ #include "tele/tele_message_proxy.h"
++#include "tele/tele_translation_guard.h"
+ 
+ #include "core/version.h"
+ #include "tele/tele_session_details.h"
+@@ -775,6 +776,7 @@ void SessionPrivate::tryToSend() {
+ 			locker1.unlock();
+ 		}
+ 
++		Tele::DropPendingTranslations(sendAll ? _sessionData.get() : nullptr, _resendingIds);
+ 		auto totalSending = int(toSend.size());
+ 		auto sendingFrom = begin(toSend);
+ 		auto sendingTill = end(toSend);
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 8baea4bfd658a5de07b101f712ca158bef4a9466..8cebd2091e5f9d9822fd7a03f2a079e10fcf75cb 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -1,4 +1,5 @@
+ #include "settings/settings_tele.h"
++#include "tele/tele_translate_local.h"
+ #include "tele/tele_tor_box.h"
+ 
+ #include "base/event_filter.h"
+@@ -4081,6 +4082,19 @@ void FillPrivacy(SectionBuilder &builder) {
+ 		});
+ 	}
+ 	AddGroupDivider(builder);
++	AddGroupTitle(builder, u"Translation"_q);
++	AddOptionToggle(builder, ::Tele::kOptionOfflineTranslation,
++		{ u"local"_q, u"translate"_q, u"language"_q, u"offline"_q });
++	AddButton(builder, {
++		.id = u"tele-translation-packs"_q,
++		.title = rpl::single(::Tele::Lower(u"Language packs"_q)),
++		.st = &st::settingsButtonNoIcon,
++		.onClick = [controller = builder.controller()] {
++			controller->show(Box(::Tele::TranslationPacksBox));
++		},
++		.keywords = { u"models"_q, u"offline"_q, u"translation"_q },
++	});
++	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Statistics"_q);
+ 	AddOptionToggle(
+ 		builder,
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_ai.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_ai.cpp
+index 345a4880d03b5444957e5d02b64938ce4e27b23e..10cb9b798956120a414b2be57c55f13ab2df5f5d 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_ai.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_ai.cpp
+@@ -516,6 +516,9 @@ void TranslateTexts(
+ 		return false;
+ 	}
+ 	const auto language = (flags.v & (1 << 0)) ? qs(to) : QString();
++	if (OfflineTranslation() && !language.isEmpty()) {
++		return false;
++	}
+ 	const auto style = (flags.v & (1 << 2)) ? qs(tone) : QString();
+ 	Ask(providerId, AiCapability::Summarize, [=](JSContext *ctx) {
+ 		auto input = TextInput(ctx, text->text, text->entities);
+@@ -598,6 +601,9 @@ struct ToneInfo {
+ 	const auto proofread = (flags.v & (1 << 0)) != 0;
+ 	const auto emojify = (flags.v & (1 << 3)) != 0;
+ 	const auto language = (flags.v & (1 << 1)) ? qs(translate) : QString();
++	if (OfflineTranslation() && !language.isEmpty()) {
++		return false;
++	}
+ 	const auto style = (flags.v & (1 << 2)) ? ToneOf(session, tone) : ToneInfo();
+ 	const auto &data = text.data();
+ 	const auto body = qs(data.vtext());
+@@ -1202,7 +1208,8 @@ bool AiAnswerRequest(
+ 		});
+ 	};
+ 	crl::on_main(session, [=, request = std::string(bytes)] {
+-		if (!handler(session, providerId, request, finish)) {
++		if ((capability == AiCapability::Translate && OfflineTranslation())
++			|| !handler(session, providerId, request, finish)) {
+ 			finish(ErrorBuffer("AI_PROVIDER_FAILED"));
+ 		}
+ 	});
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index a53fc79380dc00480e9c4030ac73b6bcd3cd4859..d58b2a9631ba0981756dfd25e803948ba58c14f2 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -3,6 +3,8 @@
+ #include "base/options.h"
+ #include "tele/tele_title_template.h"
+ 
++#include <atomic>
++
+ namespace Tele {
+ 
+ const char kOptionHideStories[] = "tele-hide-stories";
+@@ -185,6 +187,7 @@ const char kOptionCalcmula[] = "tele-calcmula";
+ const char kOptionCalcmulaLocal[] = "tele-calcmula-local";
+ const char kOptionCalcmulaPreview[] = "tele-calcmula-preview";
+ const char kOptionCalcmulaInline[] = "tele-calcmula-inline";
++const char kOptionOfflineTranslation[] = "tele-offline-translation";
+ const char kOptionTranslateOut[] = "tele-translate-out";
+ const char kOptionCopyEmojiId[] = "tele-copy-emoji-id";
+ const char kOptionCopyFilePath[] = "tele-copy-file-path";
+@@ -1417,6 +1420,14 @@ base::options::toggle CalcmulaInlineOption({
+ 	.defaultValue = true,
+ });
+ 
++std::atomic<bool> LocalOnly = false;
++
++base::options::toggle OfflineTranslationOption({
++	.id = kOptionOfflineTranslation,
++	.name = "Offline translation",
++	.description = "Use installed language packs only.",
++});
++
+ base::options::toggle TranslateOutOption({
+ 	.id = kOptionTranslateOut,
+ 	.name = "Translate before sending",
+@@ -3678,6 +3689,17 @@ bool CalcmulaInline() {
+ 	return CalcmulaInlineOption.value();
+ }
+ 
++bool OfflineTranslation() {
++	return LocalOnly.load();
++}
++
++void TrackOfflineTranslation(rpl::lifetime &lifetime) {
++	LocalOnly.store(OfflineTranslationOption.value());
++	OfflineTranslationOption.changes() | rpl::on_next([] {
++		LocalOnly.store(OfflineTranslationOption.value());
++	}, lifetime);
++}
++
+ bool TranslateOut() {
+ 	return TranslateOutOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 37756d7524a972ac53cb6186f967c5164f0551fd..3d6c271c640ff3e28d5856695f9577eb514cd438 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -180,6 +180,7 @@ extern const char kOptionCalcmula[];
+ extern const char kOptionCalcmulaLocal[];
+ extern const char kOptionCalcmulaPreview[];
+ extern const char kOptionCalcmulaInline[];
++extern const char kOptionOfflineTranslation[];
+ extern const char kOptionTranslateOut[];
+ extern const char kOptionCopyEmojiId[];
+ extern const char kOptionCopyFilePath[];
+@@ -587,6 +588,8 @@ void SetStreamerMode(bool enabled);
+ [[nodiscard]] bool CalcmulaLocal();
+ [[nodiscard]] bool CalcmulaPreview();
+ [[nodiscard]] bool CalcmulaInline();
++[[nodiscard]] bool OfflineTranslation();
++void TrackOfflineTranslation(rpl::lifetime &lifetime);
+ [[nodiscard]] bool TranslateOut();
+ [[nodiscard]] bool CopyEmojiId();
+ [[nodiscard]] bool CopyFilePath();
+diff --git a/Telegram/SourceFiles/tele/tele_sealed.cpp b/Telegram/SourceFiles/tele/tele_sealed.cpp
+index 393ea22dd05dc2375ea3eb596a14b54b9b8e614c..065afbeeaf4c09febd7cdd56e5a5c7ea5eee7c85 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed.cpp
+@@ -635,6 +635,15 @@ void AddSealedMessageAction(
+ 		const auto weak = base::make_weak(view);
+ 		const auto id = item->fullId();
+ 		const auto epoch = SealedAutomaticEpoch();
++		if (OfflineTranslation()) {
++			menu->addAction(Lower(u"Translate offline"_q), SessionAction(controller, [=] {
++				const auto current = controller->session().data().message(id);
++				if (current && weak && weak->data() == current && epoch == SealedAutomaticEpoch()
++					&& current->originalText().text == text && canCopy(current)) {
++					TranslateSealedText(controller, weak.get());
++				}
++			}), &st::menuIconTranslate);
++		}
+ 		menu->addAction(Lower(u"Copy decrypted text"_q), SessionAction(controller, [=] {
+ 			const auto current = controller->session().data().message(id);
+ 			if (current && weak && weak->data() == current && epoch == SealedAutomaticEpoch()
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_view.cpp b/Telegram/SourceFiles/tele/tele_sealed_view.cpp
+index 5d12cb3158507d8f71cee6776ca2bb423e849b05..d9ed328f7f071d7c248c840216e2a763a8e11f0d 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_view.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_view.cpp
+@@ -9,6 +9,9 @@
+ #include "tele/tele_sealed_text.h"
+ 
+ #include "base/weak_ptr.h"
++#include "tele/tele_translate_local.h"
++#include "boxes/translate_box.h"
++#include "ui/layers/generic_box.h"
+ #include "core/application.h"
+ #include "crl/crl_on_main.h"
+ #include "data/data_session.h"
+@@ -708,6 +711,18 @@ bool HasSealedDecryptedText(const HistoryView::Element *view) {
+ 	return TextForCopy(view);
+ }
+ 
++void TranslateSealedText(
++		Window::SessionController *controller,
++		const HistoryView::Element *view) {
++	if (!OfflineTranslation() || !controller || !view
++		|| &controller->session() != &view->history()->session()) return;
++	auto text = TextWithEntities();
++	if (TextForCopy(view, &text)) {
++		controller->show(Box(PrivateTranslationBox, &controller->session(), std::move(text),
++			Ui::ChooseTranslateTo(view->history())));
++	}
++}
++
+ void CopySealedDecryptedText(
+ 		Window::SessionController *controller,
+ 		const HistoryView::Element *view) {
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_view.h b/Telegram/SourceFiles/tele/tele_sealed_view.h
+index 4634feb4d010260e19502ba88c095f1795cb9ae3..1d4bbf25daf6ee24f10ad4e665c5b0901b48fd5b 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_view.h
++++ b/Telegram/SourceFiles/tele/tele_sealed_view.h
+@@ -40,6 +40,9 @@ void PaintSealedViewLock(
+ 	int dateY,
+ 	int dateHeight,
+ 	int outerWidth);
++void TranslateSealedText(
++	Window::SessionController *controller,
++	const HistoryView::Element *view);
+ void CopySealedDecryptedText(
+ 	Window::SessionController *controller,
+ 	const HistoryView::Element *view);
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index bfd40288baa546168043ae1eac99b0bcac64ec06..af6f067d6914a49c54178d243c7bb6ed44148a78 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -302,6 +302,7 @@ struct Spec {
+ 		Toggle(kOptionCalcmulaLocal),
+ 		Toggle(kOptionCalcmulaPreview),
+ 		Toggle(kOptionCalcmulaInline),
++		Toggle(kOptionOfflineTranslation),
+ 		Toggle(kOptionTranslateOut),
+ 		Toggle(kOptionCopyEmojiId),
+ 		Toggle(kOptionCopyFilePath),
+diff --git a/Telegram/SourceFiles/tele/tele_translate_local.cpp b/Telegram/SourceFiles/tele/tele_translate_local.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..a2d0027260392de7a4203cf864482ca12ab10c8d
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_translate_local.cpp
+@@ -0,0 +1,356 @@
++#include "tele/tele_translate_local.h"
++
++#include "base/options.h"
++#include "boxes/translate_box.h"
++#include "boxes/translate_box_content.h"
++#include "core/application.h"
++#include "core/file_utilities.h"
++#include "core/ui_integration.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_options.h"
++#include "tele/tele_sealed_auto.h"
++#include "tele/tele_translate_text.h"
++#include "ui/layers/generic_box.h"
++#include "ui/layers/show.h"
++#include "ui/widgets/labels.h"
++#include "styles/style_boxes.h"
++#include "styles/style_layers.h"
++
++#include <QtCore/QDir>
++#include <QtCore/QFile>
++#include <QtCore/QJsonArray>
++#include <QtCore/QJsonDocument>
++#include <QtCore/QJsonObject>
++#include <QtCore/QPointer>
++#include <QtCore/QProcess>
++#include <QtCore/QSaveFile>
++#include <QtCore/QTimer>
++#include <deque>
++
++namespace Tele {
++namespace {
++
++using Provider = Ui::TranslateProvider;
++using Request = Ui::TranslateProviderRequest;
++using Result = Ui::TranslateProviderResult;
++using Error = Ui::TranslateProviderError;
++
++QString Root() {
++	return QDir::homePath() + u"/.quantum-tele/translation"_q;
++}
++
++QString Python() {
++#ifdef Q_OS_WIN
++	return Root() + u"/venv/Scripts/python.exe"_q;
++#else
++	return Root() + u"/venv/bin/python"_q;
++#endif
++}
++
++bool Installed() {
++	return QFileInfo(Python()).isFile()
++		&& QFileInfo(Root() + u"/venv/.qt-translation"_q).isFile()
++		&& QFileInfo(Root() + u"/models/lid.176.ftz"_q).isFile()
++		&& QFileInfo(Root() + u"/models/translate-en_ru-1_9.argosmodel"_q).isFile()
++		&& QFileInfo(Root() + u"/models/translate-ru_en-1_9.argosmodel"_q).isFile();
++}
++
++QByteArray Resource(const QString &name) {
++	auto file = QFile(u":/tele/translate/"_q + name);
++	return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
++}
++
++rpl::producer<> ModeChanges() {
++	return base::options::lookup<bool>(kOptionOfflineTranslation).changes();
++}
++
++struct Job {
++	QPointer<QObject> owner;
++	TranslationText plan;
++	QByteArray line;
++	Fn<void(Result)> done;
++};
++
++void Deliver(Job job, Result result) {
++	if (job.owner) {
++		QTimer::singleShot(0, job.owner, [done = std::move(job.done), result = std::move(result)] {
++			done(result);
++		});
++	}
++}
++
++class Engine final : public QObject {
++public:
++	Engine() : QObject(&Core::App()) {
++		Core::App().passcodeLockChanges() | rpl::on_next([=](bool locked) {
++			if (locked) stop();
++		}, _lifetime);
++		ModeChanges() | rpl::on_next([=] { stop(); }, _lifetime);
++		_timer.setSingleShot(true);
++		connect(&_timer, &QTimer::timeout, this, [=] { stop(); });
++	}
++
++	~Engine() override {
++		_jobs.clear();
++		stop();
++	}
++
++	void submit(Job job) {
++		if (_jobs.size() >= 128) {
++			Deliver(std::move(job), { .error = Error::Unknown });
++			return;
++		}
++		_jobs.push_back(std::move(job));
++		if (_jobs.size() == 1) next();
++	}
++
++private:
++	void stop() {
++		_timer.stop();
++		if (const auto process = base::take(_process)) {
++			process->disconnect(this);
++			process->kill();
++			process->deleteLater();
++		}
++		_buffer.clear();
++		for (auto &job : base::take(_jobs)) {
++			Deliver(std::move(job), { .error = Error::Unknown });
++		}
++	}
++
++	bool start() {
++		const auto code = Resource(u"worker.py"_q);
++		if (code.isEmpty() || !Installed()) return false;
++		const auto process = _process = new QProcess(this);
++		auto environment = QProcessEnvironment();
++#ifdef Q_OS_WIN
++		environment.insert(u"SystemRoot"_q, qEnvironmentVariable("SystemRoot"));
++		environment.insert(u"WINDIR"_q, qEnvironmentVariable("WINDIR"));
++#endif
++		environment.insert(u"OPENBLAS_NUM_THREADS"_q, u"1"_q);
++		environment.insert(u"OMP_NUM_THREADS"_q, u"3"_q);
++		process->setProcessEnvironment(environment);
++		process->setWorkingDirectory(Root());
++		process->setStandardErrorFile(QProcess::nullDevice());
++		connect(process, &QProcess::errorOccurred, this, [=] { stop(); });
++		connect(process, &QProcess::finished, this, [=] { stop(); });
++		connect(process, &QProcess::readyReadStandardOutput, this, [=] { receive(); });
++		process->start(Python(), { u"-I"_q, u"-B"_q, u"-u"_q, u"-c"_q,
++			QString::fromUtf8(code), Root() + u"/models"_q });
++		return (_process != nullptr);
++	}
++
++	void next() {
++		while (!_jobs.empty() && !_jobs.front().owner) _jobs.pop_front();
++		if (_jobs.empty()) {
++			_timer.start(60000);
++			return;
++		}
++		if (!OfflineTranslation() || Core::App().passcodeLocked()
++			|| (!_process && !start())) {
++			stop();
++			return;
++		}
++		_timer.start(90000);
++		const auto line = base::take(_jobs.front().line);
++		if (_process->write(line) != line.size()) stop();
++	}
++
++	void receive() {
++		_buffer += _process->readAllStandardOutput();
++		if (_jobs.empty() || _buffer.size() > 1024 * 1024) {
++			stop();
++			return;
++		}
++		if (!_buffer.endsWith('\n')) return;
++		const auto answer = QJsonDocument::fromJson(base::take(_buffer)).object();
++		auto job = std::move(_jobs.front());
++		_jobs.pop_front();
++		auto result = Result{ .error = Error::Unknown };
++		if (answer.value(u"error"_q).toString() == u"missing"_q) {
++			result.error = Error::LocalLanguagePackMissing;
++		} else if (answer.value(u"texts"_q).isArray()) {
++			auto pieces = QStringList();
++			for (const auto &v : answer.value(u"texts"_q).toArray()) {
++				pieces.push_back(v.toString());
++			}
++			if (auto text = job.plan.restore(pieces)) {
++				result = Result{ .text = std::move(text) };
++			}
++		}
++		Deliver(std::move(job), std::move(result));
++		next();
++	}
++
++	std::deque<Job> _jobs;
++	QProcess *_process = nullptr;
++	QByteArray _buffer;
++	QTimer _timer;
++	rpl::lifetime _lifetime;
++};
++
++class Router final : public QObject, public Provider {
++public:
++	explicit Router(Fn<std::unique_ptr<Provider>()> create)
++	: _create(std::move(create)) {
++		if (!OfflineTranslation()) _remote = _create();
++		ModeChanges() | rpl::on_next([=] {
++			_remote.reset();
++		}, _lifetime);
++	}
++
++	bool supportsMessageId() const override {
++		return !OfflineTranslation() && remote()->supportsMessageId();
++	}
++
++	void request(Request request, LanguageId to, Fn<void(Result)> done) override {
++		if (OfflineTranslation()) {
++			TranslateLocally(this, std::move(request.text), to, std::move(done));
++		} else {
++			remote()->request(std::move(request), to, std::move(done));
++		}
++	}
++
++	void requestBatch(
++			std::vector<Request> requests,
++			const LanguageId &to,
++			Fn<void(int, Result)> one,
++			Fn<void()> all) override {
++		if (OfflineTranslation()) {
++			Provider::requestBatch(std::move(requests), to, std::move(one), std::move(all));
++		} else {
++			remote()->requestBatch(std::move(requests), to, std::move(one), std::move(all));
++		}
++	}
++
++private:
++	Provider *remote() const {
++		if (!_remote) _remote = _create();
++		return _remote.get();
++	}
++	Fn<std::unique_ptr<Provider>()> _create;
++	mutable std::unique_ptr<Provider> _remote;
++	rpl::lifetime _lifetime;
++};
++
++}
++
++std::unique_ptr<Provider> RouteTranslations(Fn<std::unique_ptr<Provider>()> create) {
++	return std::make_unique<Router>(std::move(create));
++}
++
++void WatchTranslationMode(rpl::lifetime &lifetime, Fn<void()> changed) {
++	ModeChanges() | rpl::on_next(std::move(changed), lifetime);
++}
++
++bool ShowOfflineTranslate(const QString &text, bool enabled) {
++	return OfflineTranslation() ? !text.startsWith(u"tele-sealed:"_q) : enabled;
++}
++
++void TranslationPopupError(Ui::TranslateProviderResult &result) {
++	if (OfflineTranslation() && result.error == Error::LocalLanguagePackMissing) {
++		result.text = TextWithEntities{ Lower(u"Check offline language packs."_q) };
++	}
++}
++
++void TranslateLocally(
++		QObject *owner,
++		TextWithEntities text,
++		LanguageId to,
++		Fn<void(Result)> done) {
++	auto job = Job{ .owner = owner, .done = std::move(done) };
++	if (!OfflineTranslation() || !owner || !to || Core::App().passcodeLocked()) {
++		Deliver(std::move(job), { .error = Error::Unknown });
++		return;
++	}
++	auto plan = PrepareTranslation(std::move(text));
++	if (!plan) {
++		Deliver(std::move(job), { .error = Error::Unknown });
++		return;
++	}
++	if (plan->spans.empty()) {
++		Deliver(std::move(job), { .text = std::move(plan->original) });
++		return;
++	}
++	if (!Installed()) {
++		Deliver(std::move(job), { .error = Error::LocalLanguagePackMissing });
++		return;
++	}
++	job.line = QJsonDocument(QJsonObject{
++		{ u"to"_q, to.twoLetterCode() },
++		{ u"texts"_q, QJsonArray::fromStringList(plan->segments()) },
++	}).toJson(QJsonDocument::Compact) + '\n';
++	if (job.line.size() > 256 * 1024) {
++		Deliver(std::move(job), { .error = Error::Unknown });
++		return;
++	}
++	job.plan = std::move(*plan);
++	static auto engine = QPointer<Engine>();
++	if (!engine) engine = new Engine();
++	engine->submit(std::move(job));
++}
++
++void TranslationPacksBox(not_null<Ui::GenericBox*> box) {
++	box->setTitle(rpl::single(Lower(u"Language packs"_q)));
++	const auto title = Installed()
++		? Lower(u"Offline engine installed."_q)
++		: Lower(u"Run the setup script with Python 3.12."_q);
++	box->addRow(object_ptr<Ui::FlatLabel>(box, title + u"\n"_q
++		+ Lower(u"Setup downloads English and Russian outside QT’s proxy."_q),
++		st::boxLabel), style::al_justify);
++	box->addButton(rpl::single(Lower(u"Save setup script"_q)), [=] {
++		FileDialog::GetWritePath(box.get(), Lower(u"Save setup script"_q),
++			QStringLiteral("Python (*.py)"), QStringLiteral("QT-translate.py"),
++			crl::guard(box, [=](QString &&path) {
++				if (path.isEmpty()) return;
++				auto file = QSaveFile(path);
++				const auto bytes = Resource(u"setup.py"_q);
++				if (bytes.isEmpty() || !file.open(QIODevice::WriteOnly)
++					|| file.write(bytes) != bytes.size() || !file.commit()) {
++					box->uiShow()->showToast(Lower(u"Could not save the script."_q));
++				} else {
++					box->closeBox();
++				}
++			}));
++	});
++	box->addButton(rpl::single(Lower(u"Close"_q)), [=] { box->closeBox(); });
++}
++
++void PrivateTranslationBox(
++		not_null<Ui::GenericBox*> box,
++		not_null<Main::Session*> session,
++		TextWithEntities text,
++		LanguageId to) {
++	const auto close = [=] { box->closeBox(); };
++	if (!OfflineTranslation() || Core::App().passcodeLocked()) {
++		close();
++		return;
++	}
++	ModeChanges() | rpl::on_next(close, box->lifetime());
++	SealedAutomaticChanges() | rpl::on_next(close, box->lifetime());
++	Core::App().passcodeLockChanges() | rpl::on_next(close, box->lifetime());
++	const auto language = box->lifetime().make_state<rpl::variable<LanguageId>>(to);
++	Ui::TranslateBoxContent(box, {
++		.text = text,
++		.hasCopyRestriction = true,
++		.textContext = Core::TextContext({ .session = session }),
++		.to = language->value(),
++		.chooseTo = [=] {
++			box->uiShow()->showBox(Ui::ChooseTranslateToBox(
++				language->current(), crl::guard(box, [=](LanguageId id) { *language = id; })));
++		},
++		.request = [=](LanguageId id, Fn<void(Ui::TranslateBoxContentResult)> done) {
++			TranslateLocally(box.get(), text, id, [=](Result result) {
++				TranslationPopupError(result);
++				done({
++					.text = std::move(result.text),
++					.error = result.error == Error::None
++						? Ui::TranslateBoxContentError::None
++						: Ui::TranslateBoxContentError::Unknown,
++				});
++			});
++		},
++	});
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_translate_local.h b/Telegram/SourceFiles/tele/tele_translate_local.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..76c03d2cfbc878941a30309d2b8abc8e78c7dca6
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_translate_local.h
+@@ -0,0 +1,35 @@
++#pragma once
++
++#include <translate_provider.h>
++
++namespace Main {
++class Session;
++}
++
++namespace Ui {
++class GenericBox;
++}
++
++namespace Tele {
++
++[[nodiscard]] std::unique_ptr<Ui::TranslateProvider> RouteTranslations(
++	Fn<std::unique_ptr<Ui::TranslateProvider>()> create);
++
++void WatchTranslationMode(rpl::lifetime &lifetime, Fn<void()> changed);
++[[nodiscard]] bool ShowOfflineTranslate(const QString &text, bool enabled);
++void TranslationPopupError(Ui::TranslateProviderResult &result);
++
++void TranslateLocally(
++	QObject *owner,
++	TextWithEntities text,
++	LanguageId to,
++	Fn<void(Ui::TranslateProviderResult)> done);
++
++void TranslationPacksBox(not_null<Ui::GenericBox*> box);
++void PrivateTranslationBox(
++	not_null<Ui::GenericBox*> box,
++	not_null<Main::Session*> session,
++	TextWithEntities text,
++	LanguageId to);
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_translate_out.cpp b/Telegram/SourceFiles/tele/tele_translate_out.cpp
+index ce8d6b42bee9129c474e01f6638fb4f651e59fec..a417dd46def6c796cf47477ffd012968b12a753a 100644
+--- a/Telegram/SourceFiles/tele/tele_translate_out.cpp
++++ b/Telegram/SourceFiles/tele/tele_translate_out.cpp
+@@ -1,4 +1,6 @@
+ #include "tele/tele_translate_out.h"
++#include "tele/tele_translate_local.h"
++#include "tele/tele_sealed_auto.h"
+ #include "tele/tele_sealed_send.h"
+ 
+ #include "api/api_text_entities.h"
+@@ -61,6 +63,7 @@ private:
+ 	const std::shared_ptr<ChatHelpers::Show> _show;
+ 	MTP::Sender _api;
+ 	mtpRequestId _requestId = 0;
++	uint64 _generation = 0;
+ 
+ };
+ 
+@@ -74,7 +77,7 @@ Translator::Translator(
+ }
+ 
+ bool Translator::available() const {
+-	return !SealedFieldPrivate(_field)
++	return (OfflineTranslation() || !SealedFieldPrivate(_field))
+ 		&& TranslateOut() && !_field->getLastText().trimmed().isEmpty();
+ }
+ 
+@@ -94,6 +97,7 @@ std::optional<Selection> Translator::selection() const {
+ }
+ 
+ void Translator::choose(std::optional<Selection> selection) {
++	const auto local = OfflineTranslation();
+ 	const auto saved = LanguageId::FromName(TranslateOutTo());
+ 	auto selected = std::vector<LanguageId>();
+ 	if (saved) {
+@@ -104,7 +108,7 @@ void Translator::choose(std::optional<Selection> selection) {
+ 		Ui::ChooseLanguageBox,
+ 		tr::lng_translate_menu_to() | rpl::map(Lower),
+ 		[=](std::vector<LanguageId> ids) {
+-			if (ids.empty()) {
++			if (ids.empty() || OfflineTranslation() != local) {
+ 				return;
+ 			}
+ 			SetTranslateOutTo(ids.front().name());
+@@ -130,6 +134,27 @@ void Translator::translate(
+ 		: _field->getTextWithAppliedMarkdown();
+ 	const auto session = &_show->session();
+ 	_api.request(base::take(_requestId)).cancel();
++	const auto generation = ++_generation;
++	if (OfflineTranslation()) {
++		const auto snapshot = _field->getTextWithTags();
++		const auto epoch = SealedAutomaticEpoch();
++		const auto sealed = SealedFieldPrivate(_field);
++		TranslateLocally(this, {
++			text.text,
++			TextUtilities::ConvertTextTagsToEntities(text.tags),
++		}, to, [=](Ui::TranslateProviderResult result) {
++			if (generation != _generation || !OfflineTranslation()
++				|| !available() || snapshot != _field->getTextWithTags()
++				|| sealed != SealedFieldPrivate(_field)
++				|| (sealed && epoch != SealedAutomaticEpoch())) return;
++			if (!result.text) {
++				ShowTeleToast(_show, Lower(u"Check offline language packs."_q));
++				return;
++			}
++			apply(original, std::move(*result.text), selection);
++		});
++		return;
++	}
+ 	_requestId = _api.request(MTPmessages_TranslateText(
+ 		MTP_flags(Flag::f_text),
+ 		MTP_inputPeerEmpty(),
+@@ -143,6 +168,7 @@ void Translator::translate(
+ 		MTP_string(to.twoLetterCode()),
+ 		MTPstring()
+ 	)).done([=](const MTPmessages_TranslatedText &result) {
++		if (generation != _generation || OfflineTranslation() || SealedFieldPrivate(_field)) return;
+ 		_requestId = 0;
+ 		const auto &list = result.data().vresult().v;
+ 		if (list.isEmpty()) {
+diff --git a/Telegram/SourceFiles/tele/tele_translate_test.cpp b/Telegram/SourceFiles/tele/tele_translate_test.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..65de5eb9c9d772bfe30599ab4e3e2834d6617712
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_translate_test.cpp
+@@ -0,0 +1,85 @@
++#include "tele/tele_translate_test.h"
++
++#include "tele/tele_translate_text.h"
++#include "tele/tele_translation_policy.h"
++
++namespace Tele {
++
++QString TestOfflineTranslation() {
++	const auto blocked = [](std::initializer_list<mtpPrime> request) {
++		return IsRemoteTranslation({ request.begin(), request.size() });
++	};
++	if (!blocked({ mtpPrime(mtpc_messages_translateText) })
++		|| !blocked({ mtpPrime(mtpc_messages_translateRichMessage) })
++		|| !blocked({ mtpPrime(mtpc_feed_translatePosts) })
++		|| !blocked({ mtpPrime(mtpc_invokeWithoutUpdates), mtpPrime(mtpc_messages_translateText) })
++		|| !blocked({ mtpPrime(mtpc_messages_composeMessageWithAI), 2 })
++		|| !blocked({ mtpPrime(mtpc_messages_composeRichMessageWithAI), 2 })
++		|| !blocked({ mtpPrime(mtpc_messages_summarizeText), 1 })
++		|| blocked({ mtpPrime(mtpc_messages_getHistory) })
++		|| blocked({ mtpPrime(mtpc_messages_sendMessage) })
++		|| blocked({ mtpPrime(mtpc_messages_composeMessageWithAI), 1 })
++		|| blocked({ mtpPrime(mtpc_messages_summarizeText), 0 })
++		|| blocked({})) {
++		return QStringLiteral("incorrect network policy");
++	}
++	const auto emoji = QString::fromUcs4(U"🧑🏽‍🚀");
++	const auto id = QStringLiteral("5184994013073187167");
++	const auto url = QStringLiteral("https://example.com/abc");
++	const auto sample = [&](QString first, QString second) {
++		auto data = TextWithEntities();
++		data.text = first + u' ' + emoji + u" @alice\n"_q + second
++			+ u" cmd x\n"_q + url + u"\n"_q + QString::fromUcs4(U"👋");
++		const auto body = int(data.text.indexOf(second));
++		const auto symbol = int(first.size() + 1);
++		data.entities = {
++			{ EntityType::Blockquote, 0, body - 1, u"1"_q },
++			{ EntityType::Bold, 0, int(first.size()) },
++			{ EntityType::Italic, 0, int(first.size()) },
++			{ EntityType::CustomEmoji, symbol, int(emoji.size()), id },
++			{ EntityType::CustomUrl, body, int(second.size()), url },
++			{ EntityType::Spoiler, body, int(second.size()) },
++			{ EntityType::StrikeOut, body, int(second.size()) },
++			{ EntityType::Underline, body, int(second.size()) },
++			{ EntityType::Code, body + int(second.size()) + 1, 5 },
++		};
++		return data;
++	};
++	const auto from = sample(u"Hello"_q, u"World"_q);
++	const auto target = sample(u"Здравствуйте"_q, u"Мир"_q);
++	const auto plan = PrepareTranslation(from);
++	if (!plan || plan->segments() != QStringList{ u"Hello"_q, u"World"_q }
++		|| plan->restore({ u"Здравствуйте"_q, u"Мир"_q }) != target
++		|| plan->restore({ u"Drop"_q })
++		|| plan->restore({ u"Added\nrow"_q, u"Text"_q })
++		|| plan->restore({ {}, u"Text"_q })) {
++		return QStringLiteral("formatted text or protected spans changed");
++	}
++	const auto source = TextWithEntities{
++		u"Hello "_q + emoji, { { EntityType::Bold, 0, 5 },
++			{ EntityType::CustomEmoji, 6, int(emoji.size()), id } },
++	};
++	const auto tagged = TextUtilities::ConvertEntitiesToTextTags(source.entities);
++	const auto roundtrip = PrepareTranslation({
++		source.text, TextUtilities::ConvertTextTagsToEntities(tagged),
++	});
++	if (!roundtrip) return QStringLiteral("draft tags rejected");
++	const auto output = roundtrip->restore({ u"Привет"_q });
++	if (!output || output->text != u"Привет "_q + emoji
++		|| output->entities.size() != 2 || output->entities[0].type() != EntityType::Bold
++		|| output->entities[0].length() != 6 || output->entities[1].offset() != 7
++		|| output->entities[1].type() != EntityType::CustomEmoji || output->entities[1].data() != id
++		|| TextUtilities::ConvertTextTagsToEntities(
++			TextUtilities::ConvertEntitiesToTextTags(output->entities)) != output->entities) {
++		return QStringLiteral("draft lost custom emoji or formatting");
++	}
++	const auto locked = PrepareTranslation({ u"Hello"_q, { { EntityType::Pre, 0, 5, u"cpp"_q } } });
++	if (!locked || !locked->segments().isEmpty() || locked->restore({}) != locked->original
++		|| PrepareTranslation({ u"test"_q, { { EntityType::Bold, 2, 5 } } })
++		|| PrepareTranslation({ emoji, { { EntityType::Bold, 0, 1 } } })) {
++		return QStringLiteral("invalid entity handling");
++	}
++	return {};
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_translate_test.h b/Telegram/SourceFiles/tele/tele_translate_test.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..98e12bd667a1848681bf21716e664208957b7bda
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_translate_test.h
+@@ -0,0 +1,9 @@
++#pragma once
++
++#include <QtCore/QString>
++
++namespace Tele {
++
++[[nodiscard]] QString TestOfflineTranslation();
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_translate_text.cpp b/Telegram/SourceFiles/tele/tele_translate_text.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..2cd68876e56e05e7f2b2bdb29a311bbfb03acaab
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_translate_text.cpp
+@@ -0,0 +1,130 @@
++#include "tele/tele_translate_text.h"
++
++#include <QtCore/QTextBoundaryFinder>
++#include <algorithm>
++
++namespace Tele {
++namespace {
++
++bool Translatable(EntityType type) {
++	switch (type) {
++	case EntityType::Bold:
++	case EntityType::Semibold:
++	case EntityType::Italic:
++	case EntityType::Underline:
++	case EntityType::StrikeOut:
++	case EntityType::Blockquote:
++	case EntityType::Spoiler:
++	case EntityType::Subscript:
++	case EntityType::Superscript:
++	case EntityType::Marked:
++	case EntityType::CustomUrl:
++		return true;
++	default:
++		return false;
++	}
++}
++
++}
++
++std::optional<TranslationText> PrepareTranslation(TextWithEntities text) {
++	const auto size = int(text.text.size());
++	if (size <= 0 || size > 32768 || text.entities.size() > 2048) {
++		return std::nullopt;
++	}
++	auto result = TranslationText{ .original = std::move(text) };
++	const auto &source = result.original.text;
++	auto boundaries = std::vector<bool>(size + 1, false);
++	auto protect = std::vector<int>(size + 1, 0);
++	const auto mark = [&](const EntityInText &entity) {
++		if (!entity.validForText(size)) return false;
++		const auto from = entity.offset();
++		const auto till = from + entity.length();
++		boundaries[from] = boundaries[till] = true;
++		if (!Translatable(entity.type())) {
++			++protect[from];
++			--protect[till];
++		}
++		return true;
++	};
++	for (const auto &entity : result.original.entities) {
++		if (!mark(entity)) return std::nullopt;
++	}
++	const auto parsed = TextUtilities::ParseEntities(source,
++		TextParseLinks | TextParseMentions | TextParseHashtags | TextParseBotCommands);
++	for (const auto &entity : parsed.entities) {
++		if (!mark(entity)) return std::nullopt;
++	}
++	auto finder = QTextBoundaryFinder(QTextBoundaryFinder::Grapheme, source);
++	auto start = -1;
++	const auto flush = [&](int end) {
++		if (start < 0) return;
++		while (end > start && source[end - 1].isSpace()) --end;
++		if (end > start) result.spans.push_back({ start, end });
++		start = -1;
++	};
++	auto depth = 0;
++	for (auto i = 0; i < size;) {
++		const auto end = finder.toNextBoundary();
++		if (end <= i) return std::nullopt;
++		depth += protect[i];
++		if (boundaries[i]) flush(i);
++		const auto ch = source[i];
++		auto verbatim = depth > 0 || ch == u'\r' || ch == u'\n'
++			|| ch == u'\t' || ch == QChar::LineSeparator || ch == QChar::ParagraphSeparator
++			|| ch.isHighSurrogate() || ch.category() == QChar::Symbol_Other;
++		for (auto j = i + 1; j < end; ++j) {
++			if (boundaries[j]) return std::nullopt;
++			if (source[j] == u'\uFE0F' || source[j] == u'\u20E3') verbatim = true;
++		}
++		if (verbatim) {
++			flush(i);
++		} else if (start < 0 && !ch.isSpace()) {
++			start = i;
++		}
++		i = end;
++	}
++	flush(size);
++	if (result.spans.size() > 512) return std::nullopt;
++	return result;
++}
++
++QStringList TranslationText::segments() const {
++	auto result = QStringList();
++	for (const auto &span : spans) {
++		result.push_back(original.text.mid(span.from, span.till - span.from));
++	}
++	return result;
++}
++
++std::optional<TextWithEntities> TranslationText::restore(const QStringList &pieces) const {
++	if (pieces.size() != spans.size()) return std::nullopt;
++	auto result = TextWithEntities();
++	auto shift = std::vector<int>(original.text.size() + 1);
++	auto pos = 0;
++	for (auto i = 0; i < pieces.size(); ++i) {
++		const auto &piece = pieces[i];
++		if (piece.trimmed().isEmpty() || piece.contains(u'\n')
++			|| piece.contains(u'\r') || piece.contains(QChar::Null)) {
++			return std::nullopt;
++		}
++		const auto span = spans[i];
++		result.text += QStringView(original.text).mid(pos, span.from - pos);
++		result.text += piece;
++		if (result.text.size() > 131072) return std::nullopt;
++		shift[span.till] = int(piece.size()) - (span.till - span.from);
++		pos = span.till;
++	}
++	result.text += QStringView(original.text).mid(pos);
++	for (auto i = 1; i < int(shift.size()); ++i) shift[i] += shift[i - 1];
++	for (const auto &entity : original.entities) {
++		const auto from = entity.offset();
++		const auto till = from + entity.length();
++		result.entities.push_back(EntityInText(entity.type(),
++			from + shift[from], entity.length() + shift[till] - shift[from],
++			entity.data()));
++	}
++	return result;
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_translate_text.h b/Telegram/SourceFiles/tele/tele_translate_text.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..26a97b4e0c77b08698d67ff4c2fef853bb075e43
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_translate_text.h
+@@ -0,0 +1,23 @@
++#pragma once
++
++#include "ui/text/text_entity.h"
++
++#include <optional>
++
++namespace Tele {
++
++struct TranslationText {
++	TextWithEntities original;
++	struct Span {
++		int from;
++		int till;
++	};
++	QList<Span> spans;
++
++	[[nodiscard]] QStringList segments() const;
++	[[nodiscard]] std::optional<TextWithEntities> restore(const QStringList &pieces) const;
++};
++
++[[nodiscard]] std::optional<TranslationText> PrepareTranslation(TextWithEntities text);
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_translation_guard.cpp b/Telegram/SourceFiles/tele/tele_translation_guard.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..d999561c2420c889c62b7fee4a3916911107d0c9
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_translation_guard.cpp
+@@ -0,0 +1,75 @@
++#include "tele/tele_translation_guard.h"
++
++#include "crl/crl_on_main.h"
++#include "mtproto/mtp_instance.h"
++#include "mtproto/session.h"
++#include "tele/tele_options.h"
++#include "tele/tele_translation_policy.h"
++
++namespace Tele {
++namespace {
++
++[[nodiscard]] bool IsTranslation(const MTP::details::SerializedRequest &request) {
++	constexpr auto offset = MTP::details::SerializedRequest::kMessageBodyPosition;
++	if (!request || request->size() <= offset) {
++		return false;
++	}
++	return IsRemoteTranslation({
++		request->constData() + offset,
++		size_t(request->size() - offset),
++	});
++}
++
++[[nodiscard]] MTP::Response Rejected(mtpRequestId requestId) {
++	auto reply = mtpBuffer();
++	MTPRpcError(MTP_rpc_error(
++		MTP_int(400),
++		MTP_string("OFFLINE_TRANSLATION_ONLY")
++	)).write(reply);
++	return { .reply = std::move(reply), .requestId = requestId };
++}
++
++}
++
++bool HoldRemoteTranslation(
++		MTP::Instance *instance,
++		const MTP::details::SerializedRequest &request,
++		mtpRequestId requestId) {
++	if (!OfflineTranslation() || !IsTranslation(request)) {
++		return false;
++	}
++	crl::on_main(instance, [=] {
++		instance->processCallback(Rejected(requestId));
++	});
++	return true;
++}
++
++void DropPendingTranslations(
++		MTP::details::SessionData *data,
++		base::flat_map<mtpMsgId, mtpRequestId> &resending) {
++	if (!data || !OfflineTranslation()) {
++		return;
++	}
++	auto &pending = data->toSendMap();
++	auto rejected = false;
++	for (auto i = begin(pending); i != end(pending);) {
++		if (!IsTranslation(i->second)) {
++			++i;
++			continue;
++		}
++		if (const auto id = i->second.getMsgId()) {
++			resending.remove(id);
++		}
++		if (i->first) {
++			QWriteLocker lock(data->haveReceivedMutex());
++			data->haveReceivedMessages().push_back(Rejected(i->first));
++			rejected = true;
++		}
++		i = pending.erase(i);
++	}
++	if (rejected) {
++		data->queueTryToReceive();
++	}
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_translation_guard.h b/Telegram/SourceFiles/tele/tele_translation_guard.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..e234311e1999fceb9cc067d57c5330d5ce8ce727
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_translation_guard.h
+@@ -0,0 +1,25 @@
++#pragma once
++
++#include "base/flat_map.h"
++#include "mtproto/core_types.h"
++
++namespace MTP {
++class Instance;
++namespace details {
++class SerializedRequest;
++class SessionData;
++}
++}
++
++namespace Tele {
++
++[[nodiscard]] bool HoldRemoteTranslation(
++	MTP::Instance *instance,
++	const MTP::details::SerializedRequest &request,
++	mtpRequestId requestId);
++
++void DropPendingTranslations(
++	MTP::details::SessionData *data,
++	base::flat_map<mtpMsgId, mtpRequestId> &resending);
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_translation_policy.h b/Telegram/SourceFiles/tele/tele_translation_policy.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..815a80e1db06ed4565c7f5fb9cd591066fc6e159
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_translation_policy.h
+@@ -0,0 +1,62 @@
++#pragma once
++
++#include "scheme.h"
++
++#include <span>
++
++namespace Tele {
++
++[[nodiscard]] inline bool IsRemoteTranslation(std::span<const mtpPrime> body) {
++	for (auto depth = 0; !body.empty(); ++depth) {
++		if (depth == 16) {
++			return false;
++		}
++		const auto type = mtpTypeId(body.front());
++		const auto has = [&](auto flag) {
++			return body.size() < 2 || (uint32(body[1]) & uint32(flag));
++		};
++		auto skip = size_t(1);
++		switch (type) {
++		case mtpc_messages_translateText:
++		case mtpc_messages_translateRichMessage:
++		case mtpc_messages_togglePeerTranslations:
++		case mtpc_feed_translatePosts:
++		case mtpc_feed_setForYouSettings:
++			return true;
++		case mtpc_messages_composeMessageWithAI:
++			return has(MTPmessages_composeMessageWithAI::Flag::f_translate_to_lang);
++		case mtpc_messages_composeRichMessageWithAI:
++			return has(MTPmessages_composeRichMessageWithAI::Flag::f_translate_to_lang);
++		case mtpc_messages_summarizeText:
++			return has(MTPmessages_summarizeText::Flag::f_to_lang);
++		case mtpc_invokeWithoutUpdates:
++			break;
++		case mtpc_invokeWithLayer:
++			skip = 2;
++			break;
++		case mtpc_invokeWithTakeout:
++		case mtpc_invokeAfterMsg:
++			skip = 3;
++			break;
++		case mtpc_invokeAfterMsgs:
++			if (body.size() < 3 || mtpTypeId(body[1]) != mtpc_vector
++				|| body[2] < 0 || size_t(body[2]) > (body.size() - 3) / 2) {
++				return false;
++			}
++			skip = 3 + 2 * size_t(body[2]);
++			break;
++		case mtpc_invokeWithMessagesRange:
++			skip = 4;
++			break;
++		default:
++			return false;
++		}
++		if (skip >= body.size()) {
++			return false;
++		}
++		body = body.subspan(skip);
++	}
++	return false;
++}
++
++}
+diff --git a/Telegram/SourceFiles/tests/test_core_settings.cc b/Telegram/SourceFiles/tests/test_core_settings.cc
+index 5881304ee93b112efb2bd7cf2cbaf6b21f331c1b..6d83db085697b8dd56ead63e1422c911070ca486 100644
+--- a/Telegram/SourceFiles/tests/test_core_settings.cc
++++ b/Telegram/SourceFiles/tests/test_core_settings.cc
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "core/core_settings.h"
++#include "tele/tele_translate_test.h"
+ #include "tele/tele_tor_test.h"
+ 
+ #include "base/platform/base_platform_info.h"
+@@ -1059,6 +1060,7 @@ struct Edit {
+ 
+ [[nodiscard]] std::vector<Check> Checks() {
+ 	return {
++		{ "translation.offline", Tele::TestOfflineTranslation },
+ 		{ "proxy.tor-control", Tele::TestTorControl },
+ 		{ "write.default-golden", CheckWriteDefaultGolden },
+ 		{ "read.default-golden", CheckReadDefaultGolden },
+diff --git a/Telegram/cmake/test_core_settings.cmake b/Telegram/cmake/test_core_settings.cmake
+index 82c55a3a89b5af091bffbd690cbde635ff6c1491..2f7027b567b56db20553b4516e580f2c020db404 100644
+--- a/Telegram/cmake/test_core_settings.cmake
++++ b/Telegram/cmake/test_core_settings.cmake
+@@ -40,6 +40,8 @@ if (WIN32 AND NOT DESKTOP_APP_USE_PACKAGED)
+         storage/serialize_common.cpp
+         storage/serialize_common.h
+         tele/tele_tor_control.cpp
++        tele/tele_translate_text.cpp
++        tele/tele_translate_test.cpp
+         tele/tele_tor_test.cpp
+         tests/test_core_settings.cc
+         tests/test_core_settings_app_symbols.cc

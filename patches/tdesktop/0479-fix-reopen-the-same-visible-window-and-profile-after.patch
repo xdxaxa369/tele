@@ -1,0 +1,291 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 16:11:26 +0100
+Subject: [PATCH] fix: reopen the same visible window and profile after a
+ windows restart
+
+---
+ Telegram/CMakeLists.txt                       |  2 +
+ Telegram/Resources/tele/translations/ru.json  |  2 +
+ Telegram/Resources/tele/translations/uk.json  |  2 +
+ .../SourceFiles/platform/win/launcher_win.cpp |  4 ++
+ .../SourceFiles/tele/tele_relaunch_win.cpp    | 71 +++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_relaunch_win.h | 40 +++++++++++
+ Telegram/SourceFiles/tele/tele_tor_test.cpp   | 55 ++++++++++++++
+ 7 files changed, 176 insertions(+)
+ create mode 100644 Telegram/SourceFiles/tele/tele_relaunch_win.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_relaunch_win.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index dc7e5275c7b48a0f5594ca8e4bd2536cbfea1d9c..8e20064476e573cabede43e29652a287b7966eb8 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3709,6 +3709,8 @@ if (WIN32)
+     nice_target_sources(Telegram ${src_loc} PRIVATE
+         tele/tele_quantum_update_files.cpp
+         tele/tele_quantum_update_files.h
++        tele/tele_relaunch_win.cpp
++        tele/tele_relaunch_win.h
+         tele/tele_quantum_updater.cpp
+     )
+ else()
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index fb5aae1c930312c403b1a8f9c74129e5dbd3df30..53569ac750292f3f39c9be741f27b25c0c65d80d 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -903,6 +903,7 @@
+ 		"Copy web app URL": "Копировать ссылку мини-приложения",
+ 		"Could not encrypt the key backup.": "Не удалось зашифровать резервную копию ключа.",
+ 		"Could not read the encrypted key backup.": "Не удалось прочитать зашифрованную резервную копию ключа.",
++		"Could not restart QT.": "Не удалось перезапустить QT.",
+ 		"Could not save proxy settings.": "Не удалось сохранить настройки прокси.",
+ 		"Could not save the encrypted backup.": "Не удалось сохранить зашифрованную резервную копию.",
+ 		"Could not start QT.": "Не удалось запустить QT.",
+@@ -1743,6 +1744,7 @@
+ 		"Open": "Открыть",
+ 		"Open %1": "Открыть %1",
+ 		"Open .ton sites via ton.run": "Открывать сайты .ton через ton.run",
++		"Open QT manually.": "Запустите QT вручную.",
+ 		"Open chat": "Открыть чат",
+ 		"Open disappearing media without burning it": "Открывать исчезающие медиа без самоуничтожения",
+ 		"Open encrypted key backup": "Открыть зашифрованную резервную копию ключа",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index a66e21d881c436947f9e0e74e4c321599f431750..6a3d421b0a8ac9c786e1aec60eeda00e62cd7578 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -903,6 +903,7 @@
+ 		"Copy web app URL": "Копіювати посилання міні-застосунку",
+ 		"Could not encrypt the key backup.": "Не вдалося зашифрувати резервну копію ключа.",
+ 		"Could not read the encrypted key backup.": "Не вдалося прочитати зашифровану резервну копію ключа.",
++		"Could not restart QT.": "Не вдалося перезапустити QT.",
+ 		"Could not save proxy settings.": "Не вдалося зберегти налаштування проксі.",
+ 		"Could not save the encrypted backup.": "Не вдалося зберегти зашифровану резервну копію.",
+ 		"Could not start QT.": "Не вдалося запустити QT.",
+@@ -1743,6 +1744,7 @@
+ 		"Open": "Відкрити",
+ 		"Open %1": "Відкрити %1",
+ 		"Open .ton sites via ton.run": "Відкривати сайти .ton через ton.run",
++		"Open QT manually.": "Запустіть QT вручну.",
+ 		"Open chat": "Відкрити чат",
+ 		"Open disappearing media without burning it": "Відкривати зникаючі медіа, не спалюючи їх",
+ 		"Open encrypted key backup": "Відкрити зашифровану резервну копію ключа",
+diff --git a/Telegram/SourceFiles/platform/win/launcher_win.cpp b/Telegram/SourceFiles/platform/win/launcher_win.cpp
+index 5d7ec70c2edbf87a0d8886640cbe2aad18b17a56..0a98082d01ce400e6cd6da334d1a649575a263ce 100644
+--- a/Telegram/SourceFiles/platform/win/launcher_win.cpp
++++ b/Telegram/SourceFiles/platform/win/launcher_win.cpp
+@@ -16,6 +16,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include <QtCore/QDir>
+ #include <QtCore/QFile>
+ #include "tele/tele_launch_flags.h"
++#include "tele/tele_relaunch_win.h"
+ 
+ #include <windows.h>
+ #include <shellapi.h>
+@@ -187,6 +188,9 @@ std::optional<QStringList> Launcher::readArgumentsHook(
+ }
+ 
+ bool Launcher::launchUpdater(UpdaterLaunch action) {
++	if (action == UpdaterLaunch::JustRelaunch && Core::UpdaterDisabled()) {
++		return Tele::RelaunchWindows();
++	}
+ 	if (cExeName().isEmpty()) {
+ 		return false;
+ 	}
+diff --git a/Telegram/SourceFiles/tele/tele_relaunch_win.cpp b/Telegram/SourceFiles/tele/tele_relaunch_win.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..351f438377e6be7635d9fac8eb3fe1defc1a7ad8
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_relaunch_win.cpp
+@@ -0,0 +1,71 @@
++#include "tele/tele_relaunch_win.h"
++
++#include "config.h"
++#include "core/version.h"
++#include "settings.h"
++#include "tele/tele_launch_flags.h"
++#include "tele/tele_lowercase.h"
++
++#include <QtCore/QDir>
++#include <windows.h>
++
++namespace Tele {
++namespace {
++
++[[nodiscard]] bool StartWindowsClient() {
++	if (cExeName().isEmpty() || !QDir::isAbsolutePath(cExeDir())
++		|| !QDir::isAbsolutePath(cWorkingDir())) {
++		return false;
++	}
++	const auto path = QDir::toNativeSeparators(cExeDir() + cExeName());
++	auto command = WindowsRelaunchCommand(path, {
++		.workdir = cWorkingDir(),
++		.dataFile = cDataFile(),
++		.privacyFlags = LaunchFlagArguments(),
++		.noUpdate = true,
++	}, cRestartingToSettings()).toStdWString();
++	if (command.empty()) {
++		return false;
++	}
++	const auto binary = path.toStdWString();
++	const auto folder = QDir::toNativeSeparators(cWorkingDir()).toStdWString();
++	auto startup = STARTUPINFOW();
++	startup.cb = sizeof(startup);
++	auto process = PROCESS_INFORMATION();
++	if (!CreateProcessW(
++			binary.c_str(),
++			command.data(),
++			nullptr,
++			nullptr,
++			FALSE,
++			0,
++			nullptr,
++			folder.c_str(),
++			&startup,
++			&process)) {
++		return false;
++	}
++	CloseHandle(process.hThread);
++	CloseHandle(process.hProcess);
++	return true;
++}
++
++}
++
++bool RelaunchWindows() {
++	if (StartWindowsClient()) {
++		return true;
++	}
++	if (!cTestAgent()) {
++		const auto message = Lower(u"Could not restart QT."_q)
++			+ u' ' + Lower(u"Open QT manually."_q);
++		MessageBoxW(
++			nullptr,
++			message.toStdWString().c_str(),
++			AppName.utf16().toStdWString().c_str(),
++			MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
++	}
++	return false;
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_relaunch_win.h b/Telegram/SourceFiles/tele/tele_relaunch_win.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..3093982e39f57329f53aa05db3eb83423327019d
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_relaunch_win.h
+@@ -0,0 +1,40 @@
++#pragma once
++
++#include "tele/tele_relaunch.h"
++
++namespace Tele {
++
++[[nodiscard]] inline QString WindowsRelaunchCommand(
++		const QString &binary,
++		const RelaunchProfile &profile,
++		bool toSettings) {
++	if (binary.isEmpty() || profile.workdir.isEmpty()
++		|| profile.workdir.size() > 8192 || profile.dataFile.size() > 8192) {
++		return {};
++	}
++	auto arguments = RelaunchArguments(profile);
++	arguments.prepend(binary);
++	if (toSettings) {
++		arguments.push_back(QStringLiteral("-tosettings"));
++	}
++	auto result = QString();
++	for (const auto &argument : arguments) {
++		if (argument.contains(u'"') || argument.contains(QChar::Null)) {
++			return {};
++		}
++		if (!result.isEmpty()) {
++			result += u' ';
++		}
++		result += u'"';
++		result += argument;
++		for (auto i = argument.size(); i && argument[i - 1] == u'\\'; --i) {
++			result += u'\\';
++		}
++		result += u'"';
++	}
++	return result;
++}
++
++[[nodiscard]] bool RelaunchWindows();
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_tor_test.cpp b/Telegram/SourceFiles/tele/tele_tor_test.cpp
+index 49a7fed1d461872af8307aaf89f59bb70cdc54ae..df0f777838bd634aaadc2e6235b00989f424e359 100644
+--- a/Telegram/SourceFiles/tele/tele_tor_test.cpp
++++ b/Telegram/SourceFiles/tele/tele_tor_test.cpp
+@@ -5,8 +5,33 @@
+ 
+ #include <QtCore/QMessageAuthenticationCode>
+ 
++#ifdef Q_OS_WIN
++#include "tele/tele_relaunch_win.h"
++#include <windows.h>
++#include <shellapi.h>
++#endif
++
+ namespace Tele {
+ 
++#ifdef Q_OS_WIN
++namespace {
++
++[[nodiscard]] QStringList SplitWindowsCommand(const QString &command) {
++	if (command.isEmpty()) return {};
++	auto count = 0;
++	const auto values = CommandLineToArgvW(command.toStdWString().c_str(), &count);
++	if (!values) return {};
++	auto result = QStringList();
++	for (auto i = 0; i != count; ++i) {
++		result.push_back(QString::fromWCharArray(values[i]));
++	}
++	LocalFree(values);
++	return result;
++}
++
++}
++#endif
++
+ QString TestTorControl() {
+ 	const auto folder = QStringLiteral("/tmp/QT profile/Проверка/");
+ 	const auto key = QStringLiteral("test_42");
+@@ -29,6 +54,36 @@ QString TestTorControl() {
+ 		}) {
+ 		return QStringLiteral("invalid profile restart arguments");
+ 	}
++#ifdef Q_OS_WIN
++	const auto binary = QStringLiteral("C:\\QT test\\QT.exe");
++	const auto directory = QStringLiteral("D:\\Проверка & QT\\Profile\\");
++	const auto profile = RelaunchProfile{
++		.workdir = directory,
++		.dataFile = key,
++		.privacyFlags = {
++			offline, noServer, noUpdate, QStringLiteral("-startintray"),
++			QStringLiteral("-autostart"), QStringLiteral("-quit"),
++			QStringLiteral("tg://test"),
++		},
++		.noUpdate = true,
++	};
++	for (const auto toSettings : { false, true }) {
++		auto expected = QStringList{
++			binary, offline, noServer, noUpdate, workdir, directory,
++			keyFlag, key, QStringLiteral("-noupdate"),
++		};
++		if (toSettings) expected.push_back(QStringLiteral("-tosettings"));
++		if (SplitWindowsCommand(WindowsRelaunchCommand(binary, profile, toSettings)) != expected) {
++			return QStringLiteral("invalid Windows restart command");
++		}
++	}
++	if (!WindowsRelaunchCommand(binary, {}, false).isEmpty()
++		|| !WindowsRelaunchCommand({}, profile, false).isEmpty()
++		|| !WindowsRelaunchCommand(binary, { QString(8193, u'x'), {}, {} }, false).isEmpty()
++		|| !WindowsRelaunchCommand(binary, { QStringLiteral("a\"b"), {}, {} }, false).isEmpty()) {
++		return QStringLiteral("invalid Windows restart path accepted");
++	}
++#endif
+ 	for (const auto address : {
+ 		"127.0.0.1:0", "127.0.0.1:1", "127.0.0.1:65536", "127.0.0.1:+9050",
+ 		"127.0.0.1:9001 ", "127.0.0.2:9050", "localhost:9050", "0.0.0.0:9050",

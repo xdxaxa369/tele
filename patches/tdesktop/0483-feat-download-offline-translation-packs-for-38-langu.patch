@@ -1,0 +1,1255 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 17:25:05 +0100
+Subject: [PATCH] feat: download offline translation packs for 38 languages
+
+---
+ Telegram/CMakeLists.txt                       |   4 +
+ Telegram/Resources/qrc/telegram/telegram.qrc  |   1 +
+ Telegram/Resources/tele/translate/packs.json  | 154 +++++++
+ Telegram/Resources/tele/translate/setup.py    |   6 +-
+ Telegram/Resources/tele/translate/worker.py   |  40 +-
+ Telegram/Resources/tele/translations/ru.json  |  10 +
+ Telegram/Resources/tele/translations/uk.json  |  10 +
+ Telegram/SourceFiles/boxes/translate_box.cpp  |   9 +
+ .../SourceFiles/tele/tele_translate_local.cpp |  70 ++--
+ .../SourceFiles/tele/tele_translate_out.cpp   |   9 +
+ .../tele/tele_translate_pack_file.cpp         |  53 +++
+ .../tele/tele_translate_pack_file.h           |  32 ++
+ .../SourceFiles/tele/tele_translate_packs.cpp | 380 ++++++++++++++++++
+ .../SourceFiles/tele/tele_translate_packs.h   |  18 +
+ .../SourceFiles/tele/tele_translate_test.cpp  |  40 ++
+ Telegram/cmake/test_core_settings.cmake       |   1 +
+ 16 files changed, 775 insertions(+), 62 deletions(-)
+ create mode 100644 Telegram/Resources/tele/translate/packs.json
+ create mode 100644 Telegram/SourceFiles/tele/tele_translate_pack_file.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_translate_pack_file.h
+ create mode 100644 Telegram/SourceFiles/tele/tele_translate_packs.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_translate_packs.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 6dc94ecb9dbbc846faa2ffc3bd88cef0757a8b27..6528ad7f143d86dc92067f6f4f9aad6b4aed2d0a 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3665,6 +3665,10 @@ PRIVATE
+     tele/tele_translation_policy.h
+     tele/tele_translate_local.cpp
+     tele/tele_translate_local.h
++    tele/tele_translate_pack_file.cpp
++    tele/tele_translate_pack_file.h
++    tele/tele_translate_packs.cpp
++    tele/tele_translate_packs.h
+     tele/tele_translate_text.cpp
+     tele/tele_translate_text.h
+     tele/tele_translate_out.cpp
+diff --git a/Telegram/Resources/qrc/telegram/telegram.qrc b/Telegram/Resources/qrc/telegram/telegram.qrc
+index 5976676ded4ccf0ac59ad6c447b1b50b93c6d0ee..2b0a2239544562e373779bdc5725b172a09f1cd0 100644
+--- a/Telegram/Resources/qrc/telegram/telegram.qrc
++++ b/Telegram/Resources/qrc/telegram/telegram.qrc
+@@ -107,6 +107,7 @@
+     <file alias="changelog_history.json">../../tele/changelog_history.json</file>
+     <file alias="translate/worker.py">../../tele/translate/worker.py</file>
+     <file alias="translate/setup.py">../../tele/translate/setup.py</file>
++    <file alias="translate/packs.json">../../tele/translate/packs.json</file>
+     <file alias="translations/ru.json">../../tele/translations/ru.json</file>
+     <file alias="fonts/OpenSans-Regular.ttf">../../tele/fonts/OpenSans-Regular.ttf</file>
+     <file alias="fonts/OpenSans-Italic.ttf">../../tele/fonts/OpenSans-Italic.ttf</file>
+diff --git a/Telegram/Resources/tele/translate/packs.json b/Telegram/Resources/tele/translate/packs.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..b998ad202f850832c7b8a22090955cfa30c0f6c5
+--- /dev/null
++++ b/Telegram/Resources/tele/translate/packs.json
+@@ -0,0 +1,154 @@
++{
++	"ar": [
++		{"name": "translate-en_ar-1_0.argosmodel", "size": 88502631, "sha256": "e2a6e84337f7ebbb55f9dc61dcba3a861c0d786ae5a46fa198fd8d6473f5c775"},
++		{"name": "translate-ar_en-1_0.argosmodel", "size": 81869670, "sha256": "bc98cd4e27ca1cebfae9b7086b2ebc635e4dbed45e7cb5f0891cb7d22feacfad"}
++	],
++	"az": [
++		{"name": "translate-en_az-1_5.argosmodel", "size": 124622164, "sha256": "04599eef1e4beda939a800735203e2b973cfe44d6452564617dfa1dbcde306fd"},
++		{"name": "translate-az_en-1_5.argosmodel", "size": 120826770, "sha256": "6d5c5d44d268433aaa33b75ac0e50b857bb20350652dcf5b5dbbe10e07990981"}
++	],
++	"bg": [
++		{"name": "translate-en_bg-1_9.argosmodel", "size": 72324211, "sha256": "28401fbb5f94e1ce8a54e3005beea9d5f08767d67e3e0900940e08722cfc275a"},
++		{"name": "translate-bg_en-1_9.argosmodel", "size": 72511292, "sha256": "a9fd00e8d67fbe6dd9cf07012a284d51916f2d0480a4bfe8add9ba7fd4375055"}
++	],
++	"bn": [
++		{"name": "translate-en_bn-1_9.argosmodel", "size": 70958134, "sha256": "2b70f590df0170315323442816391552519b6f0d3aa6c2d1184b562a682465a7"},
++		{"name": "translate-bn_en-1_9.argosmodel", "size": 70704005, "sha256": "1fdc080e676a930bae436b82bf856077191b1497c086d3d3d15cf63a7ad476fe"}
++	],
++	"ca": [
++		{"name": "translate-en_ca-1_9.argosmodel", "size": 72211311, "sha256": "67a1ef9e3bab7e1b39b7a75d30aa18beb251489a895b12d8be61c14eab6fca18"},
++		{"name": "translate-ca_en-1_7.argosmodel", "size": 75431251, "sha256": "d1fd06e9f3d919440b05470b3268b8c9077f15519f2a375e19d78825020c8771"}
++	],
++	"de": [
++		{"name": "translate-en_de-1_3.argosmodel", "size": 150508297, "sha256": "6cd847f0c06c9c66013e6b0932e07fd54a6d90894659c02bf6c5247b72fb25b1"},
++		{"name": "translate-de_en-1_3.argosmodel", "size": 150512831, "sha256": "becc2b0011f8249fcb89be9ecb75ba0d876b1fab93c28ee6ff0420936897d637"}
++	],
++	"el": [
++		{"name": "translate-en_el-1_9.argosmodel", "size": 69660890, "sha256": "ac5a359363b14490a2c6614e6c5ae4a58a8bbbc739b17a4cb3616fe46f2c329b"},
++		{"name": "translate-el_en-1_9.argosmodel", "size": 72161252, "sha256": "51fa664c561a25d48150ab1d334e2f43e43c082c37bc82222b7c98804614563c"}
++	],
++	"eo": [
++		{"name": "translate-en_eo-1_5.argosmodel", "size": 124626527, "sha256": "b6c13a02fce1fe93fd4a79fdbd68418469e411ed3c82c93365aef6fd222cccc5"},
++		{"name": "translate-eo_en-1_5.argosmodel", "size": 119504066, "sha256": "56cd5977acfc7626bc99f2d1d60c5016f5102d6118403fa2f87933778a188b5d"}
++	],
++	"es": [
++		{"name": "translate-en_es-1_0.argosmodel", "size": 87503191, "sha256": "d698d0ef87ad70d5d184b7fa6965905bf4368f09a2bb9ffb165a79bac96af0c4"},
++		{"name": "translate-es_en-1_0.argosmodel", "size": 87381097, "sha256": "1b963aa0e0cb6e5ce874f0aa1a1949a19bc4d762e833532239a8834340f6b378"}
++	],
++	"et": [
++		{"name": "translate-en_et-1_9.argosmodel", "size": 156422931, "sha256": "a9497b139efb09d59861e11219e7be4b2fc884b878d700945080a038889cda88"},
++		{"name": "translate-et_en-1_9.argosmodel", "size": 156230482, "sha256": "385c288fa814f60734a0668672f205b71e1e81c5a5d4862b96a41dba649618f0"}
++	],
++	"eu": [
++		{"name": "translate-en_eu-1_9.argosmodel", "size": 75768884, "sha256": "f49b7a2586485072766961b75956d32b884099c231d64ae0775d29480080dabb"},
++		{"name": "translate-eu_en-1_9.argosmodel", "size": 75734576, "sha256": "8660002a61a6fb23c67f4b454bf615ecc95557acdf93086b20b785734b374271"}
++	],
++	"fa": [
++		{"name": "translate-en_fa-1_5.argosmodel", "size": 124013736, "sha256": "9960466e7c3ea1732ef8a2260e8f25581498e9b4c3319b442ee1ea8ba0264466"},
++		{"name": "translate-fa_en-1_5.argosmodel", "size": 118419119, "sha256": "ee79b584708fefff1cf61181fcb89b9c207b3bfeb2287c5610c3399dd034074c"}
++	],
++	"fr": [
++		{"name": "translate-en_fr-1_9.argosmodel", "size": 65472327, "sha256": "3a65ed83364f4e7b06e30f9dd823db1934899ed3ce839e63f46dc7b09dc797b4"},
++		{"name": "translate-fr_en-1_9.argosmodel", "size": 66585033, "sha256": "3b3052fee6bb1e8e8e632a26a723eb2a2c7710dfe73ba61ffd9b83e85d4f14c1"}
++	],
++	"ga": [
++		{"name": "translate-en_ga-1_1.argosmodel", "size": 98857193, "sha256": "32dbf8e9b02de42bdbd7c1b1ce550f1a819c28afcbae3ec523aff43cbbd25b37"},
++		{"name": "translate-ga_en-1_1.argosmodel", "size": 95546270, "sha256": "1c38c173a9e885fc4bd1fc9c683a2d213eba810b77dad46c3152f640fab7a7ee"}
++	],
++	"gl": [
++		{"name": "translate-en_gl-1_9.argosmodel", "size": 75779528, "sha256": "e920c7c8e9f7a810d08518c8741f871a5647a2a8a8f686957fdc255e27553083"},
++		{"name": "translate-gl_en-1_9.argosmodel", "size": 75843745, "sha256": "2bf8e715366e906260ba1ef77f1f935555e0dcc40f013add9a8801767f1aa34e"}
++	],
++	"he": [
++		{"name": "translate-en_he-1_5.argosmodel", "size": 125594693, "sha256": "f4b75e20bd51ccef54f2e09d684f40b7f70e3682a6f17ae42dc9d496bbce4d17"},
++		{"name": "translate-he_en-1_5.argosmodel", "size": 115704948, "sha256": "ff8ac0ce734a82f8508ff39eaa90c110f66a2df3a93f03cf6ca72c4a60093470"}
++	],
++	"hi": [
++		{"name": "translate-en_hi-1_1.argosmodel", "size": 106752178, "sha256": "60470a003a9c7339db8c060ed8eafc7cf999ba90dfa5dceebd8d0a4f75f1d3f0"},
++		{"name": "translate-hi_en-1_1.argosmodel", "size": 102381771, "sha256": "f99eadf297073c0f5a320df5d634ebb73e9ab0b819404edf7bd0a0daf6b1ce43"}
++	],
++	"it": [
++		{"name": "translate-en_it-1_0.argosmodel", "size": 87660780, "sha256": "dde2180001a47904ecbbd688a41e35db8a040e4fd5b52e4f29b4bb499516ab32"},
++		{"name": "translate-it_en-1_0.argosmodel", "size": 87190224, "sha256": "d2dd23b8b702f612b8127f07c7a0391f5f2a8b93344e6ddc9dd93c81824e85cb"}
++	],
++	"ja": [
++		{"name": "translate-en_ja-1_1.argosmodel", "size": 120470284, "sha256": "16300cc4eaa85320520cabcf433b63d01be40ef6966251de72043a083408f716"},
++		{"name": "translate-ja_en-1_1.argosmodel", "size": 117155716, "sha256": "623e3477959a815eb0a5ef53e09079ae8f1f9d3bbcd230473baf28c03fb83335"}
++	],
++	"ko": [
++		{"name": "translate-en_ko-1_1.argosmodel", "size": 120789009, "sha256": "e03d8e65e6d44525ec5808c3409fcf8728c76c2c76925372b6d3dc3278de17fc"},
++		{"name": "translate-ko_en-1_1.argosmodel", "size": 118852077, "sha256": "6da8f3db6ca40f42b1875570a1c06856f6e17c7ef62845d85de217ba548c1471"}
++	],
++	"ky": [
++		{"name": "translate-en_ky-1_4.argosmodel", "size": 162834659, "sha256": "0dfcd45f516e86799771a8f5998888b18f267cb18886682ef3e91036ea593d8d"},
++		{"name": "translate-ky_en-1_4.argosmodel", "size": 146483387, "sha256": "3fd9eeb55989b000a5e75a8f2120140fa1f40cd2106b8fb247eab32506520e15"}
++	],
++	"lv": [
++		{"name": "translate-en_lv-1_9.argosmodel", "size": 68206333, "sha256": "c95a467af846f67531685c57ff42f10548fc2eaf5e7c59f50c05e95a6e00ce73"},
++		{"name": "translate-lv_en-1_9.argosmodel", "size": 71393221, "sha256": "a61c1b467ce51f5449496fc6a4e01fba098a1a3b1f1dafcafb12a512a3aef485"}
++	],
++	"ms": [
++		{"name": "translate-en_ms-1_9.argosmodel", "size": 69068181, "sha256": "c09e2aa67cb1067ca52f71665f38e16a4b4566154a7fe11b18bf77d9dc6d1c7d"},
++		{"name": "translate-ms_en-1_9.argosmodel", "size": 68979493, "sha256": "4582268f79c733749a58566f5d796cf7749000633fddf406b3c23e808ebcb3b0"}
++	],
++	"nb": [
++		{"name": "translate-en_nb-1_9.argosmodel", "size": 66218935, "sha256": "57968230195e64e07ed44f3becc9222b9c7f23e88b6cebaeba3d4b56d3d140fc"},
++		{"name": "translate-nb_en-1_9.argosmodel", "size": 67407741, "sha256": "ee2e3b3541abecb51566b095d3409d97c61b920c9e37956d211fb8b9e9e7d027"}
++	],
++	"nl": [
++		{"name": "translate-en_nl-1_8.argosmodel", "size": 71504559, "sha256": "91406f040619fb519e16af9c304709e9f3195297e626eec6924d62c7c981a33b"},
++		{"name": "translate-nl_en-1_8.argosmodel", "size": 69944805, "sha256": "f49ac90c5812e0cb86a2858f4cfa61accec8709612728e6f805f0771c9a91e0e"}
++	],
++	"pt": [
++		{"name": "translate-en_pt-1_9.argosmodel", "size": 66179184, "sha256": "0c5350a2fa5b923de1346edc0d42e08e38bab2e33cede3a0b9a48eb4281ad8a9"},
++		{"name": "translate-pt_en-1_9.argosmodel", "size": 69447231, "sha256": "ae76df6f650895c16f2b582065014fab496755ca846ecb19fae81d51f332a38e"}
++	],
++	"ru": [
++		{"name": "translate-en_ru-1_9.argosmodel", "size": 195746693, "sha256": "591d743ae103752b88ffc38785c50421320f4eff93c8967e0d3d2e14d4e27811"},
++		{"name": "translate-ru_en-1_9.argosmodel", "size": 156239112, "sha256": "e9ba8bf722d10a4a4c39f74289d5938fd47eac08dbe4ed0afd22d89445a5c3ac"}
++	],
++	"sk": [
++		{"name": "translate-en_sk-1_9.argosmodel", "size": 71114489, "sha256": "937a73ea56435772a60623959b4f3873dbe65c3de7446f3462919a32c62fd788"},
++		{"name": "translate-sk_en-1_9.argosmodel", "size": 71441991, "sha256": "864f50eec15c0bb2978130cec3457d16ae5645a2737d58a3c290dcb63aa0eae5"}
++	],
++	"sl": [
++		{"name": "translate-en_sl-1_9.argosmodel", "size": 69632517, "sha256": "19bd9c6188f5a36722aac4ed1601b4824b10081efa25fff39de50f1879c37f57"},
++		{"name": "translate-sl_en-1_9.argosmodel", "size": 71989365, "sha256": "dc7d0b60329aaa941067bb14068f977e4cf10b86c336a36bb6b14e912d49371d"}
++	],
++	"sq": [
++		{"name": "translate-en_sq-1_9.argosmodel", "size": 69657647, "sha256": "4d58f26f3e223cc0d35e784e00d496a552c355ba74fe4bee45f7e337561ad312"},
++		{"name": "translate-sq_en-1_9.argosmodel", "size": 70457340, "sha256": "3cdafddb8067bc056d7495639830d1551d2c2a892d27531a8aac789cd0b15884"}
++	],
++	"sv": [
++		{"name": "translate-en_sv-1_5.argosmodel", "size": 107585048, "sha256": "d697224b443d212a04d24eb2ea0b615cb663eb24d4d21b70979673507b4d1e49"},
++		{"name": "translate-sv_en-1_5.argosmodel", "size": 94928329, "sha256": "b4afa5e9ad1834e80bf3f87c74f497bab118d358dbf174320d3e5acdfcdae2f8"}
++	],
++	"th": [
++		{"name": "translate-en_th-1_9.argosmodel", "size": 66978916, "sha256": "b0fd94eceb04b967b91c2c7d8d1f7b5493c25362e43027a52649242385d0b2a3"},
++		{"name": "translate-th_en-1_9.argosmodel", "size": 71737116, "sha256": "b6642c07389b156f568aa08c64140243bc1b1926f82df2559a2eae08316f84ce"}
++	],
++	"tl": [
++		{"name": "translate-en_tl-1_9.argosmodel", "size": 69282709, "sha256": "0915f9e7ae617b085c88bc3ac9213e4915008fd2dbb423fcfcd3724f77c5d86b"},
++		{"name": "translate-tl_en-1_9.argosmodel", "size": 71472754, "sha256": "fa5638666100e86aaba09095b990ad5ab1209f6636efe00924aa14e06458dc7c"}
++	],
++	"tr": [
++		{"name": "translate-en_tr-1_5.argosmodel", "size": 124742526, "sha256": "2d553a00880a0c21dea5b1c375535659e6bf18c9bf2ce9847c2a2fd2ff50316a"},
++		{"name": "translate-tr_en-1_5.argosmodel", "size": 120561223, "sha256": "15217905586561fac843efb5730aabff9a1534d5a9aa3f6ebcc0f9641394ac2d"}
++	],
++	"uk": [
++		{"name": "translate-en_uk-1_4.argosmodel", "size": 119889246, "sha256": "037ebc690c0f7287bff01b09006f76707d7089134205a91ef3d823a3c73811e3"},
++		{"name": "translate-uk_en-1_4.argosmodel", "size": 98942484, "sha256": "3254424c4196f13a7bd97e13cda008d04d5901cbe20739611e426bbacc131156"}
++	],
++	"ur": [
++		{"name": "translate-en_ur-1_9.argosmodel", "size": 69226461, "sha256": "5ca67bf37de95941e0eb8b6ad07db197023d13290ab5bd61851d3edc31f0a859"},
++		{"name": "translate-ur_en-1_9.argosmodel", "size": 69679858, "sha256": "0d722bb7c4686a58ad1361202b192294cb939518d6f851741e68b36bb2e56d73"}
++	],
++	"vi": [
++		{"name": "translate-en_vi-1_9.argosmodel", "size": 67770159, "sha256": "86957101aa4099aa9a1a7492e41987d938d3cf0fdaf4fb684c0797a9d567dd16"},
++		{"name": "translate-vi_en-1_9.argosmodel", "size": 65895840, "sha256": "ebd51b7189b13eccb9238a5777de1d343008c4c05284a8b89610242364433953"}
++	],
++	"zh": [
++		{"name": "translate-en_zh-1_9.argosmodel", "size": 70743021, "sha256": "433e7c4f034d87fbe2353161e05f18646d7999452f801a4e1f0378522b9850ab"},
++		{"name": "translate-zh_en-1_9.argosmodel", "size": 74481402, "sha256": "62e7af5a3a48b530e47b7b3e5c78c2de79073ecd815750d2bf3ab35b4a67da2d"}
++	]
++}
+diff --git a/Telegram/Resources/tele/translate/setup.py b/Telegram/Resources/tele/translate/setup.py
+index d19c203d8273313b3009fb2fd5faca651bcae10a..ab8eef81bab5197cac107335ff08e362894bb215 100644
+--- a/Telegram/Resources/tele/translate/setup.py
++++ b/Telegram/Resources/tele/translate/setup.py
+@@ -47,10 +47,6 @@ WHEELS = {
+ FILES = (
+     ("Language detection", "https://dl.fbaipublicfiles.com/fasttext/supervised-models/lid.176.ftz",
+      938013, "8f3472cfe8738a7b6099e8e999c3cbfae0dcd15696aac7d7738a8039db603e83"),
+-    ("English to Russian", "https://argos-net.com/v1/translate-en_ru-1_9.argosmodel",
+-     195746693, "591d743ae103752b88ffc38785c50421320f4eff93c8967e0d3d2e14d4e27811"),
+-    ("Russian to English", "https://argos-net.com/v1/translate-ru_en-1_9.argosmodel",
+-     156239112, "e9ba8bf722d10a4a4c39f74289d5938fd47eac08dbe4ed0afd22d89445a5c3ac"),
+ )
+ 
+ 
+@@ -138,7 +134,7 @@ def setup(home):
+     install_engine(root / "venv")
+     for file in FILES:
+         fetch(models, *file)
+-    print("English and Russian are ready. Return to QT to translate offline.")
++    print("Ready. Download languages from QT > Privacy > Language packs.")
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/Telegram/Resources/tele/translate/worker.py b/Telegram/Resources/tele/translate/worker.py
+index e0be59892fe5df0c0cdbfc45f1516fcffb1b88b6..715119344fe4ef4f35e5eb9071949ee7bb4317fe 100644
+--- a/Telegram/Resources/tele/translate/worker.py
++++ b/Telegram/Resources/tele/translate/worker.py
+@@ -30,6 +30,10 @@ def code(value):
+     return isinstance(value, str) and re.fullmatch("[a-z]{2,3}", value)
+ 
+ 
++def canonical(value):
++    return {"no": "nb", "fil": "tl"}.get(value, value)
++
++
+ def local_file(path, limit):
+     require(not path.is_symlink() and path.is_file())
+     stat = path.stat()
+@@ -56,8 +60,7 @@ def language(texts):
+     labels, _ = detector(local_file(path, 1024 * 1024)).predict(sample)
+     if not labels:
+         raise Missing()
+-    result = labels[0].removeprefix("__label__")
+-    return "nb" if result == "no" else result
++    return canonical(labels[0].removeprefix("__label__"))
+ 
+ 
+ def read_member(archive, name, limit):
+@@ -80,24 +83,36 @@ def metadata(archive):
+     require(data.get("type", "translate") == "translate")
+     prefix = data.get("target_prefix", "")
+     require(isinstance(prefix, str) and len(prefix) <= 128)
+-    return root, source, target, prefix
++    return root, canonical(source), canonical(target), prefix
+ 
+ 
+ @lru_cache(maxsize=128)
+ def pair(key):
+     with zipfile.ZipFile(key[0]) as archive:
+-        return metadata(archive)[1:3]
++        root, source, target, _ = metadata(archive)
++        names = archive.namelist()
++        if root + "sentencepiece.model" not in names or root + "model/model.bin" not in names:
++            return None
++        return source, target
+ 
+ 
+-def find_model(source, target):
++def route(source, target):
++    to_english = from_english = None
+     for i, path in enumerate(Path(".").glob("*.argosmodel")):
+         require(i < 128)
+         try:
+             key = local_file(path, MAX_ARCHIVE)
+-            if pair(key) == (source, target):
+-                return key
+-        except (OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile):
++            direction = pair(key)
++        except (OSError, KeyError, TypeError, ValueError, RuntimeError, zipfile.BadZipFile):
+             continue
++        if direction == (source, target):
++            return (key,)
++        if direction == (source, "en"):
++            to_english = key
++        if direction == ("en", target):
++            from_english = key
++    if source != "en" and target != "en" and to_english and from_english:
++        return to_english, from_english
+     raise Missing()
+ 
+ 
+@@ -196,10 +211,15 @@ def handle(line):
+     require(sum(map(len, texts)) <= MAX_TEXT)
+     if not any(ch.isalpha() for t in texts for ch in t):
+         return texts
+-    source = language(texts)
++    source, target = language(texts), canonical(target)
+     if source == target:
+         return texts
+-    return translate(texts, find_model(source, target))
++    steps = route(source, target)
++    if len(steps) == 2:
++        intermediate = translate(texts, steps[0])
++        require(len(intermediate) == len(texts) and sum(map(len, intermediate)) <= MAX_TEXT)
++        texts = intermediate
++    return translate(texts, steps[-1])
+ 
+ 
+ def response(line):
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index 1b6a2ebb294d87ee3e84aa1373595b0d4ae94805..d50296f38d6f46e56b547a0d2d08bb1b4cb8f672 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -1125,9 +1125,11 @@
+ 		"Done ": "Done ",
+ 		"Download": "Скачать",
+ 		"Download %1 from GitHub because the QT folder is read-only.": "Скачайте %1 с GitHub. Папка QT доступна только для чтения.",
++		"Download %1 from argos-net.com?": "Скачать %1 с argos-net.com?",
+ 		"Download Tor": "Скачать Tor",
+ 		"Download as ZIP": "Скачать в ZIP",
+ 		"Download as ZIP…": "Скачать в ZIP…",
++		"Download failed.": "Не удалось скачать.",
+ 		"Download folder": "Папка загрузок",
+ 		"Download sticker and emoji sets as ZIP and save single stickers from their menu.": "Скачивание наборов стикеров и эмодзи в ZIP и сохранение отдельных стикеров из их меню.",
+ 		"Download the file and try forwarding again.": "Скачайте файл и попробуйте переслать его ещё раз.",
+@@ -1142,6 +1144,7 @@
+ 		"Downloading...": "Скачивание...",
+ 		"Downloads": "Загрузки",
+ 		"Downloads the parts from api.changes.tg.": "Загружает элементы с api.changes.tg.",
++		"Downloads unavailable on this connection.": "Загрузка при этом подключении недоступна.",
+ 		"Draft name": "Название черновика",
+ 		"Draft updated. ": "Черновик обновлён. ",
+ 		"Drafts": "Черновики",
+@@ -1150,6 +1153,7 @@
+ 		"Dump: not sent (%1)": "Дамп: не отправлен (%1)",
+ 		"Duplicate": "Дублировать",
+ 		"Each one can still be switched before sending.": "Для каждого видео это можно изменить перед отправкой.",
++		"Each pack translates to and from English.": "Каждый пакет переводит с английского и обратно.",
+ 		"Eases each mouse wheel step, like profiles already do.": "Плавно прокручивает каждый шаг колёсика мыши, как уже сделано в профилях.",
+ 		"Easier scrolling in lists": "Прокрутка списков клавишами",
+ 		"Edit": "Изменить",
+@@ -1445,6 +1449,7 @@
+ 		"Install a script": "Установить скрипт",
+ 		"Install from a file": "Установить из файла",
+ 		"Install from a link": "Установить по ссылке",
++		"Installed": "Установлено",
+ 		"Installed %1. It stays off until you turn it on.": "Скрипт %1 установлен. Он останется выключенным, пока вы его не включите.",
+ 		"Interface": "Интерфейс",
+ 		"Interface scale in 1% steps": "Масштаб интерфейса с шагом 1%",
+@@ -2227,6 +2232,7 @@
+ 		"Select more than 100 messages": "Выбирать больше 100 сообщений",
+ 		"Select several chats": "Выбирать несколько чатов",
+ 		"Select several gifts": "Выбирать несколько подарков",
++		"Selected": "Выбрано",
+ 		"Selected gifts are already hidden": "Выбранные подарки уже скрыты",
+ 		"Selected gifts are already pinned": "Выбранные подарки уже закреплены",
+ 		"Selected gifts are already shown": "Выбранные подарки уже показаны",
+@@ -2316,11 +2322,13 @@
+ 		"Set a local passcode before using encrypted messages.": "Установите локальный код-пароль перед использованием зашифрованных сообщений.",
+ 		"Set a name for me": "Переименовать для себя",
+ 		"Set an app passcode to use encryption.": "Для шифрования задайте код-пароль приложения.",
++		"Set up": "Установить",
+ 		"Set update link": "Задать ссылку обновления",
+ 		"Settings": "Настройки",
+ 		"Settings link previews": "Карточки ссылок на настройки",
+ 		"Settings page": "Раздел настроек",
+ 		"Setup downloads English and Russian outside QT’s proxy.": "Английский и русский пакеты загрузятся без прокси QT.",
++		"Setup downloads the engine outside QT’s proxy.": "Установщик загружает движок без прокси QT.",
+ 		"Shot": "Снимок",
+ 		"Shot copied to clipboard.": "Снимок скопирован в буфер обмена.",
+ 		"Shot in the message menu": "Снимок в меню сообщения",
+@@ -2722,6 +2730,7 @@
+ 		"Translate before sending": "Перевод перед отправкой",
+ 		"Translate offline": "Перевести офлайн",
+ 		"Translate selection…": "Перевести выделенное…",
++		"Translate to": "Перевести на",
+ 		"Translate your message to": "Переводить свои сообщения на",
+ 		"Translate…": "Перевести…",
+ 		"Translation": "Перевод",
+@@ -2746,6 +2755,7 @@
+ 		"Turn on and restart": "Включить и перезапустить",
+ 		"Turn on auto-encryption": "Включить автошифрование",
+ 		"Turn on auto-encryption?": "Включить автошифрование?",
++		"Turn on offline translation first.": "Сначала включите офлайн-перевод.",
+ 		"Turned off after failing 5 times in a row.": "Выключен после 5 ошибок подряд.",
+ 		"Turned on": "Включён",
+ 		"Turning them off restarts the app.": "Если их выключить, приложение перезапустится.",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index 84340707714026ef9a8d590ed45cd51aff1b810d..4a7e88f601a86c5d25f65093a20760f90c755a6e 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -1125,9 +1125,11 @@
+ 		"Done ": "Done ",
+ 		"Download": "Завантажити",
+ 		"Download %1 from GitHub because the QT folder is read-only.": "Завантажте %1 із GitHub. Папка QT доступна лише для читання.",
++		"Download %1 from argos-net.com?": "Завантажити %1 з argos-net.com?",
+ 		"Download Tor": "Завантажити Tor",
+ 		"Download as ZIP": "Завантажити в ZIP",
+ 		"Download as ZIP…": "Завантажити в ZIP…",
++		"Download failed.": "Не вдалося завантажити.",
+ 		"Download folder": "Папка завантажень",
+ 		"Download sticker and emoji sets as ZIP and save single stickers from their menu.": "Завантаження наборів стікерів і емодзі в ZIP та збереження окремих стікерів з їхнього меню.",
+ 		"Download the file and try forwarding again.": "Завантажте файл і спробуйте переслати його ще раз.",
+@@ -1142,6 +1144,7 @@
+ 		"Downloading...": "Завантаження...",
+ 		"Downloads": "Завантаження",
+ 		"Downloads the parts from api.changes.tg.": "Завантажує частини з api.changes.tg.",
++		"Downloads unavailable on this connection.": "Завантаження через це з’єднання недоступне.",
+ 		"Draft name": "Назва чернетки",
+ 		"Draft updated. ": "Чернетку оновлено. ",
+ 		"Drafts": "Чернетки",
+@@ -1150,6 +1153,7 @@
+ 		"Dump: not sent (%1)": "Дамп: не надіслано (%1)",
+ 		"Duplicate": "Дублювати",
+ 		"Each one can still be switched before sending.": "Кожне відео однаково можна перемкнути перед надсиланням.",
++		"Each pack translates to and from English.": "Кожен пакет перекладає з англійської й навпаки.",
+ 		"Eases each mouse wheel step, like profiles already do.": "Згладжує кожен крок коліщатка миші, як це вже зроблено в профілях.",
+ 		"Easier scrolling in lists": "Зручне прокручування в списках",
+ 		"Edit": "Змінити",
+@@ -1445,6 +1449,7 @@
+ 		"Install a script": "Встановити скрипт",
+ 		"Install from a file": "Встановити з файлу",
+ 		"Install from a link": "Встановити за посиланням",
++		"Installed": "Встановлено",
+ 		"Installed %1. It stays off until you turn it on.": "%1 встановлено. Він вимкнений, доки ви його не увімкнете.",
+ 		"Interface": "Інтерфейс",
+ 		"Interface scale in 1% steps": "Масштаб інтерфейсу з кроком 1%",
+@@ -2227,6 +2232,7 @@
+ 		"Select more than 100 messages": "Вибирати понад 100 повідомлень",
+ 		"Select several chats": "Вибирати кілька чатів",
+ 		"Select several gifts": "Вибирати кілька подарунків",
++		"Selected": "Вибрано",
+ 		"Selected gifts are already hidden": "Вибрані подарунки вже приховано",
+ 		"Selected gifts are already pinned": "Вибрані подарунки вже закріплено",
+ 		"Selected gifts are already shown": "Вибрані подарунки вже показано",
+@@ -2316,11 +2322,13 @@
+ 		"Set a local passcode before using encrypted messages.": "Установіть локальний код-пароль перед використанням зашифрованих повідомлень.",
+ 		"Set a name for me": "Задати ім'я для мене",
+ 		"Set an app passcode to use encryption.": "Для шифрування встановіть код-пароль застосунку.",
++		"Set up": "Встановити",
+ 		"Set update link": "Задати посилання для оновлення",
+ 		"Settings": "Налаштування",
+ 		"Settings link previews": "Картки посилань на налаштування",
+ 		"Settings page": "Розділ налаштувань",
+ 		"Setup downloads English and Russian outside QT’s proxy.": "Англійський і російський пакети завантажаться без проксі QT.",
++		"Setup downloads the engine outside QT’s proxy.": "Інсталятор завантажує рушій без проксі QT.",
+ 		"Shot": "Знімок",
+ 		"Shot copied to clipboard.": "Знімок скопійовано в буфер обміну.",
+ 		"Shot in the message menu": "Знімок у меню повідомлення",
+@@ -2722,6 +2730,7 @@
+ 		"Translate before sending": "Переклад перед надсиланням",
+ 		"Translate offline": "Перекласти офлайн",
+ 		"Translate selection…": "Перекласти виділене…",
++		"Translate to": "Перекласти мовою",
+ 		"Translate your message to": "Перекладати ваше повідомлення на",
+ 		"Translate…": "Перекласти…",
+ 		"Translation": "Переклад",
+@@ -2746,6 +2755,7 @@
+ 		"Turn on and restart": "Увімкнути й перезапустити",
+ 		"Turn on auto-encryption": "Увімкнути автошифрування",
+ 		"Turn on auto-encryption?": "Увімкнути автошифрування?",
++		"Turn on offline translation first.": "Спершу ввімкніть офлайн-переклад.",
+ 		"Turned off after failing 5 times in a row.": "Вимкнено після 5 помилок поспіль.",
+ 		"Turned on": "Увімкнено",
+ 		"Turning them off restarts the app.": "Якщо їх вимкнути, застосунок перезапуститься.",
+diff --git a/Telegram/SourceFiles/boxes/translate_box.cpp b/Telegram/SourceFiles/boxes/translate_box.cpp
+index c4dc5bd24e29f41730c7c36e0ff77cbb46f31f9c..4bfd88a5a861b82ff474f5ec812ea12b6dbaf1a6 100644
+--- a/Telegram/SourceFiles/boxes/translate_box.cpp
++++ b/Telegram/SourceFiles/boxes/translate_box.cpp
+@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "boxes/translate_box.h"
+ #include "tele/tele_translate_local.h"
++#include "tele/tele_translate_packs.h"
++#include "tele/tele_options.h"
+ 
+ #include "base/weak_ptr.h"
+ #include "boxes/translate_box_content.h"
+@@ -583,6 +585,13 @@ object_ptr<BoxContent> EditSkipTranslationLanguages() {
+ object_ptr<BoxContent> ChooseTranslateToBox(
+ 		LanguageId bringUp,
+ 		Fn<void(LanguageId)> callback) {
++	if (Tele::OfflineTranslation()) {
++		return Box(Tele::OfflineTargetBox, bringUp, [=](LanguageId id) {
++			Core::App().settings().setTranslateTo(id);
++			Core::App().saveSettingsDelayed();
++			callback(id);
++		});
++	}
+ 	const auto &settings = Core::App().settings();
+ 	auto selected = std::vector<LanguageId>{
+ 		settings.translateTo(),
+diff --git a/Telegram/SourceFiles/tele/tele_translate_local.cpp b/Telegram/SourceFiles/tele/tele_translate_local.cpp
+index a2d0027260392de7a4203cf864482ca12ab10c8d..ee2faea96163c061f4497825ee24175b1bf36a37 100644
+--- a/Telegram/SourceFiles/tele/tele_translate_local.cpp
++++ b/Telegram/SourceFiles/tele/tele_translate_local.cpp
+@@ -1,10 +1,10 @@
+ #include "tele/tele_translate_local.h"
++#include "tele/tele_translate_packs.h"
+ 
+ #include "base/options.h"
+ #include "boxes/translate_box.h"
+ #include "boxes/translate_box_content.h"
+ #include "core/application.h"
+-#include "core/file_utilities.h"
+ #include "core/ui_integration.h"
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_options.h"
+@@ -23,38 +23,40 @@
+ #include <QtCore/QJsonObject>
+ #include <QtCore/QPointer>
+ #include <QtCore/QProcess>
+-#include <QtCore/QSaveFile>
+ #include <QtCore/QTimer>
+ #include <deque>
+ 
+ namespace Tele {
+-namespace {
+-
+-using Provider = Ui::TranslateProvider;
+-using Request = Ui::TranslateProviderRequest;
+-using Result = Ui::TranslateProviderResult;
+-using Error = Ui::TranslateProviderError;
+ 
+-QString Root() {
++QString TranslationRoot() {
+ 	return QDir::homePath() + u"/.quantum-tele/translation"_q;
+ }
+ 
++namespace {
++
+ QString Python() {
+ #ifdef Q_OS_WIN
+-	return Root() + u"/venv/Scripts/python.exe"_q;
++	return TranslationRoot() + u"/venv/Scripts/python.exe"_q;
+ #else
+-	return Root() + u"/venv/bin/python"_q;
++	return TranslationRoot() + u"/venv/bin/python"_q;
+ #endif
+ }
+ 
+-bool Installed() {
++}
++
++bool TranslationEngineInstalled() {
+ 	return QFileInfo(Python()).isFile()
+-		&& QFileInfo(Root() + u"/venv/.qt-translation"_q).isFile()
+-		&& QFileInfo(Root() + u"/models/lid.176.ftz"_q).isFile()
+-		&& QFileInfo(Root() + u"/models/translate-en_ru-1_9.argosmodel"_q).isFile()
+-		&& QFileInfo(Root() + u"/models/translate-ru_en-1_9.argosmodel"_q).isFile();
++		&& QFileInfo(TranslationRoot() + u"/venv/.qt-translation"_q).isFile()
++		&& QFileInfo(TranslationRoot() + u"/models/lid.176.ftz"_q).size() == 938013;
+ }
+ 
++namespace {
++
++using Provider = Ui::TranslateProvider;
++using Request = Ui::TranslateProviderRequest;
++using Result = Ui::TranslateProviderResult;
++using Error = Ui::TranslateProviderError;
++
+ QByteArray Resource(const QString &name) {
+ 	auto file = QFile(u":/tele/translate/"_q + name);
+ 	return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+@@ -120,7 +122,7 @@ private:
+ 
+ 	bool start() {
+ 		const auto code = Resource(u"worker.py"_q);
+-		if (code.isEmpty() || !Installed()) return false;
++		if (code.isEmpty() || !TranslationEngineInstalled()) return false;
+ 		const auto process = _process = new QProcess(this);
+ 		auto environment = QProcessEnvironment();
+ #ifdef Q_OS_WIN
+@@ -130,13 +132,13 @@ private:
+ 		environment.insert(u"OPENBLAS_NUM_THREADS"_q, u"1"_q);
+ 		environment.insert(u"OMP_NUM_THREADS"_q, u"3"_q);
+ 		process->setProcessEnvironment(environment);
+-		process->setWorkingDirectory(Root());
++		process->setWorkingDirectory(TranslationRoot());
+ 		process->setStandardErrorFile(QProcess::nullDevice());
+ 		connect(process, &QProcess::errorOccurred, this, [=] { stop(); });
+ 		connect(process, &QProcess::finished, this, [=] { stop(); });
+ 		connect(process, &QProcess::readyReadStandardOutput, this, [=] { receive(); });
+ 		process->start(Python(), { u"-I"_q, u"-B"_q, u"-u"_q, u"-c"_q,
+-			QString::fromUtf8(code), Root() + u"/models"_q });
++			QString::fromUtf8(code), TranslationRoot() + u"/models"_q });
+ 		return (_process != nullptr);
+ 	}
+ 
+@@ -272,12 +274,12 @@ void TranslateLocally(
+ 		Deliver(std::move(job), { .text = std::move(plan->original) });
+ 		return;
+ 	}
+-	if (!Installed()) {
++	if (!TranslationEngineInstalled()) {
+ 		Deliver(std::move(job), { .error = Error::LocalLanguagePackMissing });
+ 		return;
+ 	}
+ 	job.line = QJsonDocument(QJsonObject{
+-		{ u"to"_q, to.twoLetterCode() },
++		{ u"to"_q, (to.language() == QLocale::Filipino ? u"tl"_q : to.twoLetterCode()) },
+ 		{ u"texts"_q, QJsonArray::fromStringList(plan->segments()) },
+ 	}).toJson(QJsonDocument::Compact) + '\n';
+ 	if (job.line.size() > 256 * 1024) {
+@@ -290,32 +292,6 @@ void TranslateLocally(
+ 	engine->submit(std::move(job));
+ }
+ 
+-void TranslationPacksBox(not_null<Ui::GenericBox*> box) {
+-	box->setTitle(rpl::single(Lower(u"Language packs"_q)));
+-	const auto title = Installed()
+-		? Lower(u"Offline engine installed."_q)
+-		: Lower(u"Run the setup script with Python 3.12."_q);
+-	box->addRow(object_ptr<Ui::FlatLabel>(box, title + u"\n"_q
+-		+ Lower(u"Setup downloads English and Russian outside QT’s proxy."_q),
+-		st::boxLabel), style::al_justify);
+-	box->addButton(rpl::single(Lower(u"Save setup script"_q)), [=] {
+-		FileDialog::GetWritePath(box.get(), Lower(u"Save setup script"_q),
+-			QStringLiteral("Python (*.py)"), QStringLiteral("QT-translate.py"),
+-			crl::guard(box, [=](QString &&path) {
+-				if (path.isEmpty()) return;
+-				auto file = QSaveFile(path);
+-				const auto bytes = Resource(u"setup.py"_q);
+-				if (bytes.isEmpty() || !file.open(QIODevice::WriteOnly)
+-					|| file.write(bytes) != bytes.size() || !file.commit()) {
+-					box->uiShow()->showToast(Lower(u"Could not save the script."_q));
+-				} else {
+-					box->closeBox();
+-				}
+-			}));
+-	});
+-	box->addButton(rpl::single(Lower(u"Close"_q)), [=] { box->closeBox(); });
+-}
+-
+ void PrivateTranslationBox(
+ 		not_null<Ui::GenericBox*> box,
+ 		not_null<Main::Session*> session,
+diff --git a/Telegram/SourceFiles/tele/tele_translate_out.cpp b/Telegram/SourceFiles/tele/tele_translate_out.cpp
+index a417dd46def6c796cf47477ffd012968b12a753a..135ee431e1ef44cf849f7905ca1f237076c6a64e 100644
+--- a/Telegram/SourceFiles/tele/tele_translate_out.cpp
++++ b/Telegram/SourceFiles/tele/tele_translate_out.cpp
+@@ -1,5 +1,6 @@
+ #include "tele/tele_translate_out.h"
+ #include "tele/tele_translate_local.h"
++#include "tele/tele_translate_packs.h"
+ #include "tele/tele_sealed_auto.h"
+ #include "tele/tele_sealed_send.h"
+ 
+@@ -104,6 +105,14 @@ void Translator::choose(std::optional<Selection> selection) {
+ 		selected.push_back(saved);
+ 	}
+ 	const auto weak = QPointer<Translator>(this);
++	if (local) {
++		_show->showBox(Box(OfflineTargetBox, saved, [=](LanguageId id) {
++			if (!weak || !OfflineTranslation()) return;
++			SetTranslateOutTo(id.name());
++			weak->translate(id, selection);
++		}));
++		return;
++	}
+ 	_show->showBox(Box(
+ 		Ui::ChooseLanguageBox,
+ 		tr::lng_translate_menu_to() | rpl::map(Lower),
+diff --git a/Telegram/SourceFiles/tele/tele_translate_pack_file.cpp b/Telegram/SourceFiles/tele/tele_translate_pack_file.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..26ffa82589e53a0830d77934b43016c4808193f5
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_translate_pack_file.cpp
+@@ -0,0 +1,53 @@
++#include "tele/tele_translate_pack_file.h"
++
++#include <QtCore/QDir>
++#include <QtCore/QFileInfo>
++#include <QtCore/QRegularExpression>
++
++namespace Tele {
++
++bool TranslationModel::valid() const {
++	static const auto pattern = QRegularExpression(
++		QStringLiteral("\\Atranslate-[a-z]{2}_[a-z]{2}-[0-9]+(?:_[0-9]+)*\\.argosmodel\\z"));
++	return size > 0 && size <= 512 * 1024 * 1024
++		&& digest.size() == 32 && pattern.match(name).hasMatch();
++}
++
++bool TranslationModel::installed(const QString &directory) const {
++	const auto info = QFileInfo(QDir(directory).filePath(name));
++	return valid() && info.isFile() && !info.isSymLink()
++		&& info.isReadable() && info.size() == size;
++}
++
++TranslationPackFile::TranslationPackFile(
++	const QString &directory,
++	const TranslationModel &model)
++: _model(model)
++, _file(QDir(directory).filePath(model.name)) {
++}
++
++bool TranslationPackFile::open() {
++	const auto info = QFileInfo(_file.fileName());
++	const auto folder = QFileInfo(info.absolutePath());
++	return _model.valid() && folder.isDir() && !folder.isSymLink()
++		&& !folder.isJunction() && !info.isSymLink() && !info.isJunction()
++		&& _file.open(QIODevice::WriteOnly);
++}
++
++bool TranslationPackFile::append(const QByteArray &bytes) {
++	if (_failed || !_file.isOpen() || bytes.size() > _model.size - _written
++		|| _file.write(bytes) != bytes.size()) {
++		_failed = true;
++		return false;
++	}
++	_hash.addData(bytes);
++	_written += bytes.size();
++	return true;
++}
++
++bool TranslationPackFile::finish() {
++	return !_failed && _file.isOpen() && _written == _model.size
++		&& _hash.result() == _model.digest && _file.commit();
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_translate_pack_file.h b/Telegram/SourceFiles/tele/tele_translate_pack_file.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..ee154e6d04586ce522005033ef6fb0f4bbb04aed
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_translate_pack_file.h
+@@ -0,0 +1,32 @@
++#pragma once
++
++#include <QtCore/QCryptographicHash>
++#include <QtCore/QSaveFile>
++
++namespace Tele {
++
++struct TranslationModel {
++	QString name;
++	qint64 size = 0;
++	QByteArray digest;
++
++	[[nodiscard]] bool valid() const;
++	[[nodiscard]] bool installed(const QString &directory) const;
++};
++
++class TranslationPackFile {
++public:
++	TranslationPackFile(const QString &directory, const TranslationModel &model);
++	[[nodiscard]] bool open();
++	[[nodiscard]] bool append(const QByteArray &bytes);
++	[[nodiscard]] bool finish();
++
++private:
++	TranslationModel _model;
++	QSaveFile _file;
++	QCryptographicHash _hash{ QCryptographicHash::Sha256 };
++	qint64 _written = 0;
++	bool _failed = false;
++};
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_translate_packs.cpp b/Telegram/SourceFiles/tele/tele_translate_packs.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..0a3465969090d97a404ab9d647258e8c84cb4c2e
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_translate_packs.cpp
+@@ -0,0 +1,380 @@
++#include "tele/tele_translate_packs.h"
++
++#include "core/application.h"
++#include "core/core_settings.h"
++#include "core/file_utilities.h"
++#include "mtproto/mtproto_proxy_data.h"
++#include "settings/settings_common.h"
++#include "tele/tele_launch_flags.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_message_proxy.h"
++#include "tele/tele_options.h"
++#include "tele/tele_tor.h"
++#include "tele/tele_translate_local.h"
++#include "tele/tele_translate_pack_file.h"
++#include "ui/boxes/choose_language_box.h"
++#include "ui/layers/generic_box.h"
++#include "ui/layers/show.h"
++#include "ui/text/format_values.h"
++#include "ui/widgets/buttons.h"
++#include "ui/widgets/labels.h"
++#include "ui/widgets/multi_select.h"
++#include "ui/wrap/slide_wrap.h"
++#include "styles/style_boxes.h"
++#include "styles/style_layers.h"
++#include "styles/style_settings.h"
++#include "styles/style_widgets.h"
++
++#include <QtCore/QDir>
++#include <QtCore/QJsonArray>
++#include <QtCore/QJsonDocument>
++#include <QtCore/QJsonObject>
++#include <QtCore/QPointer>
++#include <QtNetwork/QNetworkAccessManager>
++#include <QtNetwork/QNetworkReply>
++
++namespace Tele {
++namespace {
++
++struct Pack {
++	LanguageId id;
++	QString title;
++	std::vector<TranslationModel> models;
++};
++
++QString Models() {
++	return TranslationRoot() + u"/models"_q;
++}
++
++std::vector<Pack> Catalog() {
++	auto file = QFile(u":/tele/translate/packs.json"_q);
++	if (!file.open(QIODevice::ReadOnly)) return {};
++	const auto source = QJsonDocument::fromJson(file.readAll()).object();
++	auto packs = std::vector<Pack>();
++	for (auto i = source.begin(); i != source.end(); ++i) {
++		const auto code = i.key();
++		const auto id = (code == u"tl"_q)
++			? LanguageId{ QLocale::Filipino }
++			: LanguageId::FromName(code);
++		if (!id || (id.twoLetterCode() != code
++			&& !(code == u"tl"_q && id.language() == QLocale::Filipino))) {
++			continue;
++		}
++		auto pack = Pack{ id, LowerOnly(Ui::LanguageName(id)) };
++		for (const auto &entry : i.value().toArray()) {
++			const auto data = entry.toObject();
++			const auto model = TranslationModel{
++				data.value(u"name"_q).toString(),
++				data.value(u"size"_q).toInteger(),
++				QByteArray::fromHex(data.value(u"sha256"_q).toString().toLatin1()),
++			};
++			const auto pair = pack.models.empty() ? (u"en_"_q + code) : (code + u"_en"_q);
++			if (!model.valid() || !model.name.startsWith(u"translate-"_q + pair + u'-')) break;
++			pack.models.push_back(model);
++		}
++		if (pack.models.size() == 2) packs.push_back(std::move(pack));
++	}
++	ranges::sort(packs, [](const auto &a, const auto &b) {
++		return a.title.localeAwareCompare(b.title) < 0;
++	});
++	return packs;
++}
++
++qint64 Remaining(const Pack &pack) {
++	auto result = qint64(0);
++	for (const auto &model : pack.models) {
++		if (!model.installed(Models())) result += model.size;
++	}
++	return result;
++}
++
++std::optional<QNetworkProxy> Route() {
++	if (OfflineForLaunch() || !OfflineTranslation() || Core::Quitting()) return {};
++	if (TorEnabled()) {
++		const auto proxy = TorProxy();
++		if (!MatchesTorProxy(proxy)) return {};
++		return MTP::ToNetworkProxy(proxy);
++	}
++	const auto &saved = Core::App().settings().proxy();
++	if (saved.isEnabled()) {
++		const auto &proxy = saved.selected();
++		if ((proxy.type != MTP::ProxyData::Type::Http
++				&& proxy.type != MTP::ProxyData::Type::Socks5)
++			|| !proxy.valid() || !AllowMessageProxy(proxy)) {
++			return {};
++		}
++		return MTP::ToNetworkProxy(MTP::ToDirectIpProxy(proxy));
++	}
++	if (RequireMessageProxy()) return {};
++	return QNetworkProxy(saved.isSystem()
++		? QNetworkProxy::DefaultProxy
++		: QNetworkProxy::NoProxy);
++}
++
++class Download final : public QObject {
++public:
++	Download(not_null<Ui::GenericBox*> box, Pack pack, Fn<void()> refresh)
++	: QObject(box.get())
++	, _box(box)
++	, _pack(std::move(pack))
++	, _refresh(std::move(refresh)) {
++		_box->setTitle(rpl::single(_pack.title));
++		_label = _box->addRow(object_ptr<Ui::FlatLabel>(_box,
++			Lower(u"Download %1 from argos-net.com?"_q).arg(Ui::FormatSizeText(Remaining(_pack))),
++			st::boxLabel), style::al_justify);
++		_action = _box->addButton(rpl::single(Lower(u"Download"_q)), [=] {
++			if (_reply || _closed || _action->isDisabled()) return;
++			_action->setDisabled(true);
++			_queue.clear();
++			_total = _saved = _part = 0;
++			for (const auto &model : _pack.models) {
++				if (!model.installed(Models())) {
++					_queue.push_back(model);
++					_total += model.size;
++				}
++			}
++			next();
++		});
++		_box->addButton(rpl::single(Lower(u"Cancel"_q)), [=] { _box->closeBox(); });
++		_box->boxClosing() | rpl::on_next([=] {
++			_closed = true;
++			cancel();
++		}, _lifetime);
++		Core::App().proxyChanges() | rpl::on_next([=] {
++			if (_reply) fail();
++		}, _lifetime);
++		WatchTranslationMode(_lifetime, [=] { _box->closeBox(); });
++	}
++
++	~Download() override {
++		cancel();
++	}
++
++private:
++	void cancel() {
++		if (const auto reply = base::take(_reply)) {
++			reply->disconnect(this);
++			reply->abort();
++			reply->deleteLater();
++		}
++		_file.reset();
++	}
++
++	void fail() {
++		cancel();
++		if (_closed) return;
++		_box->showLoading(false);
++		_label->setText(Route()
++			? Lower(u"Download failed."_q)
++			: Lower(u"Downloads unavailable on this connection."_q));
++		_action->setDisabled(false);
++		_refresh();
++	}
++
++	bool drain() {
++		if (!_reply || !Route()) return false;
++		while (_reply->bytesAvailable() > 0) {
++			const auto bytes = _reply->read(256 * 1024);
++			if (bytes.isEmpty() || !_file->append(bytes)) return false;
++			_part += bytes.size();
++		}
++		const auto done = _saved + _part;
++		if (_shown < 0 || done - _shown >= 512 * 1024 || done == _total) {
++			_label->setText(LowerOnly(Ui::FormatDownloadText(done, _total)));
++			_shown = done;
++		}
++		return true;
++	}
++
++	void next() {
++		if (_closed) return;
++		if (_queue.empty()) {
++			_refresh();
++			_box->closeBox();
++			return;
++		}
++		const auto proxy = Route();
++		if (!proxy || !TranslationEngineInstalled()) return fail();
++		const auto model = _queue.back();
++		_file = std::make_unique<TranslationPackFile>(Models(), model);
++		if (!_file->open()) return fail();
++		_box->showLoading(true);
++		_manager.setProxy(*proxy);
++		auto request = QNetworkRequest(QUrl(u"https://argos-net.com/v1/"_q + model.name));
++		request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
++			QNetworkRequest::ManualRedirectPolicy);
++		request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
++		request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
++		request.setAttribute(QNetworkRequest::CacheSaveControlAttribute, false);
++		request.setTransferTimeout(90000);
++		_reply = _manager.get(request);
++		_reply->setReadBufferSize(512 * 1024);
++		_part = 0;
++		_shown = -1;
++		_label->setText(LowerOnly(Ui::FormatDownloadText(_saved, _total)));
++		connect(_reply, &QIODevice::readyRead, this, [=] {
++			if (!drain()) fail();
++		});
++		connect(_reply, &QNetworkReply::finished, this, [=] {
++			if (!_reply || _reply->error() != QNetworkReply::NoError
++				|| _reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200
++				|| !drain() || !_file->finish()) {
++				fail();
++				return;
++			}
++			base::take(_reply)->deleteLater();
++			_file.reset();
++			_saved += _part;
++			_queue.pop_back();
++			next();
++		});
++	}
++
++	not_null<Ui::GenericBox*> _box;
++	Pack _pack;
++	Fn<void()> _refresh;
++	Ui::FlatLabel *_label = nullptr;
++	QPointer<Ui::RoundButton> _action;
++	QNetworkAccessManager _manager;
++	QNetworkReply *_reply = nullptr;
++	std::unique_ptr<TranslationPackFile> _file;
++	std::vector<TranslationModel> _queue;
++	qint64 _part = 0, _saved = 0, _total = 0, _shown = -1;
++	bool _closed = false;
++	rpl::lifetime _lifetime;
++};
++
++void DownloadBox(not_null<Ui::GenericBox*> box, Pack pack, Fn<void()> refresh) {
++	new Download(box, std::move(pack), std::move(refresh));
++}
++
++void SetupBox(not_null<Ui::GenericBox*> box) {
++	box->setTitle(rpl::single(Lower(u"Offline translation"_q)));
++	box->addRow(object_ptr<Ui::FlatLabel>(box,
++		Lower(u"Run the setup script with Python 3.12."_q) + u"\n"_q
++			+ Lower(u"Setup downloads the engine outside QT’s proxy."_q),
++		st::boxLabel), style::al_justify);
++	box->addButton(rpl::single(Lower(u"Save setup script"_q)), [=] {
++		FileDialog::GetWritePath(box.get(), Lower(u"Save setup script"_q),
++			QStringLiteral("Python (*.py)"), QStringLiteral("QT-translate.py"),
++			crl::guard(box, [=](QString &&path) {
++				if (path.isEmpty()) return;
++				auto file = QSaveFile(path);
++				auto script = QFile(u":/tele/translate/setup.py"_q);
++				const auto bytes = script.open(QIODevice::ReadOnly) ? script.readAll() : QByteArray();
++				if (bytes.isEmpty() || !file.open(QIODevice::WriteOnly)
++					|| file.write(bytes) != bytes.size() || !file.commit()) {
++					box->uiShow()->showToast(Lower(u"Could not save the script."_q));
++				} else {
++					box->closeBox();
++				}
++			}));
++	});
++	box->addButton(rpl::single(Lower(u"Close"_q)), [=] { box->closeBox(); });
++}
++
++void LanguageList(
++		not_null<Ui::GenericBox*> box,
++		LanguageId current,
++		Fn<void(LanguageId)> chosen) {
++	auto packs = Catalog();
++	if (chosen) {
++		WatchTranslationMode(box->lifetime(), [=] { box->closeBox(); });
++		std::erase_if(packs, [](const Pack &pack) { return Remaining(pack) != 0; });
++		if (packs.empty() || !TranslationEngineInstalled()) {
++			chosen = nullptr;
++			packs = Catalog();
++		}
++	}
++	const auto manage = !chosen;
++	box->setWidth(st::boxWideWidth);
++	box->setNoContentMargin(true);
++	box->setMaxHeight(st::boxMaxListHeight);
++	box->setTitle(rpl::single(manage ? Lower(u"Language packs"_q) : Lower(u"Translate to"_q)));
++	const auto search = box->setPinnedToTopContent(object_ptr<Ui::MultiSelect>(
++		box, st::defaultMultiSelect, rpl::single(Lower(u"Search"_q))));
++	box->setFocusCallback([=] { search->setInnerFocus(); });
++	const auto list = box->verticalLayout();
++	if (!manage) {
++		const auto english = LanguageId{ QLocale::English };
++		packs.insert(packs.begin(), Pack{ english, LowerOnly(Ui::LanguageName(english)) });
++	} else {
++		box->addRow(object_ptr<Ui::FlatLabel>(box,
++			Lower(u"Each pack translates to and from English."_q),
++			st::boxDividerLabel), style::al_justify);
++	}
++	struct Row {
++		Ui::SlideWrap<Ui::SettingsButton> *wrap = nullptr;
++		QString keywords;
++	};
++	const auto rows = box->lifetime().make_state<std::vector<Row>>();
++	for (const auto &pack : packs) {
++		const auto wrap = list->add(object_ptr<Ui::SlideWrap<Ui::SettingsButton>>(
++			list, object_ptr<Ui::SettingsButton>(
++				list, rpl::single(pack.title), st::settingsButtonNoIcon)));
++		const auto button = wrap->entity();
++		button->setAllowTextLines(0);
++		button->setFocusPolicy(Qt::TabFocus);
++		const auto label = button->lifetime().make_state<rpl::variable<QString>>();
++		Settings::CreateRightLabel(button, label->value(),
++			st::settingsButtonNoIcon, rpl::single(pack.title));
++		const auto refresh = crl::guard(button, [=] {
++			const auto size = manage ? Remaining(pack) : 0;
++			*label = !manage ? (current == pack.id ? Lower(u"Selected"_q) : QString())
++				: size ? LowerOnly(Ui::FormatSizeText(size)) : Lower(u"Installed"_q);
++		});
++		refresh();
++		button->setClickedCallback([=] {
++			if (!manage) {
++				const auto submit = chosen;
++				const auto id = pack.id;
++				box->closeBox();
++				if (OfflineTranslation()) submit(id);
++			} else if (!TranslationEngineInstalled()) {
++				box->uiShow()->showBox(Box(SetupBox));
++			} else if (!Remaining(pack)) {
++				refresh();
++				box->uiShow()->showToast(Lower(u"Installed"_q));
++			} else if (!OfflineTranslation()) {
++				box->uiShow()->showToast(Lower(u"Turn on offline translation first."_q));
++			} else if (!Route()) {
++				box->uiShow()->showToast(Lower(u"Downloads unavailable on this connection."_q));
++			} else {
++				box->uiShow()->showBox(Box(DownloadBox, pack, Fn<void()>(refresh)));
++			}
++		});
++		rows->push_back({ wrap, pack.title + u' ' + Ui::LanguageNameNative(pack.id)
++			+ u' ' + Ui::LanguageNameLocal(pack.id) + u' ' + pack.id.twoLetterCode() });
++	}
++	search->setQueryChangedCallback([=](const QString &query) {
++		const auto term = query.trimmed();
++		for (const auto &row : *rows) {
++			row.wrap->toggle(row.keywords.contains(term, Qt::CaseInsensitive), anim::type::instant);
++		}
++	});
++	if (manage && !TranslationEngineInstalled()) {
++		box->addLeftButton(rpl::single(Lower(u"Set up"_q)), [=] {
++			box->uiShow()->showBox(Box(SetupBox));
++		});
++	} else if (!manage) {
++		box->addLeftButton(rpl::single(Lower(u"Language packs"_q)), [=] {
++			box->uiShow()->showBox(Box(TranslationPacksBox));
++		});
++	}
++	box->addButton(rpl::single(Lower(u"Close"_q)), [=] { box->closeBox(); });
++}
++
++}
++
++void TranslationPacksBox(not_null<Ui::GenericBox*> box) {
++	LanguageList(box, {}, nullptr);
++}
++
++void OfflineTargetBox(
++		not_null<Ui::GenericBox*> box,
++		LanguageId current,
++		Fn<void(LanguageId)> chosen) {
++	LanguageList(box, current, std::move(chosen));
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_translate_packs.h b/Telegram/SourceFiles/tele/tele_translate_packs.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..51a1a09e0d6318fe10be183bc3023bdfba23514f
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_translate_packs.h
+@@ -0,0 +1,18 @@
++#pragma once
++
++#include "spellcheck/spellcheck_types.h"
++
++namespace Ui {
++class GenericBox;
++}
++
++namespace Tele {
++
++[[nodiscard]] QString TranslationRoot();
++[[nodiscard]] bool TranslationEngineInstalled();
++void OfflineTargetBox(
++	not_null<Ui::GenericBox*> box,
++	LanguageId current,
++	Fn<void(LanguageId)> chosen);
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_translate_test.cpp b/Telegram/SourceFiles/tele/tele_translate_test.cpp
+index 65de5eb9c9d772bfe30599ab4e3e2834d6617712..def6c18a4962068b68aab1a6e396cced9130f36d 100644
+--- a/Telegram/SourceFiles/tele/tele_translate_test.cpp
++++ b/Telegram/SourceFiles/tele/tele_translate_test.cpp
+@@ -1,11 +1,51 @@
+ #include "tele/tele_translate_test.h"
+ 
++#include "tele/tele_translate_pack_file.h"
++#include <QtCore/QTemporaryDir>
++
+ #include "tele/tele_translate_text.h"
+ #include "tele/tele_translation_policy.h"
+ 
+ namespace Tele {
+ 
+ QString TestOfflineTranslation() {
++	auto dir = QTemporaryDir();
++	const auto bytes = QByteArray("model bytes");
++	const auto digest = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
++	const auto model = TranslationModel{
++		QStringLiteral("translate-en_es-1_0.argosmodel"), bytes.size(), digest };
++	if (!dir.isValid() || !model.valid() || model.installed(dir.path())) {
++		return QStringLiteral("invalid language pack fixture");
++	}
++	auto bad = model;
++	bad.name.prepend(QStringLiteral("../"));
++	if (bad.valid() || TranslationPackFile(dir.path(), bad).open()) {
++		return QStringLiteral("unsafe language pack path");
++	}
++	{
++		auto file = TranslationPackFile(dir.path(), model);
++		if (!file.open() || !file.append(bytes.left(3)) || !file.append(bytes.mid(3))
++			|| !file.finish() || !model.installed(dir.path())) {
++			return QStringLiteral("verified language pack rejected");
++		}
++	}
++	for (const auto &broken : { bytes.left(4), bytes + 'x', QByteArray(bytes.size(), 'x') }) {
++		auto file = TranslationPackFile(dir.path(), model);
++		if (!file.open() || (file.append(broken) && file.finish())) {
++			return QStringLiteral("invalid language pack accepted");
++		}
++	}
++	{
++		auto file = TranslationPackFile(dir.path(), model);
++		if (!file.open() || !file.append(bytes.left(4))) {
++			return QStringLiteral("language pack cancellation failed");
++		}
++	}
++	auto saved = QFile(dir.filePath(model.name));
++	if (!saved.open(QIODevice::ReadOnly) || saved.readAll() != bytes
++		|| QDir(dir.path()).entryList(QDir::Files).size() != 1) {
++		return QStringLiteral("damaged previous language pack");
++	}
+ 	const auto blocked = [](std::initializer_list<mtpPrime> request) {
+ 		return IsRemoteTranslation({ request.begin(), request.size() });
+ 	};
+diff --git a/Telegram/cmake/test_core_settings.cmake b/Telegram/cmake/test_core_settings.cmake
+index 2f7027b567b56db20553b4516e580f2c020db404..98c8a6887511b9d0d49d936e4eb811c0de548fa2 100644
+--- a/Telegram/cmake/test_core_settings.cmake
++++ b/Telegram/cmake/test_core_settings.cmake
+@@ -40,6 +40,7 @@ if (WIN32 AND NOT DESKTOP_APP_USE_PACKAGED)
+         storage/serialize_common.cpp
+         storage/serialize_common.h
+         tele/tele_tor_control.cpp
++        tele/tele_translate_pack_file.cpp
+         tele/tele_translate_text.cpp
+         tele/tele_translate_test.cpp
+         tele/tele_tor_test.cpp

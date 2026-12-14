@@ -1,0 +1,993 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 20:21:57 +0100
+Subject: [PATCH] feat: ask before sharing clipboard text or using calcmula and
+ view as tl
+
+---
+ Telegram/CMakeLists.txt                       |   2 +
+ Telegram/Resources/tele/translations/ru.json  |  10 ++
+ Telegram/Resources/tele/translations/uk.json  |  10 ++
+ .../SourceFiles/history/history_widget.cpp    |   8 +
+ Telegram/SourceFiles/tele/tele_calcmula.cpp   | 161 +++++++++++++-----
+ Telegram/SourceFiles/tele/tele_calcmula.h     |  16 ++
+ .../SourceFiles/tele/tele_calcmula_inline.cpp |  35 +++-
+ .../tele/tele_calcmula_preview.cpp            |  42 ++++-
+ Telegram/SourceFiles/tele/tele_options.cpp    |   2 +-
+ .../tele/tele_share_permission.cpp            | 115 +++++++++++++
+ .../SourceFiles/tele/tele_share_permission.h  |  23 +++
+ Telegram/SourceFiles/tele/tele_view_tl.cpp    |  20 ++-
+ .../ui/chat/attach/attach_bot_webview.cpp     |  18 +-
+ 13 files changed, 392 insertions(+), 70 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_share_permission.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_share_permission.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 6528ad7f143d86dc92067f6f4f9aad6b4aed2d0a..1bdc37078b9c83852d8418ab615549ce888f4382 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3563,6 +3563,8 @@ PRIVATE
+     tele/tele_sealed_stickers.h
+     tele/tele_sealed_transport.cpp
+     tele/tele_sealed_transport.h
++    tele/tele_share_permission.cpp
++    tele/tele_share_permission.h
+     tele/tele_sealed_clipboard.cpp
+     tele/tele_sealed_clipboard.h
+     tele/tele_sealed_mentions.cpp
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index d50296f38d6f46e56b547a0d2d08bb1b4cb8f672..540d07f1e889d75762a603f8a5cb203688ef3199 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -588,7 +588,9 @@
+ 		"All chats": "Все чаты",
+ 		"All gifts": "Все подарки",
+ 		"Allow": "Разрешить",
++		"Allow once": "Разрешить один раз",
+ 		"Allow screenshots of disappearing media": "Разрешить скриншоты исчезающих медиа",
++		"Allow this Mini App to read your clipboard?": "Разрешить мини-приложению прочитать буфер обмена?",
+ 		"Already peeking, wait a moment": "Уже подсматриваем, подождите немного",
+ 		"Also ads in channel videos, News and sponsored search results.": "Также скрывает рекламу в видео каналов, в Новостях и рекламные результаты поиска.",
+ 		"Also covers swiping between tabs, folders and photos.": "Также влияет на свайпы между вкладками, папками и фото.",
+@@ -636,6 +638,7 @@
+ 		"As file": "Как файл",
+ 		"Ask before calling": "Спрашивать перед звонком",
+ 		"Ask before joining": "Спрашивать перед входом",
++		"Ask before using calcmula.app for other calculations.": "Спрашивать перед отправкой других вычислений на calcmula.app.",
+ 		"Ask every time": "Спрашивать каждый раз",
+ 		"Ask first": "Спрашивать",
+ 		"Asked before stars are spent or gifts leave your account, kept on this device only.": "Запрашивается перед тем, как потратить звёзды или передать подарки, и хранится только на этом устройстве.",
+@@ -695,6 +698,7 @@
+ 		"CONOUT$": "CONOUT$",
+ 		"CSV (*.csv);;": "CSV (*.csv);;",
+ 		"Calculate on this device first": "Сначала вычислять на этом устройстве",
++		"Calculate online": "Вычислить онлайн",
+ 		"Calculate with calcmula.app": "Считать через calcmula.app",
+ 		"Call": "Позвонить",
+ 		"Call %1?": "Позвонить %1?",
+@@ -829,6 +833,7 @@
+ 		"Click again to send": "Нажмите ещё раз, чтобы отправить",
+ 		"Click it to copy.": "Нажмите, чтобы скопировать.",
+ 		"Click to copy.": "Нажмите, чтобы скопировать.",
++		"Clipboard": "Буфер обмена",
+ 		"Close": "Закрыть",
+ 		"Close the media viewer with mouse back": "Закрывать просмотр медиа кнопкой мыши «Назад»",
+ 		"Cloud drafts cleared, drafts on this device are kept.": "Облачные черновики удалены, черновики на этом устройстве сохранены.",
+@@ -1502,6 +1507,7 @@
+ 		"Leave out accounts": "Исключать аккаунты из счётчика",
+ 		"Leave out the archive": "Исключать архив",
+ 		"Leave them out of the chat list and unread counts": "Не показывать их в списке чатов и счётчиках непрочитанных",
++		"Let schema.jppgr.am read this Telegram object?": "Открыть доступ к этому объекту Telegram для schema.jppgr.am?",
+ 		"Light theme": "Светлая тема",
+ 		"Like -100 in front of channel and supergroup IDs.": "Например, -100 перед ID каналов и супергрупп.",
+ 		"Limit total media size": "Ограничить общий размер медиа",
+@@ -2329,6 +2335,9 @@
+ 		"Settings page": "Раздел настроек",
+ 		"Setup downloads English and Russian outside QT’s proxy.": "Английский и русский пакеты загрузятся без прокси QT.",
+ 		"Setup downloads the engine outside QT’s proxy.": "Установщик загружает движок без прокси QT.",
++		"Share data": "Передача данных",
++		"Share these calculations and any quoted text with calcmula.app?": "Отправить вычисления и цитаты на calcmula.app?",
++		"Share this calculation and any quoted text with calcmula.app?": "Отправить вычисление и цитаты на calcmula.app?",
+ 		"Shot": "Снимок",
+ 		"Shot copied to clipboard.": "Снимок скопирован в буфер обмена.",
+ 		"Shot in the message menu": "Снимок в меню сообщения",
+@@ -2476,6 +2485,7 @@
+ 		"TGS: %1 KB, can't be a sticker: %2.": "TGS: %1 КБ, не подходит для стикера: %2.",
+ 		"TGS: %1 KB, passes Telegram's sticker checks.": "TGS: %1 КБ, проходит проверки стикеров Telegram.",
+ 		"Tab": "Табуляция",
++		"Tab to calculate online": "Tab для вычисления онлайн",
+ 		"Tag ": "Tag ",
+ 		"Tag digit ": "Tag digit ",
+ 		"Tag latin capital letter ": "Tag latin capital letter ",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index 4a7e88f601a86c5d25f65093a20760f90c755a6e..f52ba158ad234f97b95a4f712dc6590d00763e42 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -588,7 +588,9 @@
+ 		"All chats": "Усі чати",
+ 		"All gifts": "Усі подарунки",
+ 		"Allow": "Дозволити",
++		"Allow once": "Дозволити один раз",
+ 		"Allow screenshots of disappearing media": "Дозволити знімки екрана зникаючих медіа",
++		"Allow this Mini App to read your clipboard?": "Дозволити мінізастосунку прочитати буфер обміну?",
+ 		"Already peeking, wait a moment": "Уже підглядаємо, зачекайте трохи",
+ 		"Also ads in channel videos, News and sponsored search results.": "А також реклама у відео каналів, у Новинах і спонсорські результати пошуку.",
+ 		"Also covers swiping between tabs, folders and photos.": "А також свайпи між вкладками, папками й фото.",
+@@ -636,6 +638,7 @@
+ 		"As file": "Як файл",
+ 		"Ask before calling": "Питати перед дзвінком",
+ 		"Ask before joining": "Питати перед входом",
++		"Ask before using calcmula.app for other calculations.": "Запитувати перед надсиланням інших обчислень на calcmula.app.",
+ 		"Ask every time": "Запитувати щоразу",
+ 		"Ask first": "Питати",
+ 		"Asked before stars are spent or gifts leave your account, kept on this device only.": "Запитується, перш ніж витратити зірки чи передати подарунки; зберігається лише на цьому пристрої.",
+@@ -695,6 +698,7 @@
+ 		"CONOUT$": "CONOUT$",
+ 		"CSV (*.csv);;": "CSV (*.csv);;",
+ 		"Calculate on this device first": "Спочатку обчислювати на цьому пристрої",
++		"Calculate online": "Обчислити онлайн",
+ 		"Calculate with calcmula.app": "Обчислювати через calcmula.app",
+ 		"Call": "Подзвонити",
+ 		"Call %1?": "Подзвонити %1?",
+@@ -829,6 +833,7 @@
+ 		"Click again to send": "Натисніть ще раз, щоб надіслати",
+ 		"Click it to copy.": "Натисніть, щоб скопіювати.",
+ 		"Click to copy.": "Натисніть, щоб скопіювати.",
++		"Clipboard": "Буфер обміну",
+ 		"Close": "Закрити",
+ 		"Close the media viewer with mouse back": "Закривати перегляд медіа кнопкою миші «Назад»",
+ 		"Cloud drafts cleared, drafts on this device are kept.": "Хмарні чернетки видалено, чернетки на цьому пристрої збережено.",
+@@ -1502,6 +1507,7 @@
+ 		"Leave out accounts": "Не враховувати акаунти",
+ 		"Leave out the archive": "Не враховувати архів",
+ 		"Leave them out of the chat list and unread counts": "Не показувати їх у списку чатів і лічильниках непрочитаних",
++		"Let schema.jppgr.am read this Telegram object?": "Дозволити schema.jppgr.am прочитати цей об’єкт Telegram?",
+ 		"Light theme": "Світла тема",
+ 		"Like -100 in front of channel and supergroup IDs.": "Наприклад, -100 перед ID каналів і супергруп.",
+ 		"Limit total media size": "Обмежити загальний розмір медіа",
+@@ -2329,6 +2335,9 @@
+ 		"Settings page": "Розділ налаштувань",
+ 		"Setup downloads English and Russian outside QT’s proxy.": "Англійський і російський пакети завантажаться без проксі QT.",
+ 		"Setup downloads the engine outside QT’s proxy.": "Інсталятор завантажує рушій без проксі QT.",
++		"Share data": "Передавання даних",
++		"Share these calculations and any quoted text with calcmula.app?": "Надіслати обчислення й цитати на calcmula.app?",
++		"Share this calculation and any quoted text with calcmula.app?": "Надіслати обчислення й цитати на calcmula.app?",
+ 		"Shot": "Знімок",
+ 		"Shot copied to clipboard.": "Знімок скопійовано в буфер обміну.",
+ 		"Shot in the message menu": "Знімок у меню повідомлення",
+@@ -2476,6 +2485,7 @@
+ 		"TGS: %1 KB, can't be a sticker: %2.": "TGS: %1 КБ, не підходить для стікера: %2.",
+ 		"TGS: %1 KB, passes Telegram's sticker checks.": "TGS: %1 КБ, проходить перевірки стікерів Telegram.",
+ 		"Tab": "Табуляція",
++		"Tab to calculate online": "Tab для обчислення онлайн",
+ 		"Tag ": "Tag ",
+ 		"Tag digit ": "Tag digit ",
+ 		"Tag latin capital letter ": "Tag latin capital letter ",
+diff --git a/Telegram/SourceFiles/history/history_widget.cpp b/Telegram/SourceFiles/history/history_widget.cpp
+index 8a924669b1de5689036b955db6c8a9182143015a..dcb2cb3c8177feda2b0d6569370c1fc81876335a 100644
+--- a/Telegram/SourceFiles/history/history_widget.cpp
++++ b/Telegram/SourceFiles/history/history_widget.cpp
+@@ -186,6 +186,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/scripting/tele_script_compose.h"
+ #include "tele/scripting/tele_script_inline.h"
+ #include "tele/scripting/tele_script_hooks.h"
++#include "tele/tele_calcmula.h"
+ #include "tele/tele_calcmula_preview.h"
+ #include "tele/tele_calcmula_inline.h"
+ #include "tele/tele_link_previews.h"
+@@ -6660,6 +6661,13 @@ void HistoryWidget::sendTextWithTags(
+ 	// Just a flag not to drop reply info if we're not sending anything.
+ 	_justMarkingAsRead = !hasText
+ 		&& message.webPage.url.isEmpty();
++	const auto calcmulaDraft = Tele::CalcmulaDraftGuard(message, crl::guard(this,
++		[=, history = _history, text = message.textWithTags] {
++			if (fromField && _history == history && !_editMsgId && _field->empty()
++				&& !Tele::SealedDraftsMemoryOnly(history)) {
++				setFieldText(text);
++			}
++		}));
+ 	session().api().sendMessage(std::move(message), nextLocalMessageId);
+ 	_justMarkingAsRead = false;
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_calcmula.cpp b/Telegram/SourceFiles/tele/tele_calcmula.cpp
+index af523e15be07402a54b769aea4323f256b554f43..3749a9745979547f2093107a27eb4de913756718 100644
+--- a/Telegram/SourceFiles/tele/tele_calcmula.cpp
++++ b/Telegram/SourceFiles/tele/tele_calcmula.cpp
+@@ -14,6 +14,7 @@
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_notices.h"
+ #include "tele/tele_options.h"
++#include "tele/tele_share_permission.h"
+ #include "ui/chat/attach/attach_prepare.h"
+ #include "ui/text/text_entity.h"
+ #include "window/window_session_controller.h"
+@@ -33,7 +34,6 @@ namespace {
+ constexpr auto kTransferTimeout = 10 * 1000;
+ constexpr auto kMaxSize = qint64(64 * 1024);
+ constexpr auto kUrl = "https://calcmula.app/api/calc?q=";
+-constexpr auto kOffError = "calcmula is off for this launch";
+ constexpr auto kCacheSize = 32;
+ constexpr auto kCacheLifetime = 5 * 60 * crl::time(1000);
+ constexpr auto kPendingLifetime = 60 * crl::time(1000);
+@@ -55,6 +55,7 @@ struct Pending {
+ 
+ bool Resending = false;
+ Pending Next;
++thread_local CalcmulaDraftGuard *CurrentDraft = nullptr;
+ 
+ [[nodiscard]] QString Query(const QString &text) {
+ 	return text.startsWith(u"= "_q) ? text.mid(2).trimmed() : QString();
+@@ -253,17 +254,15 @@ void Compute(
+ 		not_null<Main::Session*> session,
+ 		const QString &query,
+ 		Fn<void(Result)> done) {
+-	if (OfflineForLaunch()) {
+-		crl::on_main(session.get(), [=] {
+-			done(Result{ .error = QString::fromLatin1(kOffError) });
+-		});
++	if (!Calcmula() || OfflineForLaunch()) {
++		done(Result{ .cancelled = true });
+ 		return;
+ 	}
+ 	auto request = QNetworkRequest(QUrl::fromEncoded(
+ 		QByteArray(kUrl) + QUrl::toPercentEncoding(query)));
+ 	request.setAttribute(
+ 		QNetworkRequest::RedirectPolicyAttribute,
+-		QNetworkRequest::NoLessSafeRedirectPolicy);
++		QNetworkRequest::ManualRedirectPolicy);
+ 	request.setTransferTimeout(std::chrono::milliseconds(kTransferTimeout));
+ 	const auto reply = Manager()->get(request);
+ 	const auto tooLarge = std::make_shared<bool>(false);
+@@ -278,6 +277,10 @@ void Compute(
+ 	const auto guarded = crl::guard(session.get(), std::move(done));
+ 	QObject::connect(reply, &QNetworkReply::finished, reply, [=] {
+ 		reply->deleteLater();
++		if (reply->attribute(QNetworkRequest::RedirectionTargetAttribute).isValid()) {
++			guarded(Result{ .cancelled = true });
++			return;
++		}
+ 		auto result = *tooLarge
+ 			? Result{ .error = u"response is too large"_q }
+ 			: Parse(reply->readAll());
+@@ -290,9 +293,6 @@ void Compute(
+ 				? reply->errorString()
+ 				: u"malformed response"_q;
+ 		}
+-		if (!result.error.isEmpty()) {
+-			LOG(("Tele Calcmula Error: %1").arg(result.error));
+-		}
+ 		guarded(std::move(result));
+ 	});
+ }
+@@ -311,9 +311,7 @@ void Compute(
+ void ShowError(not_null<History*> history, const QString &error) {
+ 	const auto session = &history->session();
+ 	if (const auto window = session->tryResolveWindow(history->peer)) {
+-		ShowTeleToast(window, (error == QLatin1String(kOffError))
+-			? Lower(error)
+-			: Lower(u"calcmula: %1"_q).arg(Lower(error)));
++		ShowTeleToast(window, Lower(u"calcmula: %1"_q).arg(Lower(error)));
+ 	}
+ }
+ 
+@@ -371,7 +369,8 @@ void Remember(const QString &query, const Result &result) {
+ void ComputeCached(
+ 		not_null<Main::Session*> session,
+ 		const QString &query,
+-		Fn<void(Result)> done) {
++		Fn<void(Result)> done,
++		bool permitted = false) {
+ 	const auto cached = CachedResult(query);
+ 	if (!cached.value.isEmpty()) {
+ 		crl::on_main(session.get(), [=] {
+@@ -379,18 +378,34 @@ void ComputeCached(
+ 		});
+ 		return;
+ 	}
+-	Compute(session, query, [=](Result result) {
+-		if (!result.value.isEmpty()) {
+-			Remember(query, result);
++	const auto proceed = [=](bool allowed) {
++		if (!allowed) {
++			done(Result{ .cancelled = true });
++			return;
+ 		}
+-		done(std::move(result));
+-	});
++		Compute(session, query, [=](Result result) {
++			if (!result.value.isEmpty()) {
++				Remember(query, result);
++			}
++			done(std::move(result));
++		});
++	};
++	if (OfflineForLaunch()) {
++		proceed(false);
++	} else if (permitted) {
++		proceed(true);
++	} else {
++		AskToShare(session,
++			Lower(u"Share this calculation and any quoted text with calcmula.app?"_q),
++			crl::guard(session.get(), proceed));
++	}
+ }
+ 
+ void ComputeBuilt(
+ 		not_null<Main::Session*> session,
+ 		const CalcmulaBuilt &built,
+-		Fn<void(QString, Result)> done) {
++		Fn<void(QString, Result)> done,
++		bool permitted = false) {
+ 	if (built.invalid) {
+ 		crl::on_main(session.get(), [=] {
+ 			done(built.query, Result{
+@@ -400,20 +415,22 @@ void ComputeBuilt(
+ 		return;
+ 	}
+ 	ComputeCached(session, built.query, [=](Result result) {
+-		if (result.error.isEmpty()
++		if (result.cancelled
++			|| result.error.isEmpty()
++			|| OfflineForLaunch()
+ 			|| built.fallback.isEmpty()
+ 			|| built.fallback == built.query) {
+ 			done(built.query, std::move(result));
+ 			return;
+ 		}
+ 		ComputeCached(session, built.fallback, [=](Result second) {
+-			if (second.error.isEmpty()) {
++			if (second.cancelled || second.error.isEmpty()) {
+ 				done(built.fallback, std::move(second));
+ 			} else {
+ 				done(built.query, result);
+ 			}
+-		});
+-	});
++		}, true);
++	}, permitted);
+ }
+ 
+ [[nodiscard]] CalcmulaBuilt Build(
+@@ -467,6 +484,19 @@ void CalcmulaComputeBuilt(
+ 	ComputeBuilt(session, built, std::move(done));
+ }
+ 
++CalcmulaDraftGuard::CalcmulaDraftGuard(
++	const Api::MessageToSend &message,
++	Fn<void()> restore)
++: _previous(CurrentDraft)
++, _message(&message)
++, _restore(std::move(restore)) {
++	CurrentDraft = this;
++}
++
++CalcmulaDraftGuard::~CalcmulaDraftGuard() {
++	CurrentDraft = _previous;
++}
++
+ bool CalcmulaMessage(const Api::MessageToSend &message) {
+ 	const auto typed = Query(message.textWithTags.text);
+ 	const auto replacement = Replacement(TakePending(), typed);
+@@ -488,8 +518,22 @@ bool CalcmulaMessage(const Api::MessageToSend &message) {
+ 		replacement,
+ 		message.action.replyTo,
+ 		typed);
++	const auto restore = (CurrentDraft && CurrentDraft->_message == &message)
++		? base::take(CurrentDraft->_restore)
++		: Fn<void()>();
+ 	const auto original = std::make_shared<Api::MessageToSend>(message);
++	const auto weak = base::make_weak(history);
+ 	ComputeBuilt(session, built, [=](QString query, Result result) {
++		if (!weak) {
++			return;
++		} else if (result.cancelled) {
++			if (restore) {
++				crl::on_main(session, [=] {
++					if (weak) restore();
++				});
++			}
++			return;
++		}
+ 		auto copy = *original;
+ 		if (!result.error.isEmpty()) {
+ 			ShowError(history, result.error);
+@@ -523,7 +567,11 @@ bool CalcmulaCaption(
+ 		message.action.replyTo,
+ 		typed);
+ 	const auto original = std::make_shared<Api::MessageToSend>(message);
++	const auto weak = base::make_weak(history);
+ 	ComputeBuilt(session, built, [=](QString query, Result result) {
++		if (result.cancelled || !weak) {
++			return;
++		}
+ 		auto copy = *original;
+ 		if (!result.error.isEmpty()) {
+ 			ShowError(history, result.error);
+@@ -569,29 +617,50 @@ bool CalcmulaFiles(
+ 	const auto state = std::make_shared<State>();
+ 	state->list = std::move(list);
+ 	state->left = int(queries.size());
+-	for (const auto &entry : queries) {
+-		const auto index = entry.first;
+-		ComputeBuilt(session, entry.second, [=](QString query, Result result) {
+-			if (!result.error.isEmpty()) {
+-				state->error = result.error;
+-			} else {
+-				state->list.files[index].caption = Compose(
+-					query,
+-					result.value);
+-			}
+-			if (--state->left) {
+-				return;
+-			} else if (!state->error.isEmpty()) {
+-				ShowError(history, state->error);
+-			}
+-			Resend([&] {
+-				session->api().sendFiles(
+-					std::move(state->list),
+-					type,
+-					album,
+-					action);
+-			});
+-		});
++	const auto weak = base::make_weak(history);
++	const auto batch = [=](bool permitted) {
++		if (!weak) {
++			return;
++		}
++		for (const auto &entry : queries) {
++			const auto index = entry.first;
++			ComputeBuilt(session, entry.second, [=](QString query, Result result) {
++				if (result.cancelled || !weak) {
++					return;
++				} else if (!result.error.isEmpty()) {
++					state->error = result.error;
++				} else {
++					state->list.files[index].caption = Compose(
++						query,
++						result.value);
++				}
++				if (--state->left) {
++					return;
++				} else if (!state->error.isEmpty()) {
++					ShowError(history, state->error);
++				}
++				Resend([&] {
++					session->api().sendFiles(
++						std::move(state->list),
++						type,
++						album,
++						action);
++				});
++			}, permitted);
++		}
++	};
++	const auto online = !OfflineForLaunch() && ranges::any_of(queries, [](const auto &entry) {
++		return !entry.second.invalid && CachedResult(entry.second.query).value.isEmpty();
++	});
++	if (online) {
++		AskToShare(session, (queries.size() > 1)
++			? Lower(u"Share these calculations and any quoted text with calcmula.app?"_q)
++			: Lower(u"Share this calculation and any quoted text with calcmula.app?"_q),
++			crl::guard(session, [=](bool allowed) {
++				if (allowed) batch(true);
++			}));
++	} else {
++		batch(false);
+ 	}
+ 	return true;
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_calcmula.h b/Telegram/SourceFiles/tele/tele_calcmula.h
+index 92801ecadde8ffba8344003e432cb4ec56dead6e..c1220d32b5da767ad15b113beae18d990be9bea9 100644
+--- a/Telegram/SourceFiles/tele/tele_calcmula.h
++++ b/Telegram/SourceFiles/tele/tele_calcmula.h
+@@ -25,6 +25,7 @@ struct CalcmulaResult {
+ 	QString warning;
+ 	QString suggestion;
+ 	QString suggestionValue;
++	bool cancelled = false;
+ };
+ 
+ struct CalcmulaBuilt {
+@@ -34,6 +35,21 @@ struct CalcmulaBuilt {
+ };
+ 
+ [[nodiscard]] bool CalcmulaMessage(const Api::MessageToSend &message);
++
++class CalcmulaDraftGuard final {
++public:
++	CalcmulaDraftGuard(const Api::MessageToSend &message, Fn<void()> restore);
++	CalcmulaDraftGuard(const CalcmulaDraftGuard &) = delete;
++	CalcmulaDraftGuard &operator=(const CalcmulaDraftGuard &) = delete;
++	~CalcmulaDraftGuard();
++
++private:
++	friend bool CalcmulaMessage(const Api::MessageToSend &message);
++	CalcmulaDraftGuard *_previous = nullptr;
++	const Api::MessageToSend *_message = nullptr;
++	Fn<void()> _restore;
++};
++
+ [[nodiscard]] bool CalcmulaCaption(
+ 	const Api::MessageToSend &message,
+ 	Fn<void(Api::MessageToSend&&)> send);
+diff --git a/Telegram/SourceFiles/tele/tele_calcmula_inline.cpp b/Telegram/SourceFiles/tele/tele_calcmula_inline.cpp
+index c9ab9b4af7588019a6cd01eeb2cb97924db8ded7..2c1f964ba9e705b190ca8f4e7b46a6e31999d9e7 100644
+--- a/Telegram/SourceFiles/tele/tele_calcmula_inline.cpp
++++ b/Telegram/SourceFiles/tele/tele_calcmula_inline.cpp
+@@ -6,6 +6,7 @@
+ #include "tele/tele_calcmula.h"
+ #include "tele/tele_calcmula_local.h"
+ #include "tele/tele_launch_flags.h"
++#include "tele/tele_lowercase.h"
+ #include "tele/tele_options.h"
+ #include "ui/painter.h"
+ #include "ui/rp_widget.h"
+@@ -108,6 +109,7 @@ private:
+ 	void refresh();
+ 	[[nodiscard]] bool applyLocalLine(const QString &text, int end);
+ 	void trigger(const QString &text, const QTextCursor &cursor);
++	void offer();
+ 	void request();
+ 	void apply(const CalcmulaResult &result);
+ 	void accept();
+@@ -125,6 +127,8 @@ private:
+ 	uint64 _requestId = 0;
+ 	int _anchor = -1;
+ 	bool _queued = false;
++	bool _offer = false;
++	bool _waiting = false;
+ 
+ };
+ 
+@@ -137,7 +141,7 @@ Inline::Inline(
+ , _raw(field->rawTextEdit())
+ , _session(session)
+ , _blocked(std::move(blocked))
+-, _timer([=] { request(); })
++, _timer([=] { offer(); })
+ , _text(_raw->document()->toPlainText()) {
+ 	setAttribute(Qt::WA_TransparentForMouseEvents);
+ 	hide();
+@@ -184,7 +188,7 @@ void Inline::setupField() {
+ 		const auto type = e->type();
+ 		if (type == QEvent::KeyPress) {
+ 			return handleKey(static_cast<QKeyEvent*>(e.get()));
+-		} else if (type == QEvent::FocusOut || type == QEvent::Hide) {
++		} else if ((type == QEvent::FocusOut && !_waiting) || type == QEvent::Hide) {
+ 			dismiss();
+ 		}
+ 		return base::EventFilterResult::Continue;
+@@ -204,7 +208,10 @@ base::EventFilterResult Inline::handleKey(not_null<QKeyEvent*> e) {
+ 		&& (_raw->textCursor().position() == _anchor)
+ 		&& !_raw->textCursor().hasSelection();
+ 	if (shown && !modifiers) {
+-		if (key == Qt::Key_Right || key == Qt::Key_Tab) {
++		if (_offer && key == Qt::Key_Tab) {
++			request();
++			return Result::Cancel;
++		} else if (!_offer && (key == Qt::Key_Right || key == Qt::Key_Tab)) {
+ 			accept();
+ 			return Result::Cancel;
+ 		} else if (key == Qt::Key_Escape) {
+@@ -319,20 +326,38 @@ void Inline::trigger(const QString &text, const QTextCursor &cursor) {
+ 	const auto cached = CalcmulaCached(token);
+ 	if (!cached.value.isEmpty()) {
+ 		apply(cached);
+-	} else {
++	} else if (!OfflineForLaunch()) {
+ 		_timer.callOnce(kDelay);
+ 	}
+ }
+ 
++void Inline::offer() {
++	if (_anchor < 0 || !allowed() || OfflineForLaunch()) {
++		dismiss();
++		return;
++	}
++	_offer = true;
++	_result = Lower(u"Tab to calculate online"_q);
++	updateGeometry();
++	show();
++	raise();
++	update();
++}
++
+ void Inline::request() {
+ 	if (_anchor < 0 || !allowed()) {
+ 		dismiss();
+ 		return;
+ 	}
+ 	const auto id = ++_requestId;
++	_offer = false;
++	_waiting = true;
++	_result = QString();
++	hide();
+ 	CalcmulaCompute(_session, _query, crl::guard(this, [=](
+ 			CalcmulaResult result) {
+ 		if (id == _requestId) {
++			_waiting = false;
+ 			apply(result);
+ 		}
+ 	}));
+@@ -372,6 +397,8 @@ void Inline::dismiss() {
+ 	_timer.cancel();
+ 	++_requestId;
+ 	_anchor = -1;
++	_offer = false;
++	_waiting = false;
+ 	_query = QString();
+ 	_result = QString();
+ 	hide();
+diff --git a/Telegram/SourceFiles/tele/tele_calcmula_preview.cpp b/Telegram/SourceFiles/tele/tele_calcmula_preview.cpp
+index ad3ea4e57fdd7256b254092157962b7dc146aacc..b437731406d29d443575de39dadf40ecaf5f8b58 100644
+--- a/Telegram/SourceFiles/tele/tele_calcmula_preview.cpp
++++ b/Telegram/SourceFiles/tele/tele_calcmula_preview.cpp
+@@ -7,6 +7,7 @@
+ #include "data/data_msg_id.h"
+ #include "menu/menu_send_details.h"
+ #include "tele/tele_calcmula.h"
++#include "tele/tele_launch_flags.h"
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_options.h"
+ #include "ui/painter.h"
+@@ -115,6 +116,7 @@ protected:
+ private:
+ 	enum class Title {
+ 		Value,
++		Offer,
+ 		Pending,
+ 		Error,
+ 	};
+@@ -186,7 +188,15 @@ Preview::Preview(CalcmulaPreviewDescriptor &&descriptor)
+ , _replyTo(std::move(descriptor.replyTo))
+ , _send(std::move(descriptor.send))
+ , _shadow(st::emojiPanAnimation.shadow)
+-, _timer([=] { request(); }) {
++, _timer([=] {
++	if (_built.invalid) {
++		apply(Lower(u"invalid syntax"_q), Title::Error);
++	} else if (OfflineForLaunch()) {
++		apply(Lower(u"Offline"_q), Title::Error);
++	} else {
++		apply(Lower(u"Calculate online"_q), Title::Offer);
++	}
++}) {
+ 	hide();
+ 	setMouseTracking(true);
+ 	std::move(
+@@ -232,7 +242,12 @@ void Preview::setupField() {
+ }
+ 
+ bool Preview::handleKey(int key) {
+-	if (rows() < 2 || !allowed()) {
++	if (!allowed()) {
++		return false;
++	} else if (_titleState == Title::Offer && key == Qt::Key_Tab) {
++		request();
++		return true;
++	} else if (rows() < 2) {
+ 		return false;
+ 	} else if (key == Qt::Key_Up) {
+ 		if (_selected < 0) {
+@@ -302,11 +317,12 @@ void Preview::refresh() {
+ 		applyResult(cached);
+ 		return;
+ 	}
++	_suggestion.clear();
++	_hint.clear();
++	_titleState = Title::Pending;
+ 	_timer.callOnce(kDelay);
+-	if (!isHidden()) {
+-		_titleState = Title::Pending;
+-		update();
+-	}
++	_wanted = false;
++	hide();
+ }
+ 
+ void Preview::request() {
+@@ -314,11 +330,19 @@ void Preview::request() {
+ 		cancel();
+ 		return;
+ 	}
++	_titleState = Title::Pending;
++	_wanted = false;
++	hide();
+ 	const auto id = ++_requestId;
+ 	CalcmulaComputeBuilt(_session, _built, crl::guard(this, [=](
+ 			QString,
+ 			CalcmulaResult result) {
+-		if (id == _requestId) {
++		if (id != _requestId) {
++			return;
++		} else if (result.cancelled) {
++			_dismissed = _field->getLastText();
++			cancel();
++		} else {
+ 			applyResult(result);
+ 		}
+ 	}));
+@@ -379,7 +403,9 @@ void Preview::select(int row) {
+ void Preview::sendRow(int row) {
+ 	if (!allowed()) {
+ 		return;
+-	} else if (row == 0) {
++	} else if (row == 0 && _titleState == Title::Offer) {
++		request();
++	} else if (row == 0 && _titleState != Title::Pending) {
+ 		_send();
+ 	} else if (row == 1 && suggestionActive()) {
+ 		CalcmulaSendSuggestion(
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index e2c9ccfd1f1d62492971bfc6b8382ea9c057924b..556a76005af8feea42b9ebc413d8b2ffeb98b330 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -1398,7 +1398,7 @@ base::options::toggle CalcmulaOption({
+ base::options::toggle CalcmulaLocalOption({
+ 	.id = kOptionCalcmulaLocal,
+ 	.name = "Calculate on this device first",
+-	.description = "Unsupported expressions still go to calcmula.app.",
++	.description = "Ask before using calcmula.app for other calculations.",
+ });
+ 
+ base::options::toggle CalcmulaPreviewOption({
+diff --git a/Telegram/SourceFiles/tele/tele_share_permission.cpp b/Telegram/SourceFiles/tele/tele_share_permission.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..6b372dcb8db4f3e048770da088332ab78f68a074
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_share_permission.cpp
+@@ -0,0 +1,115 @@
++#include "tele/tele_share_permission.h"
++
++#include "core/application.h"
++#include "main/main_session.h"
++#include "tele/tele_launch_flags.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_sealed_clipboard.h"
++#include "ui/chat/attach/attach_bot_webview.h"
++#include "ui/layers/generic_box.h"
++#include "ui/widgets/buttons.h"
++#include "ui/widgets/labels.h"
++#include "window/window_session_controller.h"
++#include "styles/style_boxes.h"
++#include "styles/style_layers.h"
++
++#include <QtCore/QPointer>
++#include <QtGui/QClipboard>
++#include <QtGui/QGuiApplication>
++
++namespace Tele {
++namespace {
++
++QPointer<Ui::GenericBox> ServicePrompt;
++QPointer<Ui::GenericBox> ClipboardPrompt;
++base::weak_ptr<Ui::BotWebView::Panel> ClipboardPanel;
++
++[[nodiscard]] bool Locked() {
++	return Core::Quitting() || Core::App().passcodeLocked();
++}
++
++[[nodiscard]] object_ptr<Ui::GenericBox> PermissionBox(
++		const QString &title,
++		const QString &description,
++		Fn<void(bool)> done) {
++	return Box([=](not_null<Ui::GenericBox*> box) {
++		const auto approved = box->lifetime().make_state<bool>(false);
++		box->setTitle(rpl::single(title));
++		box->addRow(object_ptr<Ui::FlatLabel>(
++			box, description, st::boxLabel), style::al_justify);
++		box->addButton(rpl::single(Lower(u"Allow once"_q)), [=] {
++			*approved = true;
++			box->closeBox();
++		});
++		box->addButton(rpl::single(Lower(u"Cancel"_q)), [=] {
++			box->closeBox();
++		});
++		Core::App().passcodeLockChanges() | rpl::on_next([=](bool locked) {
++			if (locked) box->closeBox();
++		}, box->lifetime());
++		box->boxClosing() | rpl::take(1) | rpl::on_next([=] {
++			done(*approved && !Locked());
++		}, box->lifetime());
++	});
++}
++
++}
++
++void AskToShare(
++		not_null<Main::Session*> session,
++		const QString &description,
++		Fn<void(bool)> done) {
++	const auto window = session->tryResolveWindow();
++	const auto weak = base::make_weak(session);
++	if (!window || Locked() || OfflineForLaunch() || ServicePrompt) {
++		done(false);
++		return;
++	}
++	auto box = PermissionBox(Lower(u"Share data"_q), description, [=](bool ok) {
++		ServicePrompt = nullptr;
++		if (weak) done(ok && !OfflineForLaunch());
++	});
++	ServicePrompt = box.data();
++	window->show(std::move(box));
++}
++
++void RequestClipboardRead(
++		not_null<Ui::BotWebView::Panel*> panel,
++		Fn<bool()> eligible,
++		Fn<void(std::optional<QString>)> done) {
++	if (Locked() || !eligible() || ClipboardPrompt || ProtectedClipboardActive()) {
++		done(std::nullopt);
++		return;
++	}
++	const auto weak = base::make_weak(panel);
++	auto box = PermissionBox(
++		Lower(u"Clipboard"_q),
++		Lower(u"Allow this Mini App to read your clipboard?"_q),
++		[=](bool ok) {
++			const auto active = weak && ClipboardPanel.get() == weak.get();
++			ClipboardPrompt = nullptr;
++			ClipboardPanel.reset();
++			if (!active) return;
++			if (ok && eligible() && !ProtectedClipboardActive()) {
++				done(QGuiApplication::clipboard()->text());
++			} else {
++				done(std::nullopt);
++			}
++		});
++	ClipboardPanel = weak;
++	ClipboardPrompt = box.data();
++	QObject::connect(QGuiApplication::clipboard(), &QClipboard::dataChanged,
++		box.data(), [guard = ClipboardPrompt] {
++			if (guard && guard == ClipboardPrompt) guard->closeBox();
++		});
++	panel->showBox(std::move(box));
++}
++
++void CancelClipboardRead(not_null<Ui::BotWebView::Panel*> panel) {
++	if (ClipboardPrompt && ClipboardPanel.get() == panel.get()) {
++		ClipboardPanel.reset();
++		ClipboardPrompt->closeBox();
++	}
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_share_permission.h b/Telegram/SourceFiles/tele/tele_share_permission.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..4fecc8efddb661d05a1709d41f2642cbdcd56ce7
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_share_permission.h
+@@ -0,0 +1,23 @@
++#pragma once
++
++namespace Main {
++class Session;
++}
++
++namespace Ui::BotWebView {
++class Panel;
++}
++
++namespace Tele {
++
++void AskToShare(
++	not_null<Main::Session*> session,
++	const QString &description,
++	Fn<void(bool)> done);
++void RequestClipboardRead(
++	not_null<Ui::BotWebView::Panel*> panel,
++	Fn<bool()> eligible,
++	Fn<void(std::optional<QString>)> done);
++void CancelClipboardRead(not_null<Ui::BotWebView::Panel*> panel);
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_view_tl.cpp b/Telegram/SourceFiles/tele/tele_view_tl.cpp
+index 453b6c60a7b785f2610d9e711fc044bf7703dd93..d0724d36e561075580e7747cd2587f4338ebfade 100644
+--- a/Telegram/SourceFiles/tele/tele_view_tl.cpp
++++ b/Telegram/SourceFiles/tele/tele_view_tl.cpp
+@@ -26,6 +26,7 @@
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_notices.h"
+ #include "tele/tele_options.h"
++#include "tele/tele_share_permission.h"
+ #include "tele/tele_unsorted_folder.h"
+ #include "tele/tele_view_tl_window.h"
+ #include "ui/basic_click_handlers.h"
+@@ -189,10 +190,8 @@ void ViewStoryTl(
+ 		: ViewTlText();
+ }
+ 
+-} // namespace
+-
+-void OpenTl(not_null<Main::Session*> session, const QByteArray &bytes) {
+-	if (BlockForTor()) {
++void OpenApprovedTl(not_null<Main::Session*> session, const QByteArray &bytes) {
++	if (OfflineForLaunch() || BlockForTor()) {
+ 		return;
+ 	}
+ 	const auto packed = (bytes.size() > kPackFrom)
+@@ -206,7 +205,7 @@ void OpenTl(not_null<Main::Session*> session, const QByteArray &bytes) {
+ 		.arg(Window::Theme::IsNightMode() ? u"dark"_q : u"light"_q)
+ 		.arg(compressed ? u"&z=1"_q : QString())
+ 		.arg(QString::fromLatin1(data));
+-	if (!OfflineForLaunch() && ShowTlWindow(session, url, TlTitle(bytes))) {
++	if (ShowTlWindow(session, url, TlTitle(bytes))) {
+ 		return;
+ 	} else if (url.size() <= kDirectUrlLength) {
+ 		UrlClickHandler::Open(url);
+@@ -215,6 +214,17 @@ void OpenTl(not_null<Main::Session*> session, const QByteArray &bytes) {
+ 	}
+ }
+ 
++}
++
++void OpenTl(not_null<Main::Session*> session, const QByteArray &bytes) {
++	if (OfflineForLaunch() || BlockForTor() || bytes.isEmpty()) return;
++	AskToShare(session,
++		Lower(u"Let schema.jppgr.am read this Telegram object?"_q),
++		[=](bool allowed) {
++			if (allowed) OpenApprovedTl(session, bytes);
++		});
++}
++
+ MTP::Sender &TlSender(const std::shared_ptr<Main::SessionShow> &show) {
+ 	return show->session().api();
+ }
+diff --git a/Telegram/SourceFiles/ui/chat/attach/attach_bot_webview.cpp b/Telegram/SourceFiles/ui/chat/attach/attach_bot_webview.cpp
+index 32b9303de29aab6ba5d0c279f012fbcc3c5b8176..c5687256877fe3d50d84035a162fa34e91ad8d94 100644
+--- a/Telegram/SourceFiles/ui/chat/attach/attach_bot_webview.cpp
++++ b/Telegram/SourceFiles/ui/chat/attach/attach_bot_webview.cpp
+@@ -41,6 +41,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "webview/webview_interface.h"
+ #include "tele/tele_links.h"
+ #include "tele/tele_options.h"
++#include "tele/tele_share_permission.h"
+ 
+ #include "styles/style_chat.h"
+ #include "styles/style_info.h"
+@@ -1362,6 +1363,7 @@ Panel::Panel(Args &&args)
+ }
+ 
+ Panel::~Panel() {
++	::Tele::CancelClipboardRead(this);
+ 	toggleApplicationEventFilter(false);
+ 	closeExternalShellPopup();
+ 	base::take(_webview);
+@@ -1813,6 +1815,7 @@ void Panel::resetExternalShellIdentity() {
+ }
+ 
+ void Panel::invalidateExternalShellSession() {
++	::Tele::CancelClipboardRead(this);
+ 	const auto wasActive = _externalShellBootstrapped
+ 		|| !_externalShellToken.isEmpty();
+ 	_externalShellBootstrapped = false;
+@@ -2570,6 +2573,7 @@ bool Panel::createWebview(const Webview::ThemeParams &params) {
+ 		return true;
+ 	});
+ 	raw->setNavigationStartHandler([=] {
++		::Tele::CancelClipboardRead(this);
+ 		showWebviewProgress();
+ 	});
+ 	raw->setNavigationDoneHandler([=](bool success) {
+@@ -3299,12 +3303,14 @@ void Panel::requestClipboardText(const QJsonObject &args) {
+ 	if (requestId.isUndefined()) {
+ 		return;
+ 	}
+-	auto result = QJsonObject();
+-	result["req_id"] = requestId;
+-	if (allowClipboardQuery()) {
+-		result["data"] = QGuiApplication::clipboard()->text();
+-	}
+-	postEvent(u"clipboard_text_received"_q, result);
++	::Tele::RequestClipboardRead(this, [=] {
++		return allowClipboardQuery();
++	}, [=](std::optional<QString> text) {
++		auto result = QJsonObject();
++		result["req_id"] = requestId;
++		if (text) result["data"] = *text;
++		postEvent(u"clipboard_text_received"_q, result);
++	});
+ }
+ 
+ bool Panel::allowOpenLink() {

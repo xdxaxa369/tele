@@ -1,0 +1,491 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 20:21:55 +0100
+Subject: [PATCH] feat: protect decrypted copies and clear them after one
+ minute
+
+---
+ .../history/history_inner_widget.cpp          |  9 ++-
+ .../view/history_view_context_menu.cpp        |  7 ++-
+ .../history/view/history_view_list_widget.cpp |  5 ++
+ Telegram/SourceFiles/tele/tele_sealed.cpp     | 30 +++++++++-
+ .../SourceFiles/tele/tele_sealed_auto.cpp     |  3 +
+ .../tele/tele_sealed_clipboard.cpp            | 58 +++++++++++++++++++
+ .../SourceFiles/tele/tele_sealed_clipboard.h  |  7 +++
+ .../tele/tele_sealed_mentions_test.cpp        | 42 +++++++++++++-
+ .../SourceFiles/tele/tele_sealed_view.cpp     | 55 +++++++++++++++++-
+ Telegram/SourceFiles/tele/tele_sealed_view.h  | 12 ++++
+ 10 files changed, 215 insertions(+), 13 deletions(-)
+
+diff --git a/Telegram/SourceFiles/history/history_inner_widget.cpp b/Telegram/SourceFiles/history/history_inner_widget.cpp
+index 32e2872b9b047765a8f897069f7da940fc6e2eb0..648724b86ac5425863555ee0253a7a4fd11def9f 100644
+--- a/Telegram/SourceFiles/history/history_inner_widget.cpp
++++ b/Telegram/SourceFiles/history/history_inner_widget.cpp
+@@ -2822,6 +2822,11 @@ void HistoryInner::mouseActionFinish(
+ 			: _mouseActionItem
+ 			? _mouseActionItem->fullId()
+ 			: FullMsgId();
++		if (Tele::CopySealedCode(_controller, pressedView ? pressedView : pressedItemView,
++				activated, button, _dragStartPosition)) {
++			mouseActionCancel();
++			return;
++		}
+ 		auto context = prepareClickHandlerContext(pressedItemId);
+ 		context.preview = _linkPreview.handlers(
+ 			this,
+@@ -4016,9 +4021,7 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
+ 		if (!actionText.isEmpty()) {
+ 			_menu->addAction(
+ 				actionText,
+-				[text = link->copyToClipboardText()] {
+-					QGuiApplication::clipboard()->setText(text);
+-				},
++				Tele::LinkCopyAction(view, link),
+ 				&st::menuIconCopy);
+ 			Tele::AddTonExplorerAction(_menu.get(), link);
+ 		} else if (item
+diff --git a/Telegram/SourceFiles/history/view/history_view_context_menu.cpp b/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
+index ce08cd0dec28c1447ed2ccbf84aec61a5b895750..1941dd5df98392266b4e49ae4fa474e92ffb2462 100644
+--- a/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "history/view/history_view_context_menu.h"
++#include "tele/tele_sealed_view.h"
+ 
+ #include "api/api_attached_stickers.h"
+ #include "api/api_editing.h"
+@@ -1479,6 +1480,7 @@ void AddMessageActions(
+ 
+ void AddCopyLinkAction(
+ 		not_null<Ui::PopupMenu*> menu,
++		Element *view,
+ 		const ClickHandlerPtr &link) {
+ 	if (!link) {
+ 		return;
+@@ -1487,10 +1489,9 @@ void AddCopyLinkAction(
+ 	if (action.isEmpty()) {
+ 		return;
+ 	}
+-	const auto text = link->copyToClipboardText();
+ 	menu->addAction(
+ 		action,
+-		[=] { QGuiApplication::clipboard()->setText(text); },
++		Tele::LinkCopyAction(view, link),
+ 		&st::menuIconCopy);
+ }
+ 
+@@ -2106,7 +2107,7 @@ void FillContextMenuItems(
+ 		Tgw::AddLogAction(result, view, list->controller()->uiShow());
+ 	}
+ 
+-	AddCopyLinkAction(result, link);
++	AddCopyLinkAction(result, view, link);
+ 	Tele::AddTonExplorerAction(result, link);
+ 	Tele::AddCopyButtonPayloadAction(
+ 		result,
+diff --git a/Telegram/SourceFiles/history/view/history_view_list_widget.cpp b/Telegram/SourceFiles/history/view/history_view_list_widget.cpp
+index 9aff1716886ad60ef118c641fdd03e620ff30b21..51ab33cff5cd2050bd95b6bf12befc8794d4298b 100644
+--- a/Telegram/SourceFiles/history/view/history_view_list_widget.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_list_widget.cpp
+@@ -5711,6 +5711,11 @@ void ListWidget::mouseActionFinish(
+ 	if (_mouseAction == MouseAction::Dragging || needItemSelectionToggle) {
+ 		activated = nullptr;
+ 	} else if (activated) {
++		if (Tele::CopySealedCode(controllerOrNull(), viewForItem(pressState.itemId),
++				activated, button, pressState.point)) {
++			mouseActionCancel();
++			return;
++		}
+ 		auto context = prepareClickHandlerContext(pressState.itemId);
+ 		if (_context != Context::ChatPreview) {
+ 			const auto scroll = _delegate->listScrollArea();
+diff --git a/Telegram/SourceFiles/tele/tele_sealed.cpp b/Telegram/SourceFiles/tele/tele_sealed.cpp
+index 9c850231e7a8100cc88d2551e36b8628d1ab3a00..c3fa9472fa14228525ff12359cd46332228cda6f 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed.cpp
+@@ -24,9 +24,11 @@
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_menu_apply.h"
+ #include "tele/tele_options.h"
++#include "tele/tele_protected.h"
+ #include "tele/tele_sealed_attachments.h"
+ #include "tele/tele_sealed_auto.h"
+ #include "tele/tele_sealed_backup.h"
++#include "tele/tele_sealed_clipboard.h"
+ #include "tele/tele_sealed_jobs.h"
+ #include "tele/tele_sealed_send.h"
+ #include "tele/tele_sealed_rich_send.h"
+@@ -51,6 +53,7 @@
+ #include <QtCore/QIODevice>
+ #include <QtGui/QClipboard>
+ #include <QtGui/QGuiApplication>
++#include <QtGui/QShortcut>
+ #include <QtWidgets/QTextEdit>
+ 
+ #include <openssl/crypto.h>
+@@ -383,7 +386,6 @@ void DecryptMessageBox(
+ 	box->setTitle(rpl::single(Lower(u"Decrypted message"_q)));
+ 	const auto label = box->addRow(object_ptr<Ui::FlatLabel>(box,
+ 		Lower(u"Decrypting…"_q), st::boxLabel), style::al_justify);
+-	label->setSelectable(true);
+ 	const auto clear = [=] { state->active = false; label->setText(QString()); };
+ 	GuardSealedBox(box, session, clear);
+ 	box->boxClosing() | rpl::on_next(clear, box->lifetime());
+@@ -425,8 +427,30 @@ void DecryptMessageBox(
+ 					return;
+ 				}
+ 				const auto text = QString::fromUtf8(*result->bytes);
+-				if (text.toUtf8() == *result->bytes) label->setText(text);
+-				else label->setText(Lower(u"The verified key couldn’t decrypt this message."_q));
++				if (text.toUtf8() != *result->bytes) {
++					label->setText(Lower(u"The verified key couldn’t decrypt this message."_q));
++					return;
++				}
++				label->setText(text);
++				if (!AllowsForwarding(peer) || ForbidsForward(item)) return;
++				const auto copy = [=] {
++					const auto window = weakController.get();
++					const auto session = weakSession.get();
++					if (!weak || !window || !session || !state->active
++						|| &window->session() != session || !Ready(session)
++						|| SealedAutomaticEpoch() != epoch) return;
++					const auto item = session->data().message(id);
++					if (!item || item->from()->id != from || item->originalText().text != token
++						|| !AllowsForwarding(item->history()->peer) || ForbidsForward(item)) return;
++					SetProtectedClipboard(TextForMimeData::Simple(label->accessibilityName()));
++				};
++				box->addButton(rpl::single(Lower(u"Copy"_q)), copy);
++				const auto shortcut = new QShortcut(QKeySequence::Copy, box);
++				shortcut->setContext(Qt::WidgetWithChildrenShortcut);
++				QObject::connect(shortcut, &QShortcut::activated, box, copy);
++				label->setContextMenuHook([=](Ui::FlatLabel::ContextMenuRequest request) {
++					request.menu->addAction(Lower(u"Copy"_q), copy, &st::menuIconCopy);
++				});
+ 			});
+ 		});
+ 	};
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_auto.cpp b/Telegram/SourceFiles/tele/tele_sealed_auto.cpp
+index b386bf905ff6887516e5bca078a834e401e310a2..9e4aef3350ecbfddc933d59ad20a8b18d099e92a 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_auto.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_auto.cpp
+@@ -18,6 +18,7 @@
+ #include "tele/tele_options.h"
+ #include "tele/tele_sealed_auto_mode.h"
+ #include "tele/tele_sealed_backup.h"
++#include "tele/tele_sealed_clipboard.h"
+ #include "tele/tele_sealed_send.h"
+ #include "tele/tele_sealed_search.h"
+ #include "tele/tele_sealed_view.h"
+@@ -48,6 +49,7 @@ struct AutomaticState {
+ 	explicit AutomaticState(not_null<Main::Domain*> value) : domain(value) {
+ 	}
+ 	~AutomaticState() {
++		ClearProtectedClipboard();
+ 		if (Runtime == this) Runtime = nullptr;
+ 	}
+ 
+@@ -65,6 +67,7 @@ void Invalidate() {
+ 		Runtime->cachedSession = nullptr;
+ 	}
+ 	++Epoch;
++	ClearProtectedClipboard();
+ 	ClearSealedSearch();
+ 	ClearSealedViews();
+ 	if (!Scheduled) {
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_clipboard.cpp b/Telegram/SourceFiles/tele/tele_sealed_clipboard.cpp
+index 44ccde2267d008fe1841356c34dae0f68747369c..cfff7fdb026176ea5d4350aa63486a178f6701cb 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_clipboard.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_clipboard.cpp
+@@ -2,7 +2,65 @@
+ 
+ #include "ui/text/text_entity.h"
+ 
++#include <QtCore/QMimeData>
++#include <QtCore/QPointer>
++#include <QtCore/QTimer>
++#include <QtGui/QClipboard>
++#include <QtGui/QGuiApplication>
++
+ namespace Tele {
++namespace {
++
++QPointer<QMimeData> ProtectedCopy;
++
++}
++
++bool ProtectedClipboardActive() {
++	if (!ProtectedCopy) return false;
++	const auto current = QGuiApplication::clipboard()->mimeData();
++	return current && current == ProtectedCopy.data();
++}
++
++void ClearProtectedClipboard() {
++	if (ProtectedClipboardActive()) QGuiApplication::clipboard()->clear();
++}
++
++void SetProtectedClipboard(const TextForMimeData &text) {
++	auto data = TextUtilities::MimeDataFromText(text);
++	if (!data) return;
++#ifdef Q_OS_WIN
++	const auto windows = [](const char *name) {
++		return u"application/x-qt-windows-mime;value=\"%1\""_q.arg(
++			QString::fromLatin1(name));
++	};
++	data->setData(windows("ExcludeClipboardContentFromMonitorProcessing"), QByteArray(1, '\0'));
++	data->setData(windows("CanIncludeInClipboardHistory"), QByteArray(4, '\0'));
++	data->setData(windows("CanUploadToCloudClipboard"), QByteArray(4, '\0'));
++#endif
++	data->setData(u"x-kde-passwordManagerHint"_q, "secret");
++	ProtectedCopy = data.get();
++	QTimer::singleShot(60000, Qt::PreciseTimer, QCoreApplication::instance(), [copy = ProtectedCopy] {
++		if (copy && copy.data() == ProtectedCopy.data()) ClearProtectedClipboard();
++	});
++	QGuiApplication::clipboard()->setMimeData(data.release());
++}
++
++TextForMimeData SealedClipboardCode(
++		const Ui::Text::String &text,
++		uint16 symbol) {
++	const auto source = text.toTextWithEntities();
++	for (const auto &entity : source.entities) {
++		if (entity.type() != EntityType::Pre || symbol < entity.offset()
++			|| symbol >= entity.offset() + entity.length()) continue;
++		auto result = SealedClipboardSelection(text, {
++			uint16(entity.offset()),
++			uint16(entity.offset() + entity.length()),
++		});
++		if (!result.empty() && !result.expanded.endsWith('\n')) result.append(QChar('\n'));
++		return result;
++	}
++	return {};
++}
+ 
+ TextForMimeData SealedClipboardSelection(
+ 		const Ui::Text::String &text,
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_clipboard.h b/Telegram/SourceFiles/tele/tele_sealed_clipboard.h
+index 9ff8ef99fc66d7d8c007bc9a87acbc1da07564e5..ac13fd0d0e13a3b21b10bfc22a418d332972aec0 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_clipboard.h
++++ b/Telegram/SourceFiles/tele/tele_sealed_clipboard.h
+@@ -4,6 +4,10 @@
+ 
+ namespace Tele {
+ 
++[[nodiscard]] bool ProtectedClipboardActive();
++void ClearProtectedClipboard();
++void SetProtectedClipboard(const TextForMimeData &text);
++
+ class SealedClipboardRange {
+ public:
+ 	void track(TextSelection range, bool decrypted) {
+@@ -20,6 +24,9 @@ private:
+ 	TextSelection _range;
+ };
+ 
++[[nodiscard]] TextForMimeData SealedClipboardCode(
++	const Ui::Text::String &text,
++	uint16 symbol);
+ [[nodiscard]] TextForMimeData SealedClipboardSelection(
+ 	const Ui::Text::String &text,
+ 	TextSelection selection);
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_mentions_test.cpp b/Telegram/SourceFiles/tele/tele_sealed_mentions_test.cpp
+index d1455315b67ab6bbbe3fdaf0536dd03f194c1d59..665faebcb8804b616d025ccd114ccc048bcda4c8 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_mentions_test.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_mentions_test.cpp
+@@ -7,6 +7,8 @@
+ 
+ #include <QtCore/QMimeData>
+ #include <QtCore/QStringList>
++#include <QtGui/QClipboard>
++#include <QtGui/QGuiApplication>
+ 
+ namespace Tele {
+ 
+@@ -40,8 +42,14 @@ QString TestSealedClipboard() {
+ 		|| copied.rich.entities[0].length() != span.size()) {
+ 		return QStringLiteral("wrong formatted selection across encrypted parts");
+ 	}
+-	const auto mime = TextUtilities::MimeDataFromText(copied);
+-	if (!mime || mime->text() != span || !mime->hasHtml()
++	if (QGuiApplication::platformName() != u"offscreen"_q) {
++		return QStringLiteral("protected clipboard tests require offscreen mode");
++	}
++	const auto clipboard = QGuiApplication::clipboard();
++	SetProtectedClipboard(copied);
++	const auto mime = clipboard->mimeData();
++	if (!ProtectedClipboardActive() || !mime || mime->text() != span || !mime->hasHtml()
++		|| mime->data(u"x-kde-passwordManagerHint"_q) != "secret"
+ 		|| mime->data(TextUtilities::TagsTextMimeType()) != span.toUtf8()) {
+ 		return QStringLiteral("wrong encrypted clipboard payload");
+ 	}
+@@ -50,6 +58,36 @@ QString TestSealedClipboard() {
+ 	if (tags.size() != 1 || tags.front().offset != 0 || tags.front().length != span.size()) {
+ 		return QStringLiteral("wrong encrypted clipboard formatting");
+ 	}
++#ifdef Q_OS_WIN
++	const auto windows = [&](const QString &name) {
++		return mime->data(u"application/x-qt-windows-mime;value=\"%1\""_q.arg(name));
++	};
++	if (windows(QStringLiteral("ExcludeClipboardContentFromMonitorProcessing")) != QByteArray(1, '\0')
++		|| windows(QStringLiteral("CanIncludeInClipboardHistory")) != QByteArray(4, '\0')
++		|| windows(QStringLiteral("CanUploadToCloudClipboard")) != QByteArray(4, '\0')) {
++		return QStringLiteral("missing Windows clipboard protection");
++	}
++#endif
++	clipboard->setText(span);
++	ClearProtectedClipboard();
++	if (ProtectedClipboardActive() || clipboard->text() != span) {
++		return QStringLiteral("cleared a replacement with identical text");
++	}
++	SetProtectedClipboard(copied);
++	ClearProtectedClipboard();
++	if (ProtectedClipboardActive() || !clipboard->text().isEmpty()) {
++		return QStringLiteral("protected clipboard survived clearing");
++	}
++	auto code = Ui::Text::String();
++	code.setMarkedText(st::defaultTextStyle, {
++		u"first\nmiddle\nlast"_q,
++		{ EntityInText(EntityType::Pre, 0, 5), EntityInText(EntityType::Pre, 13, 4) },
++	});
++	if (SealedClipboardCode(code, 0).expanded != u"first\n"_q
++		|| !SealedClipboardCode(code, 7).empty()
++		|| SealedClipboardCode(code, 13).expanded != u"last\n"_q) {
++		return QStringLiteral("decrypted code copy selected the wrong block");
++	}
+ 	const auto whole = SealedClipboardSelection(rendered, { 0, uint16(text.size()) });
+ 	if (whole.rich.text != text || whole.expanded != text
+ 		|| !SealedClipboardSelection(rendered, { to, from }).empty()
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_view.cpp b/Telegram/SourceFiles/tele/tele_sealed_view.cpp
+index d9ed328f7f071d7c248c840216e2a763a8e11f0d..069daf9856d6524a1143ee039bf421012c89fae8 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_view.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_view.cpp
+@@ -13,6 +13,7 @@
+ #include "boxes/translate_box.h"
+ #include "ui/layers/generic_box.h"
+ #include "core/application.h"
++#include "core/click_handler_types.h"
+ #include "crl/crl_on_main.h"
+ #include "data/data_session.h"
+ #include "data/data_document.h"
+@@ -23,6 +24,7 @@
+ #include "history/history_item.h"
+ #include "history/history_item_components.h"
+ #include "history/view/history_view_element.h"
++#include "history/view/history_view_cursor_state.h"
+ #include "history/view/history_view_message.h"
+ #include "history/history_message_selection.h"
+ #include "tele/tele_protected.h"
+@@ -37,6 +39,7 @@
+ #include "ui/chat/chat_style.h"
+ #include "ui/painter.h"
+ #include "ui/text/text_entity.h"
++#include "ui/text/text_extended_data.h"
+ #include "ui/text/text_utilities.h"
+ #include <rpl/event_stream.h>
+ #include <rpl/filter.h>
+@@ -48,6 +51,8 @@
+ 
+ #include <QtCore/QCryptographicHash>
+ #include <QtCore/QDataStream>
++#include <QtGui/QClipboard>
++#include <QtGui/QGuiApplication>
+ 
+ #include <algorithm>
+ #include <set>
+@@ -729,14 +734,60 @@ void CopySealedDecryptedText(
+ 	if (!controller || !view || &controller->session() != &view->history()->session()) return;
+ 	auto text = TextWithEntities();
+ 	if (TextForCopy(view, &text)) {
+-		TextUtilities::SetClipboardText(TextForMimeData::Rich(std::move(text)));
++		SetProtectedClipboard(TextForMimeData::Rich(std::move(text)));
+ 	}
+ }
+ 
++Fn<void()> LinkCopyAction(
++		HistoryView::Element *view,
++		const ClickHandlerPtr &link) {
++	const auto text = link->copyToClipboardText();
++	if (!SealedViewProtectsSelection(view)) {
++		return [=] { QGuiApplication::clipboard()->setText(text); };
++	}
++	const auto weak = base::make_weak(view);
++	const auto epoch = SealedAutomaticEpoch();
++	const auto token = view->data()->originalText().text;
++	return [=] {
++		if (weak && epoch == SealedAutomaticEpoch()
++			&& weak->data()->originalText().text == token && TextForCopy(weak.get())) {
++			SetProtectedClipboard(TextForMimeData::Simple(text));
++		}
++	};
++}
++
++bool CopySealedCode(
++		Window::SessionController *controller,
++		const HistoryView::Element *view,
++		const ClickHandlerPtr &handler,
++		Qt::MouseButton button,
++		QPoint point) {
++	const auto pre = dynamic_cast<Ui::Text::PreClickHandler*>(handler.get());
++	if (!pre && !dynamic_cast<MonospaceClickHandler*>(handler.get())) return false;
++	if (!SealedViewProtectsSelection(view)) return false;
++	if (!controller || &controller->session() != &view->history()->session()
++		|| (button != Qt::LeftButton && (pre || button != Qt::MiddleButton))
++		|| !TextForCopy(view)) return true;
++	if (pre) {
++		auto request = HistoryView::StateRequest();
++		request.flags |= Ui::Text::StateRequest::Flag::LookupSymbol;
++		const auto state = view->textState(point, request);
++		if (state.link != handler) return true;
++		const auto text = SealedClipboardCode(*pre->text(), state.symbol);
++		if (text.empty()) return true;
++		SetProtectedClipboard(text);
++		controller->showToast(LowerOnly(tr::lng_code_copied(tr::now)));
++	} else {
++		SetProtectedClipboard(TextForMimeData::Simple(handler->copyToClipboardText().trimmed()));
++		controller->showToast(LowerOnly(tr::lng_text_copied(tr::now)));
++	}
++	return true;
++}
++
+ struct SealedClipboard {
+ 	static void copy(const HistoryView::Message &message, TextSelection selection) {
+ 		const auto data = SealedClipboardSelection(message.text(), selection);
+-		if (!data.empty()) TextUtilities::SetClipboardText(data);
++		if (!data.empty()) SetProtectedClipboard(data);
+ 	}
+ };
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_view.h b/Telegram/SourceFiles/tele/tele_sealed_view.h
+index 1d4bbf25daf6ee24f10ad4e665c5b0901b48fd5b..46169e56036c500572176160520152e5745da5b5 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_view.h
++++ b/Telegram/SourceFiles/tele/tele_sealed_view.h
+@@ -1,9 +1,12 @@
+ #pragma once
+ 
++#include "ui/click_handler.h"
++
+ #include <functional>
+ 
+ class HistoryItem;
+ class QPainter;
++class QPoint;
+ struct TextWithEntities;
+ 
+ namespace HistoryView {
+@@ -46,6 +49,15 @@ void TranslateSealedText(
+ void CopySealedDecryptedText(
+ 	Window::SessionController *controller,
+ 	const HistoryView::Element *view);
++[[nodiscard]] Fn<void()> LinkCopyAction(
++	HistoryView::Element *view,
++	const ClickHandlerPtr &link);
++[[nodiscard]] bool CopySealedCode(
++	Window::SessionController *controller,
++	const HistoryView::Element *view,
++	const ClickHandlerPtr &handler,
++	Qt::MouseButton button,
++	QPoint point);
+ void TrackSealedSelection(
+ 	const HistoryView::Element *view,
+ 	const HistoryView::MessageSelection &selection);
