@@ -313,7 +313,9 @@ settings → tele → privacy.
 | [468](../patches/tdesktop/0468-feat-reduce-device-and-time-zone-details-sent-at-con.patch) | send a generic desktop name, OS family and app language without the time zone or CPU type | QT → privacy → devices → reduce connection details, off, needs a restart |
 | [469](../patches/tdesktop/0469-feat-hide-your-ip-from-the-other-person-in-private-c.patch) | use relays for new private calls and stop the call if a relay is unavailable | QT → privacy → devices → hide IP in private calls, off |
 | [470](../patches/tdesktop/0470-feat-require-an-explicit-proxy-for-telegram-messages.patch) | keep Telegram messaging offline unless a selected proxy has an IP address | QT → privacy → devices → require a proxy for Telegram messages, off, needs a restart |
+| [476](../patches/tdesktop/0476-feat-add-optional-tor-routing-to-proxy-settings.patch) | route messages and media for all accounts through Tor and block calls, live streams and web apps | QT → privacy → devices → use Tor, off, needs a restart |
 | [1022](../patches/Telegram/ThirdParty/tgcalls/0002-feat-enforce-relay-only-ice-candidates-for-private-c.patch) | allow only relay candidates for private calls in the call library | with 469 |
+| [1024](../patches/Telegram/lib_webview/0001-feat-block-embedded-browsers-in-tor-mode.patch) | prevent embedded browsers from opening outside Tor | with 476 |
 
 ## profiles and ids
 
@@ -406,6 +408,7 @@ settings → tele → debug.
 | [445](../patches/tdesktop/0445-fix-support-mentions-replies-and-forwarding-in-encry.patch) | open mentions, read decrypted reply previews, send stickers and choose how to forward into an encrypted chat | with 435 |
 | [447](../patches/tdesktop/0447-fix-draw-encrypted-previews-with-the-desktop-rendere.patch) | draw encrypted previews with the current desktop renderer | with 435 |
 | [459](../patches/tdesktop/0459-fix-make-decrypted-files-easy-to-save.patch) | save a decrypted attachment from its message menu or choose save as in the decrypt file dialog | with 435 |
+| [475](../patches/tdesktop/0475-fix-copy-decrypted-text-and-selections-across-encryp.patch) | copy a whole decrypted bubble or just the highlighted text, even across encrypted parts | with 435 |
 | [1002](../patches/Telegram/lib_ui/0002-feat-let-picked-fonts-use-their-real-metrics-on-wind.patch) | the part of the picked font fix that lives in the ui library | with 270 |
 | [1013](../patches/Telegram/lib_ui/0011-feat-let-the-app-swap-the-bundled-open-sans.patch) | the part of classic open sans that lives in the ui library | with 358 |
 

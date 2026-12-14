@@ -1,6 +1,20 @@
 # releases
 
-all 497 patches, newest release first. [features](features.md) groups them by settings page.
+all 500 patches, newest release first. [features](features.md) groups them by settings page.
+
+### QT (Quantum-Tele) unreleased
+
+On Windows and Linux x64, open **Settings → Advanced → Connection type → Use Tor**. Download the [Tor Expert Bundle](https://download.torproject.org/tor/) or choose the official 16.0.4 archive for your platform. QT checks the archive against a pinned SHA-256 digest before each launch. The first download uses your current connection. Choose a local archive to skip that request.
+
+Restart QT to switch. Tor takes priority over the saved proxy. If Tor is unavailable, messaging stays offline. Turn Tor off and restart to restore the previous proxy settings. The archive and Tor state stay in the profile. This option stays on the device when you export settings.
+
+Telegram can still identify your account. External browsers and other programs use their own network settings. QT is independent of the Tor Project.
+
+| # | what it does | where to toggle |
+|---|---|---|
+| [476](../patches/tdesktop/0476-feat-add-optional-tor-routing-to-proxy-settings.patch) | route messages and media for all accounts through Tor and block calls, live streams and web apps | QT → privacy → devices → use Tor, off, needs a restart |
+| [1024](../patches/Telegram/lib_webview/0001-feat-block-embedded-browsers-in-tor-mode.patch) | prevent embedded browsers from opening outside Tor | with 476 |
+| [475](../patches/tdesktop/0475-fix-copy-decrypted-text-and-selections-across-encryp.patch) | copy a whole decrypted bubble or just the highlighted text, even across encrypted parts | with 435 |
 
 ### QT (Quantum-Tele) v7.5.3.2
 

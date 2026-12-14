@@ -1,0 +1,695 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 17:11:29 +0100
+Subject: [PATCH] fix: copy decrypted text and selections across encrypted
+ message parts
+
+---
+ Telegram/CMakeLists.txt                       |  2 +
+ .../history/history_inner_widget.cpp          |  9 ++
+ .../view/history_view_context_menu.cpp        |  3 +-
+ .../history/view/history_view_list_widget.cpp |  6 ++
+ .../history/view/history_view_message.h       |  5 +
+ Telegram/SourceFiles/tele/tele_sealed.cpp     | 25 +++--
+ Telegram/SourceFiles/tele/tele_sealed.h       |  8 +-
+ .../tele/tele_sealed_clipboard.cpp            | 23 +++++
+ .../SourceFiles/tele/tele_sealed_clipboard.h  | 27 +++++
+ .../tele/tele_sealed_mentions_test.cpp        | 54 ++++++++++
+ .../tele/tele_sealed_mentions_test.h          |  1 +
+ .../SourceFiles/tele/tele_sealed_parts.cpp    | 48 +++++----
+ Telegram/SourceFiles/tele/tele_sealed_parts.h | 12 +--
+ .../SourceFiles/tele/tele_sealed_view.cpp     | 98 ++++++++++++++-----
+ Telegram/SourceFiles/tele/tele_sealed_view.h  | 14 ++-
+ .../SourceFiles/tests/test_text_contracts.cc  |  1 +
+ Telegram/cmake/test_text_contracts.cmake      |  1 +
+ 17 files changed, 277 insertions(+), 60 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_clipboard.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_clipboard.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index a78545ce0d7c77eb563c126696a3723b85678119..84ae6ea9679a958abf8433ef118d7520b824b458 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3550,6 +3550,8 @@ PRIVATE
+     tele/tele_sealed_stickers.h
+     tele/tele_sealed_transport.cpp
+     tele/tele_sealed_transport.h
++    tele/tele_sealed_clipboard.cpp
++    tele/tele_sealed_clipboard.h
+     tele/tele_sealed_mentions.cpp
+     tele/tele_sealed_mentions.h
+     tele/tele_sealed_parts.cpp
+diff --git a/Telegram/SourceFiles/history/history_inner_widget.cpp b/Telegram/SourceFiles/history/history_inner_widget.cpp
+index c745d184b77fd9a18a9841572d7f92929bbf613f..32e2872b9b047765a8f897069f7da940fc6e2eb0 100644
+--- a/Telegram/SourceFiles/history/history_inner_widget.cpp
++++ b/Telegram/SourceFiles/history/history_inner_widget.cpp
+@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "history/history_inner_widget.h"
+ #include "tele/tele_sealed_parts.h"
++#include "tele/tele_sealed.h"
++#include "tele/tele_sealed_view.h"
+ 
+ #include "api/api_attached_stickers.h"
+ #include "api/api_polls.h"
+@@ -1416,6 +1418,7 @@ void HistoryInner::setTextSelection(
+ 		_selectedTextItem = item;
+ 	}
+ 	_selectedTextSelection = selection;
++	Tele::TrackSealedSelection(view, selection);
+ 	_selectedText = !selection.empty()
+ 		? view->selectedText(selection)
+ 		: TextForMimeData();
+@@ -3300,6 +3303,8 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
+ 			controller,
+ 			albumPartItem ? albumPartItem : item);
+ 		Tele::AddMarkViewedAction(_menu.get(), item);
++		Tele::AddSealedMessageAction(_menu.get(), controller, item, viewByItem(item),
++			crl::guard(this, [=](HistoryItem *current) { return !hasCopyRestriction(current); }));
+ 		Tele::AddMarkReadAction(_menu.get(), item);
+ 		Tele::AddBookmarkActions(_menu.get(), controller->uiShow(), item);
+ 		if (session->factchecks().canEdit(item)) {
+@@ -4339,6 +4344,10 @@ void HistoryInner::copySelectedText(bool withImageText) {
+ 	if (showCopyRestrictionForSelected()) {
+ 		return;
+ 	}
++	if (hasSelectedText() && Tele::CopySealedSelection(
++			_controller, viewByItem(_selectedTextItem), _selectedTextSelection)) {
++		return;
++	}
+ 	auto text = getSelectedTextParts();
+ 	if (text.empty() && (!withImageText || text.images.empty())) {
+ 		return;
+diff --git a/Telegram/SourceFiles/history/view/history_view_context_menu.cpp b/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
+index 51f72e09401361d3d2a6f6f5c27d057c13775160..ce08cd0dec28c1447ed2ccbf84aec61a5b895750 100644
+--- a/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
+@@ -1436,7 +1436,8 @@ void AddTopMessageActions(
+ 	AddEditMessageAction(menu, request, list);
+ 	Tele::AddEditHistoryAction(menu, request.navigation, request.item);
+ 	Tele::AddMarkViewedAction(menu, request.item);
+-	Tele::AddSealedMessageAction(menu, list->controller(), request.item);
++	Tele::AddSealedMessageAction(menu, list->controller(), request.item, request.view,
++		crl::guard(list, [=](HistoryItem *current) { return !list->hasCopyRestriction(current); }));
+ 	Tele::AddMarkReadAction(menu, request.item);
+ 	Tele::AddBookmarkActions(
+ 		menu,
+diff --git a/Telegram/SourceFiles/history/view/history_view_list_widget.cpp b/Telegram/SourceFiles/history/view/history_view_list_widget.cpp
+index 8662a75c79e7544abe8ee58c90364d4fbf2288b0..9aff1716886ad60ef118c641fdd03e620ff30b21 100644
+--- a/Telegram/SourceFiles/history/view/history_view_list_widget.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_list_widget.cpp
+@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "history/view/history_view_list_widget.h"
+ #include "tele/tele_sealed_parts.h"
++#include "tele/tele_sealed_view.h"
+ 
+ #include "api/api_views.h"
+ #include "api/api_who_reacted.h"
+@@ -2462,6 +2463,7 @@ void ListWidget::setTextSelection(
+ 		_selectedTextItem = view->data();
+ 	}
+ 	_selectedTextSelection = selection;
++	Tele::TrackSealedSelection(view, selection);
+ 	_selectedText = !selection.empty()
+ 		? view->selectedText(selection)
+ 		: TextForMimeData();
+@@ -4172,6 +4174,10 @@ void ListWidget::copySelectedText(bool withImageText) {
+ 	if (showCopyRestrictionForSelected()) {
+ 		return;
+ 	}
++	if (hasSelectedText() && Tele::CopySealedSelection(
++			controller(), viewForItem(_selectedTextItem), _selectedTextSelection)) {
++		return;
++	}
+ 	auto text = getSelectedTextParts();
+ 	if (text.empty() && (!withImageText || text.images.empty())) {
+ 		return;
+diff --git a/Telegram/SourceFiles/history/view/history_view_message.h b/Telegram/SourceFiles/history/view/history_view_message.h
+index e5898794ee48a6a7bdde3cbcf6f272287b4f1139..c72b714df3d41ff741e5cdf9a284a600498e4bbc 100644
+--- a/Telegram/SourceFiles/history/view/history_view_message.h
++++ b/Telegram/SourceFiles/history/view/history_view_message.h
+@@ -24,6 +24,10 @@ namespace Data {
+ struct ReactionId;
+ } // namespace Data
+ 
++namespace Tele {
++struct SealedClipboard;
++}
++
+ namespace Ui {
+ struct BubbleRounding;
+ class RoundCheckbox;
+@@ -321,6 +325,7 @@ public:
+ 	void requestRichPageRelayout(QRect articleRect);
+ 
+ private:
++	friend struct ::Tele::SealedClipboard;
+ 	struct CommentsButton;
+ 	struct LinkRipple;
+ 	struct FromNameStatus;
+diff --git a/Telegram/SourceFiles/tele/tele_sealed.cpp b/Telegram/SourceFiles/tele/tele_sealed.cpp
+index 4014e0ecd8dd0e8d094d325b0f1dc095a4102db6..393ea22dd05dc2375ea3eb596a14b54b9b8e614c 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed.cpp
+@@ -14,6 +14,7 @@
+ #include "history/history.h"
+ #include "history/history_item.h"
+ #include "history/history_item_components.h"
++#include "history/view/history_view_element.h"
+ #include "main/main_account.h"
+ #include "main/main_domain.h"
+ #include "main/main_session.h"
+@@ -611,7 +612,9 @@ void AddSealedChatActions(
+ void AddSealedMessageAction(
+ 		not_null<Ui::PopupMenu*> menu,
+ 		not_null<Window::SessionController*> controller,
+-		HistoryItem *item) {
++		HistoryItem *item,
++		HistoryView::Element *view,
++		Fn<bool(HistoryItem*)> canCopy) {
+ 	const auto peer = item ? item->history()->peer->asUser() : nullptr;
+ 	if (!peer || !SealedPeerAllowed(peer) || item->Get<HistoryMessageForwarded>()) {
+ 		return;
+@@ -627,13 +630,21 @@ void AddSealedMessageAction(
+ 				controller->show(Box(VerifyKeyBox, controller, peer, text));
+ 			}
+ 		}), &st::menuIconSigned);
+-	} else if (text.startsWith(u"tele-sealed:v1:"_q)) {
++	}
++	if (view && view->data() == item && canCopy(item) && HasSealedDecryptedText(view)) {
++		const auto weak = base::make_weak(view);
++		const auto id = item->fullId();
++		const auto epoch = SealedAutomaticEpoch();
++		menu->addAction(Lower(u"Copy decrypted text"_q), SessionAction(controller, [=] {
++			const auto current = controller->session().data().message(id);
++			if (current && weak && weak->data() == current && epoch == SealedAutomaticEpoch()
++				&& current->originalText().text == text && canCopy(current)) {
++				CopySealedDecryptedText(controller, weak.get());
++			}
++		}), &st::menuIconCopy);
++	}
++	if (text.startsWith(u"tele-sealed:v1:"_q)) {
+ 		const auto id = item->fullId();
+-		if (HasSealedDecryptedText(item)) {
+-			menu->addAction(Lower(u"Copy decrypted text"_q), SessionAction(controller, [=] {
+-				(void)CopySealedDecryptedText(controller, controller->session().data().message(id));
+-			}), &st::menuIconCopy);
+-		}
+ 		menu->addAction(Lower(u"Decrypt message"_q), SessionAction(controller, [=] {
+ 			DecryptMessage(controller, id);
+ 		}), &st::menuIconLock);
+diff --git a/Telegram/SourceFiles/tele/tele_sealed.h b/Telegram/SourceFiles/tele/tele_sealed.h
+index 48e89cb87d208cfd05250059ed1df9fa0dc49c93..47c83f1ce2ed8529351df03c788ac70992908d08 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed.h
++++ b/Telegram/SourceFiles/tele/tele_sealed.h
+@@ -7,6 +7,10 @@ class HistoryItem;
+ class PeerData;
+ class UserData;
+ 
++namespace HistoryView {
++class Element;
++}
++
+ namespace Main {
+ class Session;
+ }
+@@ -62,6 +66,8 @@ void AddSealedChatActions(
+ void AddSealedMessageAction(
+ 	not_null<Ui::PopupMenu*> menu,
+ 	not_null<Window::SessionController*> controller,
+-	HistoryItem *item);
++	HistoryItem *item,
++	HistoryView::Element *view,
++	Fn<bool(HistoryItem*)> canCopy);
+ 
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_clipboard.cpp b/Telegram/SourceFiles/tele/tele_sealed_clipboard.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..44ccde2267d008fe1841356c34dae0f68747369c
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_clipboard.cpp
+@@ -0,0 +1,23 @@
++#include "tele/tele_sealed_clipboard.h"
++
++#include "ui/text/text_entity.h"
++
++namespace Tele {
++
++TextForMimeData SealedClipboardSelection(
++		const Ui::Text::String &text,
++		TextSelection selection) {
++	if (selection.from >= selection.to || selection.to > text.length()) return {};
++	auto result = text.toTextWithEntities(selection);
++	if (result.empty() || result.text.front().isLowSurrogate()
++		|| result.text.back().isHighSurrogate()) return {};
++	for (auto &entity : result.entities) {
++		if (entity.type() != EntityType::MentionName) continue;
++		const auto fields = TextUtilities::MentionNameDataToFields(entity.data());
++		entity = EntityInText(entity.type(), entity.offset(), entity.length(),
++			TextUtilities::MentionNameDataFromFields({ .userId = fields.userId }));
++	}
++	return TextForMimeData::Rich(std::move(result));
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_clipboard.h b/Telegram/SourceFiles/tele/tele_sealed_clipboard.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..9ff8ef99fc66d7d8c007bc9a87acbc1da07564e5
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_clipboard.h
+@@ -0,0 +1,27 @@
++#pragma once
++
++#include "ui/text/text.h"
++
++namespace Tele {
++
++class SealedClipboardRange {
++public:
++	void track(TextSelection range, bool decrypted) {
++		_range = decrypted ? range : TextSelection();
++	}
++	void reset() {
++		_range = {};
++	}
++	[[nodiscard]] bool matches(TextSelection range) const {
++		return !range.empty() && range == _range;
++	}
++
++private:
++	TextSelection _range;
++};
++
++[[nodiscard]] TextForMimeData SealedClipboardSelection(
++	const Ui::Text::String &text,
++	TextSelection selection);
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_mentions_test.cpp b/Telegram/SourceFiles/tele/tele_sealed_mentions_test.cpp
+index ba596a8e0abe1aed8a68bfc111202753a0244e55..d1455315b67ab6bbbe3fdaf0536dd03f194c1d59 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_mentions_test.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_mentions_test.cpp
+@@ -1,12 +1,66 @@
+ #include "tele/tele_sealed_mentions_test.h"
+ 
+ #include "tele/tele_sealed_mentions.h"
++#include "tele/tele_sealed_clipboard.h"
++#include "styles/style_basic.h"
+ #include "ui/text/text_entity.h"
+ 
++#include <QtCore/QMimeData>
+ #include <QtCore/QStringList>
+ 
+ namespace Tele {
+ 
++QString TestSealedClipboard() {
++	const auto prefix = QString(950, QChar('x'));
++	const auto span = QString::fromUcs4(U"Привет 👋 world");
++	const auto text = prefix + span + QString(1200, QChar('y'));
++	auto rendered = Ui::Text::String();
++	rendered.setMarkedText(st::defaultTextStyle, {
++		text,
++		{ EntityInText(EntityType::Bold, prefix.size(), span.size()) },
++	});
++	const auto from = uint16(prefix.size());
++	const auto to = uint16(from + span.size());
++	auto tracked = SealedClipboardRange();
++	tracked.track({ from, to }, false);
++	if (tracked.matches({ from, to })) return QStringLiteral("placeholder selection");
++	tracked.track({ from, to }, true);
++	if (!tracked.matches({ from, to }) || tracked.matches({ from, uint16(to - 1) })) {
++		return QStringLiteral("wrong selection in a decrypted bubble");
++	}
++	tracked.reset();
++	if (tracked.matches({ from, to }) || tracked.matches({})) {
++		return QStringLiteral("stale selection after an encrypted render changed");
++	}
++	const auto copied = SealedClipboardSelection(rendered, { from, to });
++	if (copied.expanded != span || copied.rich.text != span
++		|| copied.rich.entities.size() != 1
++		|| copied.rich.entities[0].type() != EntityType::Bold
++		|| copied.rich.entities[0].offset() != 0
++		|| copied.rich.entities[0].length() != span.size()) {
++		return QStringLiteral("wrong formatted selection across encrypted parts");
++	}
++	const auto mime = TextUtilities::MimeDataFromText(copied);
++	if (!mime || mime->text() != span || !mime->hasHtml()
++		|| mime->data(TextUtilities::TagsTextMimeType()) != span.toUtf8()) {
++		return QStringLiteral("wrong encrypted clipboard payload");
++	}
++	const auto tags = TextUtilities::DeserializeTags(
++		mime->data(TextUtilities::TagsMimeType()), span.size());
++	if (tags.size() != 1 || tags.front().offset != 0 || tags.front().length != span.size()) {
++		return QStringLiteral("wrong encrypted clipboard formatting");
++	}
++	const auto whole = SealedClipboardSelection(rendered, { 0, uint16(text.size()) });
++	if (whole.rich.text != text || whole.expanded != text
++		|| !SealedClipboardSelection(rendered, { to, from }).empty()
++		|| !SealedClipboardSelection(rendered, { from, from }).empty()
++		|| !SealedClipboardSelection(rendered, { from, uint16(text.size() + 1) }).empty()
++		|| !SealedClipboardSelection(rendered, { from, uint16(from + 8) }).empty()) {
++		return QStringLiteral("invalid encrypted selection range");
++	}
++	return {};
++}
++
+ QString TestSealedMentions() {
+ 	const auto portable = u"mention://123.0:0"_q;
+ 	if (SealedPortableMentionTag(u"mention://123.987654:456"_q) != portable
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_mentions_test.h b/Telegram/SourceFiles/tele/tele_sealed_mentions_test.h
+index 96a47cc40543acc948fad5c8dfbf904ba413254a..aa8322aa36616dddf87fe608f81a0847953a3bff 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_mentions_test.h
++++ b/Telegram/SourceFiles/tele/tele_sealed_mentions_test.h
+@@ -5,5 +5,6 @@
+ namespace Tele {
+ 
+ [[nodiscard]] QString TestSealedMentions();
++[[nodiscard]] QString TestSealedClipboard();
+ 
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_parts.cpp b/Telegram/SourceFiles/tele/tele_sealed_parts.cpp
+index 7e97c8c50c93dec97ede2164f9b5f4c16c87e672..670568bcf5b97e0d3d947d1909262319e0e49c46 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_parts.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_parts.cpp
+@@ -18,6 +18,7 @@
+ #include "main/main_session.h"
+ #include "tele/tele_lowercase.h"
+ #include "tele/tele_sealed_auto.h"
++#include "tele/tele_sealed_clipboard.h"
+ #include "tele/tele_sealed_text.h"
+ #include "tele/tele_sealed_mentions.h"
+ #include "tele/tele_sealed_reply.h"
+@@ -25,7 +26,7 @@
+ #include "tele/tele_sealed_jobs.h"
+ #include "ui/text/text_entity.h"
+ #include "ui/widgets/fields/input_field.h"
+-#include "window/window_session_controller.h"
++#include "tele/tele_protected.h"
+ 
+ #include <QtCore/QCryptographicHash>
+ #include <QtCore/QDataStream>
+@@ -234,6 +235,7 @@ struct ViewRecord : details::SealedViewRevision<FullMsgId> {
+ 	std::optional<SealedRichPartHeader> header;
+ 	QByteArray groupKey;
+ 	uint64 renderEpoch = 0;
++	SealedClipboardRange selected;
+ 	bool renderedLeader = false;
+ 	bool populated = false;
+ 	quint64 touched = 0;
+@@ -880,13 +882,15 @@ bool UpdateSealedPartsViewText(
+ 	if (!record->second.populated || record->second.renderedLeader != leader
+ 		|| record->second.renderEpoch != epoch) {
+ 		auto text = TextWithEntities();
+-		if (leader && NativeResult(*entry->result, text)) {
++		const auto decrypted = leader && NativeResult(*entry->result, text);
++		if (decrypted) {
+ 			PrepareSealedDisplayMentions(&view->history()->session(), text);
+ 		} else {
+ 			text.text = Lower(u"Encrypted message · part %1 of %2"_q).arg(header->index + 1).arg(header->count);
+ 		}
++		record->second.selected.reset();
+ 		record->second.populated = true;
+-		record->second.renderedLeader = leader;
++		record->second.renderedLeader = decrypted;
+ 		record->second.renderEpoch = epoch;
+ 		apply(text);
+ 	}
+@@ -965,23 +969,31 @@ bool SealedPartsReplyText(HistoryItem *item, TextWithEntities &text, bool reques
+ 	return false;
+ }
+ 
+-bool HasSealedPartsDecryptedText(HistoryItem *item) {
+-	return ForItem(item) != nullptr;
++void TrackSealedPartsSelection(const HistoryView::Element *view, TextSelection selection) {
++	const auto state = Sessions.find(&view->history()->session());
++	if (state == Sessions.end()) return;
++	const auto record = state->second->views.find(view);
++	if (record != state->second->views.end()) {
++		auto &value = record->second;
++		value.selected.track(selection, value.populated && value.renderedLeader);
++	}
+ }
+ 
+-bool CopySealedPartsDecryptedText(Window::SessionController *controller, HistoryItem *item) {
+-	if (!controller || !item || &controller->session() != &item->history()->session()) return false;
+-	const auto entry = ForItem(item);
+-	if (!entry || entry->result->bytes.isEmpty()) return false;
+-	auto native = TextWithEntities();
+-	if (!NativeResult(*entry->result, native)) return false;
+-	PrepareSealedDisplayMentions(&controller->session(), native);
+-	auto copied = TextForMimeData::Rich(std::move(native));
+-	for (const auto &tag : TextUtilities::ConvertEntitiesToTextTags(copied.rich.entities)) {
+-		copied.tags.push_back({ tag.offset, tag.length, tag.id });
+-	}
+-	TextUtilities::SetClipboardText(copied);
+-	return true;
++bool SealedPartsTextForCopy(
++		const HistoryView::Element *view,
++		TextWithEntities *result,
++		TextSelection selection) {
++	const auto entry = ForView(view);
++	if (!entry || entry->proof.members.front().view.get() != view || !Visible(view)) return false;
++	const auto &views = Sessions.at(&view->history()->session())->views;
++	const auto record = views.find(view);
++	if (record == views.end() || !record->second.populated || !record->second.renderedLeader
++		|| record->second.renderEpoch != entry->proof.epoch
++		|| (!selection.empty() && !record->second.selected.matches(selection))) return false;
++	for (const auto &member : entry->proof.members) {
++		if (!member.view || ForbidsForward(member.view->data())) return false;
++	}
++	return !result || NativeResult(*entry->result, *result);
+ }
+ 
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_parts.h b/Telegram/SourceFiles/tele/tele_sealed_parts.h
+index aaf7301022f139d42267e7275602f1d23f8f3207..fa2d8005e1269d7fe02189f8548280dd661aae25 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_parts.h
++++ b/Telegram/SourceFiles/tele/tele_sealed_parts.h
+@@ -9,6 +9,7 @@ class History;
+ class HistoryItem;
+ class QString;
+ struct FullMsgId;
++struct TextSelection;
+ struct TextWithEntities;
+ struct TextWithTags;
+ 
+@@ -21,10 +22,6 @@ class Element;
+ class ElementDelegate;
+ }
+ 
+-namespace Window {
+-class SessionController;
+-}
+-
+ namespace rpl {
+ class lifetime;
+ }
+@@ -66,7 +63,10 @@ void ClearSealedPartsViews();
+ [[nodiscard]] bool SealedPartsShownUnread(const HistoryView::Element *view, bool normal);
+ [[nodiscard]] std::vector<FullMsgId> SealedPartsCanonicalItems(HistoryItem *item);
+ [[nodiscard]] bool SealedPartsReplyText(HistoryItem *item, TextWithEntities &text, bool requested);
+-[[nodiscard]] bool HasSealedPartsDecryptedText(HistoryItem *item);
+-[[nodiscard]] bool CopySealedPartsDecryptedText(Window::SessionController *controller, HistoryItem *item);
++void TrackSealedPartsSelection(const HistoryView::Element *view, TextSelection selection);
++[[nodiscard]] bool SealedPartsTextForCopy(
++	const HistoryView::Element *view,
++	TextWithEntities *result,
++	TextSelection selection);
+ 
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_view.cpp b/Telegram/SourceFiles/tele/tele_sealed_view.cpp
+index 836eea4bfd5a9d5a374c9339fa21bee92078c3df..5d12cb3158507d8f71cee6776ca2bb423e849b05 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_view.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_view.cpp
+@@ -20,6 +20,10 @@
+ #include "history/history_item.h"
+ #include "history/history_item_components.h"
+ #include "history/view/history_view_element.h"
++#include "history/view/history_view_message.h"
++#include "history/history_message_selection.h"
++#include "tele/tele_protected.h"
++#include "tele/tele_sealed_clipboard.h"
+ #include "main/main_account.h"
+ #include "main/main_domain.h"
+ #include "main/main_session.h"
+@@ -55,6 +59,7 @@ constexpr auto kReplyTargetLimit = 32;
+ struct ViewRecord : details::SealedViewRevision<FullMsgId> {
+ 	base::weak_ptr<HistoryView::Element> view;
+ 	quint64 touched = 0;
++	SealedClipboardRange selected;
+ 	bool applied = false;
+ 	bool populated = false;
+ 	bool protectedText = false;
+@@ -635,6 +640,7 @@ bool UpdateSealedViewText(
+ 	record.populated = true;
+ 	record.displayEpoch = epoch;
+ 	if (changed) {
++		record.selected.reset();
+ 		auto text = TextWithEntities{ plain ? QString::fromUtf8(*plain) : Lower(u"Encrypted message"_q), {} };
+ 		if (plain) PrepareSealedDisplayMentions(&view->history()->session(), text);
+ 		apply(text);
+@@ -674,32 +680,76 @@ void PaintSealedViewLock(
+ 		dateY + (dateHeight - icon.height()) / 2, outerWidth);
+ }
+ 
+-bool HasSealedDecryptedText(HistoryItem *item) {
+-	if (!item) return false;
+-	if (HasSealedPartsDecryptedText(item)) return true;
+-	const auto i = Sessions.find(&item->history()->session());
+-	if (i == Sessions.end() || !i->second->cache.size() || !i->second->visible(item->fullId())) return false;
+-	const auto candidate = Current(item);
+-	if (!candidate) return false;
+-	const auto key = CacheKey(item->fullId(), candidate->proof);
+-	const auto entry = i->second->entries.find(key);
+-	return entry != i->second->entries.end() && entry->second.proof.matches(candidate->proof)
+-		&& i->second->cache.find(key);
+-}
++namespace {
+ 
+-bool CopySealedDecryptedText(Window::SessionController *controller, HistoryItem *item) {
+-	if (!controller || !item || &controller->session() != &item->history()->session()) return false;
+-	if (CopySealedPartsDecryptedText(controller, item)) return true;
+-	const auto i = Sessions.find(&controller->session());
+-	if (i == Sessions.end() || !i->second->cache.size() || !i->second->visible(item->fullId())) return false;
+-	const auto candidate = Current(item);
+-	if (!candidate) return false;
+-	const auto key = CacheKey(item->fullId(), candidate->proof);
+-	const auto entry = i->second->entries.find(key);
+-	if (entry == i->second->entries.end() || !entry->second.proof.matches(candidate->proof)) return false;
+-	const auto bytes = i->second->cache.find(key);
++bool TextForCopy(
++		const HistoryView::Element *view,
++		TextWithEntities *result = nullptr,
++		TextSelection selection = {}) {
++	if (Clearing || Core::Quitting() || !view || !ViewContext(view)
++		|| view->textItem() != view->data() || !SealedAutomaticSelected(view->history())
++		|| !AllowsForwarding(view->history()->peer) || ForbidsForward(view->data())) return false;
++	if (SealedPartsProtectSelection(view)) return SealedPartsTextForCopy(view, result, selection);
++	if (!EnvelopeItem(view->data())) return false;
++	const auto bytes = Plain(view);
+ 	if (!bytes) return false;
+-	TextUtilities::SetClipboardText(TextForMimeData::Simple(QString::fromUtf8(*bytes)));
++	const auto &views = Sessions.at(&view->history()->session())->views;
++	const auto i = views.find(view);
++	if (i == views.end() || !i->second.applied || !i->second.populated
++		|| i->second.displayEpoch != SealedAutomaticEpoch()
++		|| (!selection.empty() && !i->second.selected.matches(selection))) return false;
++	if (result) result->text = QString::fromUtf8(*bytes);
++	return true;
++}
++
++}
++
++bool HasSealedDecryptedText(const HistoryView::Element *view) {
++	return TextForCopy(view);
++}
++
++void CopySealedDecryptedText(
++		Window::SessionController *controller,
++		const HistoryView::Element *view) {
++	if (!controller || !view || &controller->session() != &view->history()->session()) return;
++	auto text = TextWithEntities();
++	if (TextForCopy(view, &text)) {
++		TextUtilities::SetClipboardText(TextForMimeData::Rich(std::move(text)));
++	}
++}
++
++struct SealedClipboard {
++	static void copy(const HistoryView::Message &message, TextSelection selection) {
++		const auto data = SealedClipboardSelection(message.text(), selection);
++		if (!data.empty()) TextUtilities::SetClipboardText(data);
++	}
++};
++
++void TrackSealedSelection(
++		const HistoryView::Element *view,
++		const HistoryView::MessageSelection &selection) {
++	const auto range = selection.flatSelection();
++	TrackSealedPartsSelection(view, range);
++	const auto state = Sessions.find(&view->history()->session());
++	if (state == Sessions.end()) return;
++	const auto record = state->second->views.find(view);
++	if (record != state->second->views.end()) {
++		auto &value = record->second;
++		value.selected.track(range, value.populated && value.applied);
++	}
++}
++
++bool CopySealedSelection(
++		Window::SessionController *controller,
++		const HistoryView::Element *view,
++		const HistoryView::MessageSelection &selection) {
++	if (!view || !selection.isFlat() || !SealedViewProtectsSelection(view)) return false;
++	if (controller && &controller->session() == &view->history()->session()
++		&& !selection.empty() && TextForCopy(view, nullptr, selection.flatSelection())) {
++		if (const auto message = dynamic_cast<const HistoryView::Message*>(view)) {
++			SealedClipboard::copy(*message, selection.flatSelection());
++		}
++	}
+ 	return true;
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_view.h b/Telegram/SourceFiles/tele/tele_sealed_view.h
+index 3e89c8ffc0e49d530819b6aca91ed986ca0b83b6..4634feb4d010260e19502ba88c095f1795cb9ae3 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_view.h
++++ b/Telegram/SourceFiles/tele/tele_sealed_view.h
+@@ -8,6 +8,7 @@ struct TextWithEntities;
+ 
+ namespace HistoryView {
+ class Element;
++struct MessageSelection;
+ }
+ 
+ namespace Ui {
+@@ -29,7 +30,7 @@ void ResetSealedViewText(const HistoryView::Element *view);
+ 	const std::function<void(const TextWithEntities&)> &apply);
+ [[nodiscard]] bool SealedViewProtectsSelection(const HistoryView::Element *view);
+ [[nodiscard]] bool SealedViewAuthenticated(const HistoryView::Element *view);
+-[[nodiscard]] bool HasSealedDecryptedText(HistoryItem *item);
++[[nodiscard]] bool HasSealedDecryptedText(const HistoryView::Element *view);
+ [[nodiscard]] int SealedViewLockWidth(const HistoryView::Element *view);
+ void PaintSealedViewLock(
+ 	const HistoryView::Element *view,
+@@ -39,8 +40,15 @@ void PaintSealedViewLock(
+ 	int dateY,
+ 	int dateHeight,
+ 	int outerWidth);
+-[[nodiscard]] bool CopySealedDecryptedText(
++void CopySealedDecryptedText(
+ 	Window::SessionController *controller,
+-	HistoryItem *item);
++	const HistoryView::Element *view);
++void TrackSealedSelection(
++	const HistoryView::Element *view,
++	const HistoryView::MessageSelection &selection);
++[[nodiscard]] bool CopySealedSelection(
++	Window::SessionController *controller,
++	const HistoryView::Element *view,
++	const HistoryView::MessageSelection &selection);
+ 
+ }
+diff --git a/Telegram/SourceFiles/tests/test_text_contracts.cc b/Telegram/SourceFiles/tests/test_text_contracts.cc
+index cfbe6de62f40bf407ed775b2ecae2cccb21d9c3b..6f23d8ca79b37a8de8c6787dafa90062511f8f21 100644
+--- a/Telegram/SourceFiles/tests/test_text_contracts.cc
++++ b/Telegram/SourceFiles/tests/test_text_contracts.cc
+@@ -1515,6 +1515,7 @@ void QueryPasteOnCommand(not_null<Ui::InputField*> field) {
+ 	return {
+ 		{ "sealed.forward-text", Tele::TestSealedForwardText },
+ 		{ "sealed.mentions", Tele::TestSealedMentions },
++		{ "sealed.clipboard", Tele::TestSealedClipboard },
+ 		{ "entities.known-bare-domain", CheckKnownBareDomain },
+ 		{ "entities.cyrillic-domain", CheckCyrillicDomain },
+ 		{ "entities.unknown-bare-suffix", CheckUnknownBareSuffix },
+diff --git a/Telegram/cmake/test_text_contracts.cmake b/Telegram/cmake/test_text_contracts.cmake
+index 6907c4f405c296ba0c00fb4bb1feeb06841ccf3e..2a94236ac8f950460a346d496620fe7b9cc5aa25 100644
+--- a/Telegram/cmake/test_text_contracts.cmake
++++ b/Telegram/cmake/test_text_contracts.cmake
+@@ -16,6 +16,7 @@ if (WIN32 AND NOT DESKTOP_APP_USE_PACKAGED
+     PRIVATE
+         tele/tele_sealed_forward_text.cpp
+         tele/tele_sealed_forward_text_test.cpp
++        tele/tele_sealed_clipboard.cpp
+         tele/tele_sealed_mentions.cpp
+         tele/tele_sealed_mentions_test.cpp
+         tests/test_named_checks.hpp

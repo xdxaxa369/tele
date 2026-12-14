@@ -1,0 +1,2255 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 08:36:35 +0100
+Subject: [PATCH] feat: add optional tor routing to proxy settings
+
+---
+ Telegram/CMakeLists.txt                       |  11 +
+ Telegram/Resources/tele/translations/ru.json  |  23 ++
+ Telegram/Resources/tele/translations/uk.json  |  23 ++
+ Telegram/SourceFiles/api/api_bot.cpp          |   4 +
+ Telegram/SourceFiles/boxes/connection_box.cpp |   4 +
+ Telegram/SourceFiles/calls/calls_call.cpp     |   3 +-
+ Telegram/SourceFiles/calls/calls_instance.cpp |  19 ++
+ .../calls/group/calls_group_common.cpp        |   7 +
+ Telegram/SourceFiles/core/application.cpp     |   3 +
+ Telegram/SourceFiles/core/sandbox.cpp         |   5 +-
+ .../data/components/promo_suggestions.cpp     |   3 +-
+ Telegram/SourceFiles/editor/editor_paint.cpp  |   4 +
+ .../inline_bots/bot_attach_web_view.cpp       |   4 +
+ Telegram/SourceFiles/iv/iv_instance.cpp       |   4 +
+ .../iv/markdown/iv_markdown_view.cpp          |   4 +
+ .../media/view/media_view_overlay_widget.cpp  |   6 +
+ Telegram/SourceFiles/mtproto/session.cpp      |   7 +-
+ .../payments/payments_checkout_process.cpp    |   5 +
+ .../payments/ui/payments_panel.cpp            |   4 +
+ .../settings/sections/settings_advanced.cpp   |   3 +
+ .../SourceFiles/settings/settings_tele.cpp    |  12 +
+ .../tele/scripting/tele_script_groupcalls.cpp |   5 +
+ .../tele/scripting/tele_script_instance.cpp   |   7 +
+ .../tele/scripting/tele_script_webview.cpp    |   5 +
+ Telegram/SourceFiles/tele/tele_ghost.cpp      |   2 +-
+ .../SourceFiles/tele/tele_message_proxy.cpp   |   3 +
+ .../SourceFiles/tele/tele_mtp_console.cpp     |   4 +
+ .../SourceFiles/tele/tele_mtp_inspector.cpp   |   4 +
+ Telegram/SourceFiles/tele/tele_options.cpp    |  15 +-
+ Telegram/SourceFiles/tele/tele_options.h      |   2 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |   1 +
+ Telegram/SourceFiles/tele/tele_tor.cpp        | 310 ++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_tor.h          |  20 ++
+ Telegram/SourceFiles/tele/tele_tor_box.cpp    | 258 +++++++++++++++
+ Telegram/SourceFiles/tele/tele_tor_box.h      |  21 ++
+ Telegram/SourceFiles/tele/tele_tor_bundle.cpp | 163 +++++++++
+ Telegram/SourceFiles/tele/tele_tor_bundle.h   |  14 +
+ .../SourceFiles/tele/tele_tor_control.cpp     |  65 ++++
+ Telegram/SourceFiles/tele/tele_tor_control.h  |  20 ++
+ Telegram/SourceFiles/tele/tele_tor_test.cpp   |  61 ++++
+ Telegram/SourceFiles/tele/tele_tor_test.h     |   9 +
+ Telegram/SourceFiles/tele/tele_view_tl.cpp    |   4 +
+ .../SourceFiles/tests/test_core_settings.cc   |   2 +
+ Telegram/SourceFiles/tgw/tgw_bridge.cpp       |   6 +
+ .../ui/controls/location_picker.cpp           |   4 +
+ .../window/window_connecting_widget.cpp       |   3 +-
+ .../window/window_session_controller.cpp      |   7 +
+ Telegram/cmake/test_core_settings.cmake       |   2 +
+ 48 files changed, 1166 insertions(+), 9 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_tor.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_tor.h
+ create mode 100644 Telegram/SourceFiles/tele/tele_tor_box.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_tor_box.h
+ create mode 100644 Telegram/SourceFiles/tele/tele_tor_bundle.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_tor_bundle.h
+ create mode 100644 Telegram/SourceFiles/tele/tele_tor_control.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_tor_control.h
+ create mode 100644 Telegram/SourceFiles/tele/tele_tor_test.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_tor_test.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 84ae6ea9679a958abf8433ef118d7520b824b458..e36085ae80d4536c2e21caf33db12a334e794a43 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -2967,6 +2967,9 @@ if (TDESKTOP_L10N_CAPTURE)
+ endif()
+ 
+ target_link_libraries(Telegram PRIVATE tdesktop::lib_quickjs)
++if (WIN32)
++    target_link_libraries(Telegram PRIVATE dnsapi)
++endif()
+ target_link_options(Telegram PRIVATE $<$<AND:$<CXX_COMPILER_ID:MSVC>,$<CONFIG:Debug>>:/STACK:8388608>)
+ 
+ set(TELE_BUILD 0 CACHE STRING "tele release number, 0 for local builds")
+@@ -3434,6 +3437,14 @@ PRIVATE
+     tele/tele_name_badges.h
+     tele/tele_message_proxy.cpp
+     tele/tele_message_proxy.h
++    tele/tele_tor.cpp
++    tele/tele_tor.h
++    tele/tele_tor_box.cpp
++    tele/tele_tor_box.h
++    tele/tele_tor_bundle.cpp
++    tele/tele_tor_bundle.h
++    tele/tele_tor_control.cpp
++    tele/tele_tor_control.h
+     tele/tele_options.cpp
+     tele/tele_options.h
+     tele/tele_composer_editing.cpp
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index 867a6eb24597274679fce4062e8d198371be97fa..fb5aae1c930312c403b1a8f9c74129e5dbd3df30 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -699,6 +699,7 @@
+ 		"Call button": "Кнопка звонка",
+ 		"Call buttons": "Кнопки звонков",
+ 		"Callback data copied to clipboard.": "Callback-данные скопированы в буфер обмена.",
++		"Calls and web apps are blocked while Tor is on.": "При включённом Tor звонки и веб-приложения заблокированы.",
+ 		"Calls any API method as this account, Ctrl+Alt+M opens it from any window.": "Вызывает любой метод API от имени этого аккаунта, Ctrl+Alt+M открывает консоль из любого окна.",
+ 		"Came online": "Теперь в сети",
+ 		"Can't be sold yet": "Пока нельзя продать",
+@@ -760,12 +761,15 @@
+ 		"Chats that forbid saving stay protected.": "Чаты, запрещающие сохранение, остаются защищёнными.",
+ 		"Chats with a background only you see, set in a chat's menu.": "Чаты с фоном, который видите только вы. Фон задаётся в меню чата.",
+ 		"Check for updates": "Проверить обновления",
++		"Check the connection or choose the official bundle.": "Проверьте соединение или выберите официальный пакет.",
++		"Checking Tor…": "Проверка Tor…",
+ 		"Checking app passcode…": "Проверка код-пароля приложения…",
+ 		"Checking for updates...": "Проверка обновлений...",
+ 		"Checking for updates…": "Проверка обновлений…",
+ 		"Checkmarks and custom verification.": "Галочки и особые значки верификации.",
+ 		"Checks the GitHub releases every 3 hours.": "Проверяет новые версии на GitHub каждые 3 часа.",
+ 		"Choose": "Выбрать",
++		"Choose Tor Expert Bundle": "Выбрать Tor Expert Bundle",
+ 		"Choose a .tele-settings.json file or paste the text someone shared. You'll see what changes before anything is applied, and your accounts are never touched.": "Выберите файл .tele-settings.json или вставьте текст, которым с вами поделились. Перед применением вы увидите, что изменится; аккаунты не затрагиваются.",
+ 		"Choose a background": "Выбрать фон",
+ 		"Choose a chat to turn off automatic encryption.": "Выберите чат, чтобы отключить автоматическое шифрование.",
+@@ -843,6 +847,7 @@
+ 		"Confirmations": "Подтверждения",
+ 		"Connect to any server on the internet.": "Подключаться к любому серверу в интернете.",
+ 		"Connect to these servers: %1.": "Подключаться к этим серверам: %1.",
++		"Connecting": "Подключение",
+ 		"Contact": "Контакт",
+ 		"Content Too Long": "Content Too Long",
+ 		"Continue": "Продолжить",
+@@ -898,6 +903,7 @@
+ 		"Copy web app URL": "Копировать ссылку мини-приложения",
+ 		"Could not encrypt the key backup.": "Не удалось зашифровать резервную копию ключа.",
+ 		"Could not read the encrypted key backup.": "Не удалось прочитать зашифрованную резервную копию ключа.",
++		"Could not save proxy settings.": "Не удалось сохранить настройки прокси.",
+ 		"Could not save the encrypted backup.": "Не удалось сохранить зашифрованную резервную копию.",
+ 		"Could not start QT.": "Не удалось запустить QT.",
+ 		"Could not start tele!\nYou can see complete log below:": "Не удалось запустить tele!\nПолный журнал ниже:",
+@@ -1105,6 +1111,7 @@
+ 		"Done ": "Done ",
+ 		"Download": "Скачать",
+ 		"Download %1 from GitHub because the QT folder is read-only.": "Скачайте %1 с GitHub. Папка QT доступна только для чтения.",
++		"Download Tor": "Скачать Tor",
+ 		"Download as ZIP": "Скачать в ZIP",
+ 		"Download as ZIP…": "Скачать в ZIP…",
+ 		"Download folder": "Папка загрузок",
+@@ -1116,6 +1123,7 @@
+ 		"Downloading %1...": "Загрузка %1...",
+ 		"Downloading %1: %2%": "Загрузка %1: %2%",
+ 		"Downloading %1…": "Загрузка %1…",
++		"Downloading Tor…": "Загрузка Tor…",
+ 		"Downloading protected media to send copies.": "Скачиваем защищённые медиа, чтобы отправить копии.",
+ 		"Downloading...": "Скачивание...",
+ 		"Downloads": "Загрузки",
+@@ -1577,6 +1585,7 @@
+ 		"Message type filter in chat search": "Фильтр по типу сообщений в поиске по чату",
+ 		"Messages": "Сообщения",
+ 		"Messages and captions starting with \"= \" are sent with the result.": "Сообщения и подписи, начинающиеся с «= », отправляются с результатом вычисления.",
++		"Messages and media use Tor on all accounts.": "Сообщения и медиа всех аккаунтов передаются через Tor.",
+ 		"Messages and names stay as they are.": "Сообщения и имена не меняются.",
+ 		"Messages cannot be sent to this chat.": "В этот чат нельзя отправлять сообщения.",
+ 		"Messages disappear for both of you this long after they're read.": "Через это время после прочтения сообщения исчезнут у вас обоих.",
+@@ -1708,6 +1717,7 @@
+ 		"Off": "Выкл.",
+ 		"Off for this launch: it downloads the parts from api.changes.tg.": "Отключено на этот запуск: для работы нужна загрузка компонентов с api.changes.tg.",
+ 		"Offers to buy your gifts, with their notifications.": "Предложения купить ваши подарки вместе с уведомлениями.",
++		"Offline": "Нет подключения",
+ 		"Older messages may still need the previous key.": "Для старых сообщений может понадобиться прежний ключ.",
+ 		"Older than the uploading media.": "Ответы на сообщения, которые старше загружающегося медиа.",
+ 		"On": "Вкл.",
+@@ -1994,6 +2004,8 @@
+ 		"Resetting makes all chats use ordinary readable messages.": "После сброса во всех чатах будут отправляться обычные сообщения без дополнительного шифрования.",
+ 		"Resizable message field": "Менять высоту поля ввода",
+ 		"Resolving %1": "Поиск %1",
++		"Restart": "Перезапустить",
++		"Restart QT to connect.": "Перезапустите QT для подключения.",
+ 		"Restart to update": "Перезапустить для обновления",
+ 		"Restore": "Восстановить",
+ 		"Restore a backup to read messages encrypted with your old key.": "Чтобы читать сообщения, зашифрованные старым ключом, восстановите резервную копию.",
+@@ -2001,6 +2013,7 @@
+ 		"Restore your encrypted key backup to read these messages.": "Восстановите зашифрованную резервную копию ключа, чтобы прочитать эти сообщения.",
+ 		"Restrict in message and userpic menus": "Пункт «Ограничить» в меню сообщения и аватара",
+ 		"Retry all failed in this chat": "Повторить все неотправленные в этом чате",
++		"Retry connection": "Повторить подключение",
+ 		"Return after jumps": "Возврат после переходов",
+ 		"Return to where you were reading": "Возвращаться к месту чтения",
+ 		"Reveal spoilers automatically": "Автоматически раскрывать спойлеры",
+@@ -2473,6 +2486,7 @@
+ 		"The collections are still loading.": "Коллекции ещё загружаются.",
+ 		"The decrypted file could not be saved.": "Не удалось сохранить расшифрованный файл.",
+ 		"The down button also returns after the pinned bar, search results and the calendar.": "Кнопка вниз возвращает и после закреплённого сообщения, результатов поиска и календаря.",
++		"The download connects to torproject.org before Tor starts.": "Для загрузки QT подключится к torproject.org до запуска Tor.",
+ 		"The encrypted download timed out. Open the file again to retry.": "Время загрузки зашифрованного файла истекло. Откройте файл ещё раз.",
+ 		"The encrypted file could not be downloaded.": "Не удалось загрузить зашифрованный файл.",
+ 		"The encrypted key store is damaged. No keys were replaced.": "Зашифрованное хранилище ключей повреждено. Ключи не заменены.",
+@@ -2628,6 +2642,11 @@
+ 		"Top-ups": "Пополнения",
+ 		"Topic": "Тема",
+ 		"Topic %1": "Topic %1",
++		"Tor Expert Bundle": "Tor Expert Bundle",
++		"Tor is ready": "Tor готов",
++		"Tor is ready.": "Tor готов.",
++		"Tor is unavailable for this launch.": "В этом сеансе Tor недоступен.",
++		"Tor setup failed.": "Не удалось настроить Tor.",
+ 		"Total limit: %1": "Общий лимит: %1",
+ 		"Transfer %1 gifts": {
+ 			"one": "Передать %1 подарок",
+@@ -2657,6 +2676,7 @@
+ 		"Turn off AI features": "Отключить функции ИИ",
+ 		"Turn off Money": "Отключить кошелёк «Деньги»",
+ 		"Turn off News": "Отключить новости",
++		"Turn off and restart": "Отключить и перезапустить",
+ 		"Turn off automatic encryption": "Отключить автоматическое шифрование",
+ 		"Turn off text sending animation": "Отключить анимацию отправки текста",
+ 		"Turn off touchpad gestures": "Отключить жесты тачпада",
+@@ -2670,6 +2690,7 @@
+ 		"Typing in the chat list with a hidden last seen": "Показывать «печатает» в списке чатов при скрытом времени захода",
+ 		"U+": "U+",
+ 		"Unavailable": "Недоступен",
++		"Unavailable while Tor is on.": "Недоступно, пока включён Tor.",
+ 		"Uncaught ": "Uncaught ",
+ 		"Uncounted accounts": "Аккаунты, исключённые из подсчёта",
+ 		"Undo": "Отменить",
+@@ -2724,12 +2745,14 @@
+ 		"Uploads": "Отправка файлов",
+ 		"Upstream order": "Порядок Telegram",
+ 		"Use 1-32 letters, digits or underscores.": "От 1 до 32 букв, цифр или знаков подчёркивания.",
++		"Use Tor": "Использовать Tor",
+ 		"Use a generic desktop name and the app language, and omit the time zone, OS version and CPU type.": "Передавать общее название компьютера и язык приложения без часового пояса, версии ОС и типа процессора.",
+ 		"Use a regular expression": "Использовать регулярное выражение",
+ 		"Use another link": "Использовать другую ссылку",
+ 		"Use another link…": "Использовать другую ссылку…",
+ 		"Use at least 16 characters and at most 1,024 UTF-8 bytes.": "От 16 символов и до 1 024 байт в UTF-8.",
+ 		"Use link from the text": "Использовать ссылку из текста",
++		"Use saved bundle": "Использовать сохранённый пакет",
+ 		"Use the default folder": "Использовать папку по умолчанию",
+ 		"Use the full gradient background in dark themes.": "Градиентный фон всей кнопки в тёмных темах.",
+ 		"Use your wallet while an old one stays on this device": "Пользоваться кошельком, пока старый остаётся на этом устройстве",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index 29468f75f47d1f6cba5a7714d88a6453915eddbb..a66e21d881c436947f9e0e74e4c321599f431750 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -699,6 +699,7 @@
+ 		"Call button": "Кнопка дзвінка",
+ 		"Call buttons": "Кнопки дзвінків",
+ 		"Callback data copied to clipboard.": "Дані callback скопійовано в буфер обміну.",
++		"Calls and web apps are blocked while Tor is on.": "Коли Tor увімкнено, дзвінки й вебзастосунки заблоковано.",
+ 		"Calls any API method as this account, Ctrl+Alt+M opens it from any window.": "Викликає будь-який метод API від імені цього акаунта, Ctrl+Alt+M відкриває його з будь-якого вікна.",
+ 		"Came online": "Тепер у мережі",
+ 		"Can't be sold yet": "Поки не можна продати",
+@@ -760,12 +761,15 @@
+ 		"Chats that forbid saving stay protected.": "Чати, що забороняють збереження, лишаються захищеними.",
+ 		"Chats with a background only you see, set in a chat's menu.": "Чати з фоном, який бачите лише ви; фон задається в меню чату.",
+ 		"Check for updates": "Перевірити оновлення",
++		"Check the connection or choose the official bundle.": "Перевірте з’єднання або виберіть офіційний пакунок.",
++		"Checking Tor…": "Перевірка Tor…",
+ 		"Checking app passcode…": "Перевірка код-пароля застосунку…",
+ 		"Checking for updates...": "Перевірка оновлень...",
+ 		"Checking for updates…": "Перевірка оновлень…",
+ 		"Checkmarks and custom verification.": "Галочки і власна верифікація.",
+ 		"Checks the GitHub releases every 3 hours.": "Перевіряє релізи на GitHub кожні 3 години.",
+ 		"Choose": "Вибрати",
++		"Choose Tor Expert Bundle": "Вибрати Tor Expert Bundle",
+ 		"Choose a .tele-settings.json file or paste the text someone shared. You'll see what changes before anything is applied, and your accounts are never touched.": "Виберіть файл .tele-settings.json або вставте текст, яким із вами поділилися. Перед застосуванням ви побачите, що зміниться; акаунти не зачіпаються.",
+ 		"Choose a background": "Вибрати фон",
+ 		"Choose a chat to turn off automatic encryption.": "Виберіть чат, щоб вимкнути автоматичне шифрування.",
+@@ -843,6 +847,7 @@
+ 		"Confirmations": "Підтвердження",
+ 		"Connect to any server on the internet.": "Підключатися до будь-якого сервера в інтернеті.",
+ 		"Connect to these servers: %1.": "Підключатися до цих серверів: %1.",
++		"Connecting": "Підключення",
+ 		"Contact": "Контакт",
+ 		"Content Too Long": "Content Too Long",
+ 		"Continue": "Продовжити",
+@@ -898,6 +903,7 @@
+ 		"Copy web app URL": "Копіювати посилання міні-застосунку",
+ 		"Could not encrypt the key backup.": "Не вдалося зашифрувати резервну копію ключа.",
+ 		"Could not read the encrypted key backup.": "Не вдалося прочитати зашифровану резервну копію ключа.",
++		"Could not save proxy settings.": "Не вдалося зберегти налаштування проксі.",
+ 		"Could not save the encrypted backup.": "Не вдалося зберегти зашифровану резервну копію.",
+ 		"Could not start QT.": "Не вдалося запустити QT.",
+ 		"Could not start tele!\nYou can see complete log below:": "Не вдалося запустити tele!\nПовний журнал нижче:",
+@@ -1105,6 +1111,7 @@
+ 		"Done ": "Done ",
+ 		"Download": "Завантажити",
+ 		"Download %1 from GitHub because the QT folder is read-only.": "Завантажте %1 із GitHub. Папка QT доступна лише для читання.",
++		"Download Tor": "Завантажити Tor",
+ 		"Download as ZIP": "Завантажити в ZIP",
+ 		"Download as ZIP…": "Завантажити в ZIP…",
+ 		"Download folder": "Папка завантажень",
+@@ -1116,6 +1123,7 @@
+ 		"Downloading %1...": "Завантаження %1...",
+ 		"Downloading %1: %2%": "Завантаження %1: %2%",
+ 		"Downloading %1…": "Завантаження %1…",
++		"Downloading Tor…": "Завантаження Tor…",
+ 		"Downloading protected media to send copies.": "Завантажуємо захищені медіа, щоб надіслати копії.",
+ 		"Downloading...": "Завантаження...",
+ 		"Downloads": "Завантаження",
+@@ -1577,6 +1585,7 @@
+ 		"Message type filter in chat search": "Фільтр за типом повідомлень у пошуку в чаті",
+ 		"Messages": "Повідомлення",
+ 		"Messages and captions starting with \"= \" are sent with the result.": "Повідомлення й підписи, що починаються з «= », надсилаються з результатом.",
++		"Messages and media use Tor on all accounts.": "Повідомлення й медіа всіх облікових записів передаються через Tor.",
+ 		"Messages and names stay as they are.": "Повідомлення та імена не змінюються.",
+ 		"Messages cannot be sent to this chat.": "До цього чату не можна надсилати повідомлення.",
+ 		"Messages disappear for both of you this long after they're read.": "Через цей час після прочитання повідомлення зникнуть у вас обох.",
+@@ -1708,6 +1717,7 @@
+ 		"Off": "Вимкнено",
+ 		"Off for this launch: it downloads the parts from api.changes.tg.": "Вимкнено на цей запуск: завантажує частини з api.changes.tg.",
+ 		"Offers to buy your gifts, with their notifications.": "Пропозиції купити ваші подарунки разом зі сповіщеннями.",
++		"Offline": "Немає з’єднання",
+ 		"Older messages may still need the previous key.": "Для старих повідомлень може знадобитися попередній ключ.",
+ 		"Older than the uploading media.": "Старіші за медіа, яке ще завантажується.",
+ 		"On": "Увімкнено",
+@@ -1994,6 +2004,8 @@
+ 		"Resetting makes all chats use ordinary readable messages.": "Після скидання в усіх чатах надсилатимуться звичайні повідомлення без додаткового шифрування.",
+ 		"Resizable message field": "Змінний розмір поля введення",
+ 		"Resolving %1": "Пошук %1",
++		"Restart": "Перезапустити",
++		"Restart QT to connect.": "Перезапустіть QT для підключення.",
+ 		"Restart to update": "Перезапустити для оновлення",
+ 		"Restore": "Відновити",
+ 		"Restore a backup to read messages encrypted with your old key.": "Щоб читати повідомлення, зашифровані старим ключем, відновіть резервну копію.",
+@@ -2001,6 +2013,7 @@
+ 		"Restore your encrypted key backup to read these messages.": "Відновіть зашифровану резервну копію ключа, щоб прочитати ці повідомлення.",
+ 		"Restrict in message and userpic menus": "Пункт «Обмежити» в меню повідомлення та аватара",
+ 		"Retry all failed in this chat": "Повторити всі ненадіслані в цьому чаті",
++		"Retry connection": "Повторити підключення",
+ 		"Return after jumps": "Повернення після переходів",
+ 		"Return to where you were reading": "Повертатися до місця читання",
+ 		"Reveal spoilers automatically": "Автоматично розкривати спойлери",
+@@ -2473,6 +2486,7 @@
+ 		"The collections are still loading.": "Колекції ще завантажуються.",
+ 		"The decrypted file could not be saved.": "Не вдалося зберегти розшифрований файл.",
+ 		"The down button also returns after the pinned bar, search results and the calendar.": "Кнопка вниз повертає й після закріпленого повідомлення, результатів пошуку та календаря.",
++		"The download connects to torproject.org before Tor starts.": "Для завантаження QT під’єднається до torproject.org до запуску Tor.",
+ 		"The encrypted download timed out. Open the file again to retry.": "Час завантаження зашифрованого файлу минув. Відкрийте файл ще раз.",
+ 		"The encrypted file could not be downloaded.": "Не вдалося завантажити зашифрований файл.",
+ 		"The encrypted key store is damaged. No keys were replaced.": "Зашифроване сховище ключів пошкоджено. Ключі не замінено.",
+@@ -2628,6 +2642,11 @@
+ 		"Top-ups": "Поповнення",
+ 		"Topic": "Тема",
+ 		"Topic %1": "Topic %1",
++		"Tor Expert Bundle": "Tor Expert Bundle",
++		"Tor is ready": "Tor готовий",
++		"Tor is ready.": "Tor готовий.",
++		"Tor is unavailable for this launch.": "Tor недоступний у цьому сеансі.",
++		"Tor setup failed.": "Не вдалося налаштувати Tor.",
+ 		"Total limit: %1": "Загальний ліміт: %1",
+ 		"Transfer %1 gifts": {
+ 			"one": "Передати %1 подарунок",
+@@ -2657,6 +2676,7 @@
+ 		"Turn off AI features": "Вимкнути функції ШІ",
+ 		"Turn off Money": "Вимкнути Money",
+ 		"Turn off News": "Вимкнути новини",
++		"Turn off and restart": "Вимкнути й перезапустити",
+ 		"Turn off automatic encryption": "Вимкнути автоматичне шифрування",
+ 		"Turn off text sending animation": "Вимкнути анімацію надсилання тексту",
+ 		"Turn off touchpad gestures": "Вимкнути жести тачпада",
+@@ -2670,6 +2690,7 @@
+ 		"Typing in the chat list with a hidden last seen": "«Друкує» в списку чатів, коли час активності приховано",
+ 		"U+": "U+",
+ 		"Unavailable": "Недоступний",
++		"Unavailable while Tor is on.": "Недоступно, поки Tor увімкнено.",
+ 		"Uncaught ": "Uncaught ",
+ 		"Uncounted accounts": "Невраховані акаунти",
+ 		"Undo": "Скасувати",
+@@ -2724,12 +2745,14 @@
+ 		"Uploads": "Надсилання файлів",
+ 		"Upstream order": "Порядок Telegram",
+ 		"Use 1-32 letters, digits or underscores.": "Використовуйте 1–32 літери, цифри або підкреслення.",
++		"Use Tor": "Використовувати Tor",
+ 		"Use a generic desktop name and the app language, and omit the time zone, OS version and CPU type.": "Передавати загальну назву комп’ютера й мову програми без часового поясу, версії ОС і типу процесора.",
+ 		"Use a regular expression": "Використати регулярний вираз",
+ 		"Use another link": "Використати інше посилання",
+ 		"Use another link…": "Використати інше посилання…",
+ 		"Use at least 16 characters and at most 1,024 UTF-8 bytes.": "Від 16 символів і до 1 024 байтів у UTF-8.",
+ 		"Use link from the text": "Використати посилання з тексту",
++		"Use saved bundle": "Використати збережений пакунок",
+ 		"Use the default folder": "Використовувати папку за замовчуванням",
+ 		"Use the full gradient background in dark themes.": "Градієнтний фон усієї кнопки в темних темах.",
+ 		"Use your wallet while an old one stays on this device": "Користуватися гаманцем, поки старий лишається на цьому пристрої",
+diff --git a/Telegram/SourceFiles/api/api_bot.cpp b/Telegram/SourceFiles/api/api_bot.cpp
+index 673ccaed759913da3c73f12b2d38c737ffc50d37..5caf567466488cb9ce9ddc35e133ebe4b22a815d 100644
+--- a/Telegram/SourceFiles/api/api_bot.cpp
++++ b/Telegram/SourceFiles/api/api_bot.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "api/api_bot.h"
++#include "tele/tele_tor.h"
+ 
+ #include "api/api_cloud_password.h"
+ #include "api/api_send_progress.h"
+@@ -138,6 +139,9 @@ void SendBotCallbackData(
+ 				show->showToast(message);
+ 			}
+ 		} else if (!link.isEmpty()) {
++			if (Tele::BlockForTor()) {
++				return;
++			}
+ 			if (!isGame) {
+ 				UrlClickHandler::Open(link);
+ 				return;
+diff --git a/Telegram/SourceFiles/boxes/connection_box.cpp b/Telegram/SourceFiles/boxes/connection_box.cpp
+index ab8c7c350bf03c2391b4211c49b8b79052d9c91e..35763d51647af9d995320a8c42c91fd47e1b3b6d 100644
+--- a/Telegram/SourceFiles/boxes/connection_box.cpp
++++ b/Telegram/SourceFiles/boxes/connection_box.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "boxes/connection_box.h"
++#include "tele/tele_tor_box.h"
+ 
+ #include "base/qt/qt_key_modifiers.h"
+ #include "base/call_delayed.h"
+@@ -1361,6 +1362,7 @@ void ProxiesBox::setupContent() {
+ 		}
+ 	}, inner->lifetime());
+ 
++	Tele::AddTorProxyRow(inner, uiShow());
+ 	_tryIPv6 = inner->add(
+ 		object_ptr<Ui::Checkbox>(
+ 			inner,
+@@ -2265,6 +2267,7 @@ void ProxiesBoxController::ShowApplyConfirmation(
+ 		Window::SessionController *controller,
+ 		Type type,
+ 		const QMap<QString, QString> &fields) {
++	if (Tele::BlockForTor()) return;
+ 	const auto proxy = ProxyDataFromFields(type, fields);
+ 	if (!proxy) {
+ 		const auto status = proxy.status();
+@@ -2613,6 +2616,7 @@ object_ptr<Ui::BoxContent> ProxiesBoxController::CreateOwningBox(
+ 
+ object_ptr<Ui::BoxContent> ProxiesBoxController::create(
+ 		const QString &highlightId) {
++	if (Tele::TorEnabled()) return Box(Tele::TorBox);
+ 	auto result = Box<ProxiesBox>(this, _settings, highlightId);
+ 	_show = result->uiShow();
+ 	for (const auto &item : _list) {
+diff --git a/Telegram/SourceFiles/calls/calls_call.cpp b/Telegram/SourceFiles/calls/calls_call.cpp
+index a97153599451ddee582b4c8df8039d614d3b5317..972c8885f7cd04e6e55db01318dbe1c308fec7c7 100644
+--- a/Telegram/SourceFiles/calls/calls_call.cpp
++++ b/Telegram/SourceFiles/calls/calls_call.cpp
+@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "calls/calls_call.h"
+ #include "tele/tele_call_relay.h"
+ #include "tele/tele_diagnostics.h"
++#include "tele/tele_tor.h"
+ 
+ #include "apiwrap.h"
+ #include "base/platform/base_platform_info.h"
+@@ -1308,7 +1309,7 @@ void Call::createAndStartController(const MTPDphoneCall &call) {
+ 			}
+ 		}
+ 	}
+-	if (!Tele::PreparePrivateCall(descriptor)) {
++	if (Tele::TorEnabled() || !Tele::PreparePrivateCall(descriptor)) {
+ 		finish(FinishType::Failed);
+ 		return;
+ 	}
+diff --git a/Telegram/SourceFiles/calls/calls_instance.cpp b/Telegram/SourceFiles/calls/calls_instance.cpp
+index 5ecc97f3a6b620307494e48bdd4346d79a19981b..9312a68be34f8c9f66f784fa2b9e1c894583d298 100644
+--- a/Telegram/SourceFiles/calls/calls_instance.cpp
++++ b/Telegram/SourceFiles/calls/calls_instance.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "calls/calls_instance.h"
++#include "tele/tele_tor.h"
+ 
+ #include "apiwrap.h"
+ #include "base/platform/base_platform_file_utilities.h"
+@@ -270,6 +271,9 @@ Instance::~Instance() {
+ void Instance::startOutgoingCall(
+ 		not_null<UserData*> user,
+ 		StartOutgoingCallArgs args) {
++	if (Tele::BlockForTor()) {
++		return;
++	}
+ 	if (activateCurrentCall()
+ 		|| (!args.isConfirmed && activateUnconfirmedCall(user))) {
+ 		return;
+@@ -298,6 +302,9 @@ void Instance::startOrJoinGroupCall(
+ 		std::shared_ptr<Ui::Show> show,
+ 		not_null<PeerData*> peer,
+ 		StartGroupCallArgs args) {
++	if (Tele::BlockForTor()) {
++		return;
++	}
+ 	const auto start = [=](StartGroupCallArgs args) {
+ 		using JoinConfirm = Calls::StartGroupCallArgs::JoinConfirm;
+ 		const auto existing = peer->groupCall();
+@@ -330,6 +337,9 @@ void Instance::startOrJoinGroupCall(
+ }
+ 
+ void Instance::startOrJoinConferenceCall(StartConferenceInfo args) {
++	if (Tele::BlockForTor()) {
++		return;
++	}
+ 	Expects(args.call || args.show);
+ 
+ 	const auto migrationInfo = (args.migrating
+@@ -454,6 +464,9 @@ void Instance::confirmLeaveCurrent(
+ void Instance::showStartWithRtmp(
+ 		std::shared_ptr<Ui::Show> show,
+ 		not_null<PeerData*> peer) {
++	if (Tele::BlockForTor()) {
++		return;
++	}
+ 	_startWithRtmp->start(peer, show, [=](Group::JoinInfo info) {
+ 		confirmLeaveCurrent(show, peer, {}, [=](auto) {
+ 			_startWithRtmp->close();
+@@ -906,6 +919,9 @@ bool Instance::isQuitPrevent() {
+ void Instance::handleCallUpdate(
+ 		not_null<Main::Session*> session,
+ 		const MTPPhoneCall &call) {
++	if (Tele::TorEnabled()) {
++		return;
++	}
+ 	if (call.type() == mtpc_phoneCallRequested) {
+ 		auto &phoneCall = call.c_phoneCallRequested();
+ 		auto user = session->data().userLoaded(phoneCall.vadmin_id());
+@@ -1389,6 +1405,9 @@ void Instance::declineOutgoingConferenceInvite(
+ void Instance::showConferenceInvite(
+ 		not_null<UserData*> user,
+ 		MsgId conferenceInviteMsgId) {
++	if (Tele::TorEnabled()) {
++		return;
++	}
+ 	const auto item = user->owner().message(user, conferenceInviteMsgId);
+ 	const auto media = item ? item->media() : nullptr;
+ 	const auto call = media ? media->call() : nullptr;
+diff --git a/Telegram/SourceFiles/calls/group/calls_group_common.cpp b/Telegram/SourceFiles/calls/group/calls_group_common.cpp
+index 4f975d8433705518bc757760fff38e1f7ebdbde9..49fa89ec347384aac9fee52227b755f26501677a 100644
+--- a/Telegram/SourceFiles/calls/group/calls_group_common.cpp
++++ b/Telegram/SourceFiles/calls/group/calls_group_common.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "calls/group/calls_group_common.h"
++#include "tele/tele_tor.h"
+ 
+ #include "apiwrap.h"
+ #include "base/platform/base_platform_info.h"
+@@ -487,6 +488,12 @@ void ShowConferenceCallLinkBox(
+ void MakeConferenceCall(ConferenceFactoryArgs &&args) {
+ 	const auto show = std::move(args.show);
+ 	const auto finished = std::move(args.finished);
++	if (Tele::BlockForTor()) {
++		if (finished) {
++			finished(false);
++		}
++		return;
++	}
+ 	const auto session = &show->session();
+ 	const auto fail = [=](QString error) {
+ 		show->showToast(error);
+diff --git a/Telegram/SourceFiles/core/application.cpp b/Telegram/SourceFiles/core/application.cpp
+index 91df54948c099ddf33b1ab82f1a2f65116f66893..49a6d21457a21a7c253eead422a0dd44d44bce05 100644
+--- a/Telegram/SourceFiles/core/application.cpp
++++ b/Telegram/SourceFiles/core/application.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "core/application.h"
++#include "tele/tele_tor.h"
+ 
+ #include "data/data_abstract_structure.h"
+ #include "data/data_channel.h"
+@@ -307,6 +308,7 @@ Application::~Application() {
+ 
+ 	_private->proxyRotation = nullptr;
+ 	_domain->finish();
++	Tele::StopTor();
+ 	MTP::WebProxy::Transport::Shutdown();
+ 
+ 	Local::finish();
+@@ -336,6 +338,7 @@ void Application::run() {
+ 	_notifications = std::make_unique<Window::Notifications::System>();
+ 
+ 	startLocalStorage();
++	Tele::StartTor();
+ 
+ 	style::SetCustomFont(settings().customFontFamily());
+ 	style::SetCustomFontFix(Tele::FontFix());
+diff --git a/Telegram/SourceFiles/core/sandbox.cpp b/Telegram/SourceFiles/core/sandbox.cpp
+index 92f05e6dc70805014e7b825cdda99e6c216dd3d7..a7fda9845681ef8d8892705455c26ddfdbeafbf1 100644
+--- a/Telegram/SourceFiles/core/sandbox.cpp
++++ b/Telegram/SourceFiles/core/sandbox.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "core/sandbox.h"
++#include "tele/tele_tor.h"
+ 
+ #include "base/platform/base_platform_info.h"
+ #include "base/platform/base_platform_process.h"
+@@ -718,7 +719,9 @@ void Sandbox::checkForQuit() {
+ }
+ 
+ void Sandbox::refreshGlobalProxy() {
+-	const auto proxy = !Core::IsAppLaunched()
++	const auto proxy = Tele::TorEnabled()
++		? Tele::TorProxy()
++		: !Core::IsAppLaunched()
+ 		? _sandboxProxy
+ 		: Core::App().settings().proxy().isEnabled()
+ 		? Core::App().settings().proxy().selected()
+diff --git a/Telegram/SourceFiles/data/components/promo_suggestions.cpp b/Telegram/SourceFiles/data/components/promo_suggestions.cpp
+index 8791bea73741169f20fb13484289e15cff9a46ad..ccac907c89997a4a7731ea223e8d09deabfacec8 100644
+--- a/Telegram/SourceFiles/data/components/promo_suggestions.cpp
++++ b/Telegram/SourceFiles/data/components/promo_suggestions.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "data/components/promo_suggestions.h"
++#include "tele/tele_tor.h"
+ 
+ #include "api/api_text_entities.h"
+ #include "apiwrap.h"
+@@ -77,7 +78,7 @@ void PromoSuggestions::refreshTopPromotion() {
+ 		return;
+ 	}
+ 	const auto key = [&]() -> std::pair<QString, uint32> {
+-		if (!Core::App().settings().proxy().isEnabled()) {
++		if (Tele::TorEnabled() || !Core::App().settings().proxy().isEnabled()) {
+ 			return {};
+ 		}
+ 		const auto &proxy = Core::App().settings().proxy().selected();
+diff --git a/Telegram/SourceFiles/editor/editor_paint.cpp b/Telegram/SourceFiles/editor/editor_paint.cpp
+index f5c61b648831d40c9c131379f51a7fc1de3aa53b..41d41110c7850f80399aa0445b03c9902ad9a32b 100644
+--- a/Telegram/SourceFiles/editor/editor_paint.cpp
++++ b/Telegram/SourceFiles/editor/editor_paint.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "editor/editor_paint.h"
++#include "tele/tele_tor.h"
+ 
+ #include "apiwrap.h"
+ #include "base/platform/base_platform_haptic.h"
+@@ -1129,6 +1130,9 @@ void Paint::addStoryLocation(
+ }
+ 
+ void Paint::chooseLocation(ItemBase *editing) {
++	if (Tele::BlockForTor()) {
++		return;
++	}
+ 	const auto session = Paint::session();
+ 	if (!session) {
+ 		return;
+diff --git a/Telegram/SourceFiles/inline_bots/bot_attach_web_view.cpp b/Telegram/SourceFiles/inline_bots/bot_attach_web_view.cpp
+index 6c40618754c3faa14659d1cb48edec26c8ff7e02..fe46c69328f79b937f57ac37b1a488513ac5ca53 100644
+--- a/Telegram/SourceFiles/inline_bots/bot_attach_web_view.cpp
++++ b/Telegram/SourceFiles/inline_bots/bot_attach_web_view.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "inline_bots/bot_attach_web_view.h"
++#include "tele/tele_tor.h"
+ 
+ #include "api/api_blocked_peers.h"
+ #include "api/api_common.h"
+@@ -2926,6 +2927,9 @@ void AttachWebView::open(WebViewDescriptor &&descriptor) {
+ 	if (Core::App().passcodeLocked()) {
+ 		return;
+ 	}
++	if (Tele::BlockForTor()) {
++		return;
++	}
+ 	for (const auto &instance : _instances) {
+ 		if (instance->bot() == descriptor.bot
+ 			&& instance->source() == descriptor.source) {
+diff --git a/Telegram/SourceFiles/iv/iv_instance.cpp b/Telegram/SourceFiles/iv/iv_instance.cpp
+index 8519f1af581bbe829a7a61ef79703f42dec18be9..0decca1accffc5dc7fbbcacf6e2b3ca8365c90bb 100644
+--- a/Telegram/SourceFiles/iv/iv_instance.cpp
++++ b/Telegram/SourceFiles/iv/iv_instance.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "iv/iv_instance.h"
++#include "tele/tele_tor.h"
+ 
+ #include "api/api_news_feed.h"
+ #include "apiwrap.h"
+@@ -1197,6 +1198,9 @@ void Instance::openWithIvPreferred(
+ void Instance::showTonSite(
+ 		const QString &uri,
+ 		QVariant context) {
++	if (Tele::BlockForTor()) {
++		return;
++	}
+ 	if (const auto gateway = Tele::TonSiteGatewayUrl(uri)
+ 		; !gateway.isEmpty()) {
+ 		File::OpenUrl(gateway);
+diff --git a/Telegram/SourceFiles/iv/markdown/iv_markdown_view.cpp b/Telegram/SourceFiles/iv/markdown/iv_markdown_view.cpp
+index e059f169c1eea60e064c885161f12654b6eac548..495c2d20f5891082109b494bcd62bfa60447ab93 100644
+--- a/Telegram/SourceFiles/iv/markdown/iv_markdown_view.cpp
++++ b/Telegram/SourceFiles/iv/markdown/iv_markdown_view.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "iv/markdown/iv_markdown_view.h"
++#include "tele/tele_tor.h"
+ 
+ #include "base/platform/base_platform_info.h"
+ #include "base/algorithm.h"
+@@ -612,6 +613,9 @@ void MarkdownPreviewRoot::showFootnote(
+ }
+ 
+ bool MarkdownPreviewRoot::showEmbed(const MediaActivation &activation) {
++	if (Tele::BlockForTor()) {
++		return true;
++	}
+ 	if (activation.kind != MediaActivationKind::Embed
+ 		|| !activation.embed
+ 		|| !activation.placeholderId) {
+diff --git a/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp b/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
+index d03bbd73b506bf89f2de6e0fa91f2587a6c275ac..ab0585c8940fff98c9aedf9cbc53c0bccf55e4f8 100644
+--- a/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
++++ b/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
+@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "media/view/media_view_overlay_widget.h"
+ #include "tele/tele_volumes.h"
++#include "tele/tele_tor.h"
+ 
+ #include "api/api_attached_stickers.h"
+ #include "api/api_peer_photo.h"
+@@ -4889,6 +4890,8 @@ void OverlayWidget::show(OpenRequest request) {
+ 	const auto story = request.story();
+ 	if (story && Tele::HideStories()) {
+ 		return;
++	} else if ((story ? story->call() : request.call()) && Tele::BlockForTor()) {
++		return;
+ 	} else if (story && !Tele::LiveStoryAllowed(
+ 			isHidden() ? nullptr : uiShow(),
+ 			request.controller(),
+@@ -5306,6 +5309,9 @@ void OverlayWidget::displayDocument(
+ void OverlayWidget::displayVideoStream(
+ 		const std::shared_ptr<Data::GroupCall> &call,
+ 		anim::activation activation) {
++	if (Tele::TorEnabled()) {
++		return close();
++	}
+ 	if (_stories && Tele::SkipLiveStory(
+ 			_stories->story(),
+ 			_stories->uiShow(),
+diff --git a/Telegram/SourceFiles/mtproto/session.cpp b/Telegram/SourceFiles/mtproto/session.cpp
+index 9034c8f3be74fef43f1b7bfc0b0c16086bb01a8c..eced50a8206148147932c8ed1cbfff592d904557 100644
+--- a/Telegram/SourceFiles/mtproto/session.cpp
++++ b/Telegram/SourceFiles/mtproto/session.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "tele/tele_sealed_search_gate.h"
++#include "tele/tele_tor.h"
+ #include "mtproto/session.h"
+ 
+ #include "mtproto/details/mtproto_dcenter.h"
+@@ -250,14 +251,14 @@ void Session::restart() {
+ 
+ void Session::refreshOptions() {
+ 	const auto &settings = Core::App().settings().proxy();
+-	const auto &proxy = settings.selected();
+-	const auto isEnabled = settings.isEnabled();
++	const auto &proxy = Tele::TorEnabled() ? Tele::TorProxy() : settings.selected();
++	const auto isEnabled = Tele::TorEnabled() || settings.isEnabled();
+ 	const auto proxyType = (isEnabled ? proxy.type : ProxyData::Type::None);
+ 	const auto useTcp = (proxyType != ProxyData::Type::Http);
+ 	const auto useHttp = (proxyType != ProxyData::Type::Mtproto)
+ 		&& (proxyType != ProxyData::Type::Web);
+ 	const auto useIPv4 = true;
+-	const auto useIPv6 = settings.tryIPv6();
++	const auto useIPv6 = !Tele::TorEnabled() && settings.tryIPv6();
+ 	_data->setOptions(SessionOptions(
+ 		_instance->systemLangCode(),
+ 		_instance->cloudLangCode(),
+diff --git a/Telegram/SourceFiles/payments/payments_checkout_process.cpp b/Telegram/SourceFiles/payments/payments_checkout_process.cpp
+index c1ec70c79f8f33da5b7376c159832c724d122441..c469b94bfe53b1142d282471e2b60b35929cdbde 100644
+--- a/Telegram/SourceFiles/payments/payments_checkout_process.cpp
++++ b/Telegram/SourceFiles/payments/payments_checkout_process.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "payments/payments_checkout_process.h"
++#include "tele/tele_tor.h"
+ 
+ #include "api/api_cloud_password.h"
+ #include "apiwrap.h"
+@@ -438,6 +439,10 @@ void CheckoutProcess::handleFormUpdate(const FormUpdate &update) {
+ 			rpl::single(_form->invoice().provider));
+ 		_sendFormFailed = false;
+ 		_sendFormPending = true;
++		if (Tele::BlockForTor()) {
++			close();
++			return;
++		}
+ 		if (!_panel->showWebview(
+ 				data.url,
+ 				Ui::WebviewMode::Verification,
+diff --git a/Telegram/SourceFiles/payments/ui/payments_panel.cpp b/Telegram/SourceFiles/payments/ui/payments_panel.cpp
+index 35d75547a497d90f3e2bd06e54b3f143d784b446..abd37b3e468b513d7d7d62cd95446ce4855f38bf 100644
+--- a/Telegram/SourceFiles/payments/ui/payments_panel.cpp
++++ b/Telegram/SourceFiles/payments/ui/payments_panel.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "payments/ui/payments_panel.h"
++#include "tele/tele_tor.h"
+ 
+ #include "lang/lang_keys.h"
+ #include "payments/ui/payments_edit_card.h"
+@@ -449,6 +450,9 @@ void Panel::showEditCardByUrl(
+ 		const QString &url,
+ 		const QString &provider,
+ 		bool canSaveInformation) {
++	if (Tele::BlockForTor()) {
++		return;
++	}
+ 	auto bottomText = canSaveInformation
+ 		? rpl::producer<QString>()
+ 		: tr::lng_payments_processed_by(lt_provider, rpl::single(provider));
+diff --git a/Telegram/SourceFiles/settings/sections/settings_advanced.cpp b/Telegram/SourceFiles/settings/sections/settings_advanced.cpp
+index 996461ca20ee67c594fe998e0e13e6183083db2f..f6967906ef8d0ecbe3dfb4027e1e3efbedd209eb 100644
+--- a/Telegram/SourceFiles/settings/sections/settings_advanced.cpp
++++ b/Telegram/SourceFiles/settings/sections/settings_advanced.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "settings/sections/settings_advanced.h"
++#include "tele/tele_tor.h"
+ 
+ #include "api/api_global_privacy.h"
+ #include "apiwrap.h"
+@@ -107,6 +108,7 @@ void BuildDataStorageSection(SectionBuilder &builder) {
+ 	});
+ 
+ 	const auto connectionType = [=] {
++		if (Tele::TorEnabled()) return Tele::TorStatus();
+ 		const auto transport = account->mtp().dctransport();
+ 		if (!Core::App().settings().proxy().isEnabled()) {
+ 			return transport.isEmpty()
+@@ -1438,6 +1440,7 @@ void SetupConnectionType(
+ 		not_null<::Main::Account*> account,
+ 		not_null<Ui::VerticalLayout*> container) {
+ 	const auto connectionType = [=] {
++		if (Tele::TorEnabled()) return Tele::TorStatus();
+ 		const auto transport = account->mtp().dctransport();
+ 		if (!Core::App().settings().proxy().isEnabled()) {
+ 			return transport.isEmpty()
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index f724b13a2771b247d7bdd22186ffcc5dce2e830e..8baea4bfd658a5de07b101f712ca158bef4a9466 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -1,4 +1,5 @@
+ #include "settings/settings_tele.h"
++#include "tele/tele_tor_box.h"
+ 
+ #include "base/event_filter.h"
+ #include "base/options.h"
+@@ -4068,6 +4069,17 @@ void FillPrivacy(SectionBuilder &builder) {
+ 		builder,
+ 		::Tele::kOptionRequireMessageProxy,
+ 		{ u"dns"_q, u"direct"_q, u"connection"_q, u"ip"_q });
++	if (::Tele::TorSupported()) {
++		const auto controller = builder.controller();
++		AddButton(builder, {
++			.id = QString::fromLatin1(::Tele::kOptionTor),
++			.title = rpl::single(::Tele::Lower(u"Use Tor"_q)),
++			.st = &st::settingsButtonNoIcon,
++			.label = ::Tele::TorStatusValue(),
++			.onClick = [=] { controller->show(Box(::Tele::TorBox)); },
++			.keywords = { QStringLiteral("Tor"), u"proxy"_q, u"SOCKS5"_q },
++		});
++	}
+ 	AddGroupDivider(builder);
+ 	AddGroupTitle(builder, u"Statistics"_q);
+ 	AddOptionToggle(
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_groupcalls.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_groupcalls.cpp
+index 8b953a2d41aad15c5d10b1fa49df9d8896628154..6178f0016e929a9ea7962a05f58837b26df866d8 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_groupcalls.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_groupcalls.cpp
+@@ -18,6 +18,7 @@
+ #include "tele/scripting/tele_script_native.h"
+ #include "tele/scripting/tele_script_tl.h"
+ #include "tele/tele_lowercase.h"
++#include "tele/tele_tor.h"
+ #include "window/window_session_controller.h"
+ 
+ #include <array>
+@@ -901,6 +902,10 @@ void StartJoin(
+ 		not_null<PeerData*> peer,
+ 		PeerData *joinAs,
+ 		bool muted) {
++	if (TorEnabled()) {
++		Reject(pending, "unsupported", Lower(u"Unavailable"_q));
++		return;
++	}
+ 	const auto session = &peer->session();
+ 	const auto name = peer->name();
+ 	FindCall(peer, [=](Data::GroupCall *real) {
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_instance.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_instance.cpp
+index 08b09f8b08e1ae88ac33a4ffe086929e0e013063..1d378e4205520e5b23b300c3aa9c6df72cf0c269 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_instance.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_instance.cpp
+@@ -1,5 +1,6 @@
+ #include "tele/scripting/tele_script_instance.h"
+ #include "tele/tele_sealed_send.h"
++#include "tele/tele_tor.h"
+ 
+ #include "tele/scripting/tele_script_local.h"
+ #include "tele/scripting/tele_script_messages.h"
+@@ -6591,6 +6592,12 @@ JSValue Instance::NativeSystem(
+ 		if (!user) {
+ 			return JS_ThrowTypeError(ctx, "tg.calls.start needs a user");
+ 		}
++		if (TorEnabled()) {
++			return JS_ThrowInternalError(
++				ctx,
++				"%s",
++				Lower(u"Unavailable"_q).toUtf8().constData());
++		}
+ 		const auto video = (argc > 1) && JS_ToBool(ctx, argv[1]);
+ 		crl::on_main(session, [=] {
+ 			Core::App().calls().startOutgoingCall(user, { .video = video });
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_webview.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_webview.cpp
+index e0ea2d6c50adb34a54996eba64c5cd2299664654..ceea50cf50fa6198f4d76964e99615fc0992551c 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_webview.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_webview.cpp
+@@ -1,4 +1,6 @@
+ #include "tele/scripting/tele_script_webview.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_tor.h"
+ 
+ #include "base/event_filter.h"
+ #include "base/invoke_queued.h"
+@@ -679,6 +681,9 @@ void Panel::closed() {
+ }
+ 
+ JSValue Open(JSContext *ctx, int argc, JSValueConst *argv) {
++	if (TorEnabled()) {
++		return ThrowTeleError(ctx, "unsupported", Lower(u"Unavailable"_q));
++	}
+ 	if (argc < 2 || !JS_IsObject(argv[0]) || !JS_IsFunction(ctx, argv[1])) {
+ 		return JS_ThrowTypeError(
+ 			ctx,
+diff --git a/Telegram/SourceFiles/tele/tele_ghost.cpp b/Telegram/SourceFiles/tele/tele_ghost.cpp
+index 76253a21a60ca5a5f86e0041217630a037aa9f33..e93c2863177c01d6ab8bdc60a785e926155d8a99 100644
+--- a/Telegram/SourceFiles/tele/tele_ghost.cpp
++++ b/Telegram/SourceFiles/tele/tele_ghost.cpp
+@@ -243,7 +243,7 @@ void MarkReadTill(not_null<HistoryItem*> item) {
+ }
+ 
+ [[nodiscard]] TimeId ScheduleDelay() {
+-	return Core::App().settings().proxy().isEnabled()
++	return (TorEnabled() || Core::App().settings().proxy().isEnabled())
+ 		? kScheduleProxyDelay
+ 		: kScheduleDelay;
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_message_proxy.cpp b/Telegram/SourceFiles/tele/tele_message_proxy.cpp
+index ab26fecb2591bfede15bbe6e747c4381579ffb8a..eeb7adcd197e614c5a1a050fc8cbd3dd2fc22331 100644
+--- a/Telegram/SourceFiles/tele/tele_message_proxy.cpp
++++ b/Telegram/SourceFiles/tele/tele_message_proxy.cpp
+@@ -4,12 +4,14 @@
+ #include "core/core_settings.h"
+ #include "mtproto/mtproto_proxy_data.h"
+ #include "tele/tele_options.h"
++#include "tele/tele_tor.h"
+ 
+ #include <QtNetwork/QHostAddress>
+ 
+ namespace Tele {
+ 
+ bool AllowMessageProxy(const MTP::ProxyData &proxy) {
++	if (TorEnabled()) return MatchesTorProxy(proxy);
+ 	if (!RequireMessageProxy()) {
+ 		return true;
+ 	}
+@@ -27,6 +29,7 @@ bool AllowMessageProxy(const MTP::ProxyData &proxy) {
+ }
+ 
+ bool AllowMessageProxyCheck(const MTP::ProxyData &proxy) {
++	if (TorEnabled()) return false;
+ 	if (!RequireMessageProxy()) {
+ 		return true;
+ 	}
+diff --git a/Telegram/SourceFiles/tele/tele_mtp_console.cpp b/Telegram/SourceFiles/tele/tele_mtp_console.cpp
+index eb4b3d65b8ead063738d8beb5a8cba55313f7cd8..e66af3aecd1a5ea0aefc76e0732b348058e9c5a3 100644
+--- a/Telegram/SourceFiles/tele/tele_mtp_console.cpp
++++ b/Telegram/SourceFiles/tele/tele_mtp_console.cpp
+@@ -1,4 +1,5 @@
+ #include "tele/tele_mtp_console.h"
++#include "tele/tele_tor.h"
+ 
+ #include "base/event_filter.h"
+ #include "base/invoke_queued.h"
+@@ -482,6 +483,9 @@ void Console::updateStyles() {
+ } // namespace
+ 
+ void ShowMtpConsole(std::shared_ptr<Main::SessionShow> show) {
++	if (BlockForTor()) {
++		return;
++	}
+ 	const auto session = &show->session();
+ 	if (Instance && Instance->session() == session) {
+ 		Instance->activate();
+diff --git a/Telegram/SourceFiles/tele/tele_mtp_inspector.cpp b/Telegram/SourceFiles/tele/tele_mtp_inspector.cpp
+index 7b653d7f9f95a08ab1f977cce5f0dcc347cb845d..568297c1b8ee0813951d639cc353f543b65c70a9 100644
+--- a/Telegram/SourceFiles/tele/tele_mtp_inspector.cpp
++++ b/Telegram/SourceFiles/tele/tele_mtp_inspector.cpp
+@@ -1,4 +1,5 @@
+ #include "tele/tele_mtp_inspector.h"
++#include "tele/tele_tor.h"
+ 
+ #include "base/invoke_queued.h"
+ #include "base/qt_signal_producer.h"
+@@ -512,6 +513,9 @@ bool MinimizeActiveMtpPanel() {
+ void ShowMtpInspector(
+ 		std::shared_ptr<Main::SessionShow> show,
+ 		const QString &query) {
++	if (BlockForTor()) {
++		return;
++	}
+ 	if (Instance) {
+ 		if (!query.isEmpty()) {
+ 			Instance->setQuery(query);
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index eaa5c4a5016a7f57733a9ef602098b9533a5b2c0..a53fc79380dc00480e9c4030ac73b6bcd3cd4859 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -10,6 +10,7 @@ const char kOptionInvisibleStories[] = "tele-invisible-stories";
+ const char kOptionReduceConnectionDetails[] = "tele-reduce-connection-details";
+ const char kOptionHideSystemVersion[] = "tele-hide-system-version";
+ const char kOptionRelayPrivateCalls[] = "tele-relay-private-calls";
++const char kOptionTor[] = "tele-tor";
+ const char kOptionRequireMessageProxy[] = "tele-require-message-proxy";
+ const char kOptionNoReadMetrics[] = "tele-no-read-metrics";
+ const char kOptionHideBotPreviews[] = "tele-hide-bot-previews";
+@@ -351,6 +352,13 @@ base::options::toggle RelayPrivateCallsOption({
+ 	.description = "New calls will fail if no relay is available.",
+ });
+ 
++base::options::toggle TorOption({
++	.id = kOptionTor,
++	.name = "Use Tor",
++	.description = "Calls and web apps are blocked while Tor is on.",
++	.restartRequired = true,
++});
++
+ base::options::toggle RequireMessageProxyOption({
+ 	.id = kOptionRequireMessageProxy,
+ 	.name = "Require a proxy for Telegram messages",
+@@ -2251,8 +2259,13 @@ bool RelayPrivateCalls() {
+ 	return RelayPrivateCallsOption.value();
+ }
+ 
++bool TorEnabled() {
++	static const auto result = TorOption.value();
++	return result;
++}
++
+ bool RequireMessageProxy() {
+-	static const auto result = RequireMessageProxyOption.value();
++	static const auto result = TorEnabled() || RequireMessageProxyOption.value();
+ 	return result;
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index 0304ee76d85292fac72fda1a397246b9caadc31c..37756d7524a972ac53cb6186f967c5164f0551fd 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -7,6 +7,7 @@ extern const char kOptionInvisibleStories[];
+ extern const char kOptionReduceConnectionDetails[];
+ extern const char kOptionHideSystemVersion[];
+ extern const char kOptionRelayPrivateCalls[];
++extern const char kOptionTor[];
+ extern const char kOptionRequireMessageProxy[];
+ extern const char kOptionNoReadMetrics[];
+ extern const char kOptionHideBotPreviews[];
+@@ -317,6 +318,7 @@ extern const char kOptionRemoveMyMessages[];
+ [[nodiscard]] bool ReduceConnectionDetails();
+ [[nodiscard]] bool HideSystemVersion();
+ [[nodiscard]] bool RelayPrivateCalls();
++[[nodiscard]] bool TorEnabled();
+ [[nodiscard]] bool RequireMessageProxy();
+ [[nodiscard]] bool NoReadMetrics();
+ [[nodiscard]] bool HideBotPreviews();
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 3bba21f38f1e7302def707df9e2b2e5e0cb360ae..bfd40288baa546168043ae1eac99b0bcac64ec06 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -120,6 +120,7 @@ struct Spec {
+ 		Toggle(kOptionHideSystemVersion),
+ 		Toggle(kOptionRelayPrivateCalls),
+ 		Toggle(kOptionRequireMessageProxy),
++		Internal(kOptionTor),
+ 		Toggle(kOptionNoReadMetrics),
+ 		Toggle(kOptionHideBotPreviews),
+ 		Toggle(kOptionGhost),
+diff --git a/Telegram/SourceFiles/tele/tele_tor.cpp b/Telegram/SourceFiles/tele/tele_tor.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..894eb554b46796dfac398000c91a328b310e823e
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_tor.cpp
+@@ -0,0 +1,310 @@
++#include "tele/tele_tor.h"
++
++#include "core/application.h"
++#include "core/core_settings.h"
++#include "mtproto/mtproto_proxy_data.h"
++#include "settings.h"
++#include "tele/tele_launch_flags.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_options.h"
++#include "tele/tele_tor_bundle.h"
++#include "tele/tele_tor_control.h"
++#include "webview/webview_embed.h"
++#include "window/window_controller.h"
++
++#include <QtCore/QCoreApplication>
++#include <QtCore/QDir>
++#include <QtCore/QFile>
++#include <QtCore/QPointer>
++#include <QtCore/QProcess>
++#include <QtCore/QTemporaryDir>
++#include <QtCore/QTimer>
++#include <QtNetwork/QTcpSocket>
++#include <QtNetwork/QNetworkProxy>
++#include <atomic>
++
++namespace Tele {
++namespace {
++
++std::atomic<int> Port = 0;
++
++enum class Phase {
++	Starting,
++	Challenge,
++	Authenticating,
++	Connecting,
++	Ready,
++	Stopped,
++};
++
++QString Home() {
++	return cWorkingDir() + u"tdata/qt-tor"_q;
++}
++
++QByteArray ReadLimited(const QString &path, int limit) {
++	auto file = QFile(path);
++	if (!file.open(QIODevice::ReadOnly) || file.size() > limit) return {};
++	return file.read(limit);
++}
++
++class Client final : public QObject {
++public:
++	~Client() override {
++		_process.disconnect(this);
++		_control.disconnect(this);
++		stop();
++		if (_process.state() != QProcess::NotRunning) _process.waitForFinished(2000);
++	}
++
++	void start() {
++		if (OfflineForLaunch() || TorBundleUrl().isEmpty()
++			|| cWorkingDir().isEmpty() || !QDir().mkpath(Home())) {
++			stop();
++			return;
++		}
++		const auto path = TorArchivePath();
++		auto dir = std::make_shared<QTemporaryDir>(Home() + u"/run-XXXXXX"_q);
++		if (!dir->isValid()) {
++			stop();
++			return;
++		}
++		_directory = dir;
++		const auto weak = QPointer<Client>(this);
++		crl::async([=] {
++			const auto valid = ExtractTorBundle(ReadLimited(path, 48 * 1024 * 1024), dir->path());
++			crl::on_main([=] {
++				if (!weak || Core::Quitting()) return;
++				if (valid) weak->launch();
++				else weak->failed();
++			});
++		});
++	}
++
++	Phase phase() const {
++		return _phase;
++	}
++
++private:
++	void notify() {
++		if (Core::Quitting()) return;
++		const auto &settings = Core::App().settings().proxy();
++		Core::App().setCurrentProxy(settings.selected(), settings.settings());
++	}
++
++	void stop() {
++		if (_phase == Phase::Stopped) return;
++		_phase = Phase::Stopped;
++		Port.store(0);
++		_poll.stop();
++		_deadline.stop();
++		_control.abort();
++		if (_process.state() != QProcess::NotRunning) {
++			_process.kill();
++		}
++	}
++
++	void failed() {
++		if (_phase == Phase::Stopped) return;
++		stop();
++		notify();
++	}
++
++	void launch() {
++		if (OfflineForLaunch() || _phase != Phase::Starting) return;
++		const auto base = _directory->path();
++		const auto empty = base + u"/empty"_q;
++		auto config = QFile(empty);
++		if (!config.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
++			failed();
++			return;
++		}
++		config.close();
++		const auto state = Home() + u"/state"_q;
++		const auto info = QFileInfo(state);
++		if (info.isSymLink() || info.isJunction()) {
++			failed();
++			return;
++		}
++		_process.setProgram(TorBundleProgram(base));
++		_process.setWorkingDirectory(base);
++		_process.setArguments({
++			u"--defaults-torrc"_q, empty, u"-f"_q, empty,
++			u"--DataDirectory"_q, state,
++			u"--ClientOnly"_q, u"1"_q,
++			u"--DisableNetwork"_q, u"1"_q,
++			u"--SocksPort"_q, u"127.0.0.1:auto"_q,
++			u"--ControlPort"_q, u"127.0.0.1:auto"_q,
++			u"--ControlPortWriteToFile"_q, base + u"/control"_q,
++			u"--CookieAuthentication"_q, u"1"_q,
++			u"--CookieAuthFile"_q, base + u"/cookie"_q,
++			u"--__OwningControllerProcess"_q, QString::number(QCoreApplication::applicationPid()),
++			u"--AvoidDiskWrites"_q, u"1"_q,
++			u"--SafeLogging"_q, u"1"_q,
++			u"--Log"_q, QStringLiteral("err stderr"),
++		});
++		auto env = QProcessEnvironment();
++#ifdef Q_OS_WIN
++		env.insert(QStringLiteral("SystemRoot"), qEnvironmentVariable("SystemRoot"));
++		env.insert(u"WINDIR"_q, qEnvironmentVariable("WINDIR"));
++		env.insert(u"APPDATA"_q, base);
++		env.insert(u"LOCALAPPDATA"_q, base);
++		env.insert(u"USERPROFILE"_q, base);
++		env.insert(u"TEMP"_q, base);
++		env.insert(u"TMP"_q, base);
++#else
++		env.insert(u"LD_LIBRARY_PATH"_q, base + u"/tor"_q);
++		env.insert(u"HOME"_q, base);
++#endif
++		_process.setProcessEnvironment(env);
++		_process.setStandardInputFile(QProcess::nullDevice());
++		_process.setStandardOutputFile(QProcess::nullDevice());
++		_process.setStandardErrorFile(QProcess::nullDevice());
++		connect(&_process, &QProcess::errorOccurred, this, [=] { failed(); });
++		connect(&_process, &QProcess::finished, this, [=] { failed(); });
++		_control.setProxy(QNetworkProxy(QNetworkProxy::NoProxy));
++		_control.setReadBufferSize(8193);
++		connect(&_control, &QTcpSocket::errorOccurred, this, [=] { failed(); });
++		connect(&_control, &QTcpSocket::disconnected, this, [=] { failed(); });
++		connect(&_control, &QTcpSocket::connected, this, [=] {
++			const auto request = _auth.begin(ReadLimited(base + u"/cookie"_q, 32));
++			if (request.isEmpty() || _control.write(request) != request.size()) failed();
++		});
++		connect(&_control, &QTcpSocket::readyRead, this, [=] { receive(); });
++		connect(&_deadline, &QTimer::timeout, this, [=] { failed(); });
++		connect(&_poll, &QTimer::timeout, this, [=] {
++			if (_phase == Phase::Starting) {
++				const auto line = ReadLimited(base + u"/control"_q, 128);
++				if (!line.endsWith('\n') || !line.startsWith("PORT=")
++					|| !QFileInfo::exists(base + u"/cookie"_q)) return;
++				const auto port = TorControl::LocalPort(line.mid(5).trimmed());
++				if (!port) {
++					failed();
++					return;
++				}
++				_phase = Phase::Challenge;
++				_poll.stop();
++				_control.connectToHost(QHostAddress::LocalHost, port);
++			} else if (_phase == Phase::Connecting) {
++				query();
++			}
++		});
++		_process.start();
++		_poll.start(150);
++		_deadline.start(30000);
++	}
++
++	void query() {
++		_poll.stop();
++		_control.write("GETINFO process/pid net/listeners/socks status/bootstrap-phase\r\n");
++	}
++
++	void receive() {
++		if (_phase == Phase::Stopped) return;
++		_buffer += _control.readAll();
++		if (_buffer.size() > 8192 || (!_buffer.isEmpty() && !_buffer.startsWith('2'))) {
++			failed();
++			return;
++		}
++		if (!_buffer.endsWith("\r\n")) return;
++		if (_phase == Phase::Challenge) {
++			const auto auth = _auth.authenticate(_buffer);
++			_buffer.clear();
++			if (auth.isEmpty() || OfflineForLaunch()) {
++				failed();
++				return;
++			}
++			_phase = Phase::Authenticating;
++			_control.write(auth + "SETCONF DisableNetwork=0\r\n");
++		} else if (_phase == Phase::Authenticating) {
++			if (_buffer.count('\n') < 3) return;
++			if (_buffer != "250 OK\r\n250 OK\r\n250 OK\r\n") {
++				failed();
++				return;
++			}
++			_buffer.clear();
++			_phase = Phase::Connecting;
++			_deadline.start(180000);
++			query();
++		} else if (_phase == Phase::Connecting && _buffer.endsWith("250 OK\r\n")) {
++			const auto port = TorControl::ReadyPort(_buffer, _process.processId());
++			_buffer.clear();
++			if (!port) {
++				_poll.start(1000);
++				return;
++			}
++			_deadline.stop();
++			_phase = Phase::Ready;
++			Port.store(port);
++			notify();
++		}
++	}
++
++	std::shared_ptr<QTemporaryDir> _directory;
++	QProcess _process;
++	QTcpSocket _control;
++	QTimer _poll;
++	QTimer _deadline;
++	TorControl _auth;
++	QByteArray _buffer;
++	Phase _phase = Phase::Starting;
++};
++
++std::unique_ptr<Client> Active;
++
++}
++
++QString TorArchivePath() {
++	return Home() + u'/' + TorBundleUrl().section(u'/', -1);
++}
++
++void StartTor() {
++	if (!TorEnabled()) return;
++	Webview::BlockEmbeddedViews();
++	Active = std::make_unique<Client>();
++	Active->start();
++}
++
++void StopTor() {
++	Active.reset();
++}
++
++MTP::ProxyData TorProxy() {
++	const auto port = Port.load();
++	return {
++		.type = MTP::ProxyData::Type::Socks5,
++		.host = u"127.0.0.1"_q,
++		.port = uint32(port ? port : 1),
++	};
++}
++
++bool MatchesTorProxy(const MTP::ProxyData &proxy) {
++	const auto port = Port.load();
++	return port && proxy.type == MTP::ProxyData::Type::Socks5
++		&& proxy.host == u"127.0.0.1"_q && proxy.port == uint32(port)
++		&& proxy.user.isEmpty() && proxy.password.isEmpty()
++		&& proxy.resolvedIPs.empty();
++}
++
++QString TorStatus() {
++	if (!TorEnabled()) return Lower(u"Off"_q);
++	if (OfflineForLaunch()) return Lower(u"Offline"_q);
++	switch (Active ? Active->phase() : Phase::Stopped) {
++	case Phase::Starting:
++	case Phase::Challenge:
++	case Phase::Authenticating:
++	case Phase::Connecting: return Lower(u"Connecting"_q);
++	case Phase::Ready: return Lower(u"Tor is ready"_q);
++	case Phase::Stopped: return Lower(u"Unavailable"_q);
++	}
++	return {};
++}
++
++bool BlockForTor() {
++	if (!TorEnabled()) return false;
++	if (const auto window = Core::App().activeWindow()) {
++		window->showToast(Lower(u"Unavailable while Tor is on."_q));
++	}
++	return true;
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_tor.h b/Telegram/SourceFiles/tele/tele_tor.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..d562aa068218143c5a579abd775193dd01e5db2a
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_tor.h
+@@ -0,0 +1,20 @@
++#pragma once
++
++#include <QtCore/QString>
++
++namespace MTP {
++struct ProxyData;
++}
++
++namespace Tele {
++
++[[nodiscard]] bool TorEnabled();
++[[nodiscard]] bool BlockForTor();
++[[nodiscard]] MTP::ProxyData TorProxy();
++[[nodiscard]] bool MatchesTorProxy(const MTP::ProxyData &proxy);
++[[nodiscard]] QString TorStatus();
++[[nodiscard]] QString TorArchivePath();
++void StartTor();
++void StopTor();
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_tor_box.cpp b/Telegram/SourceFiles/tele/tele_tor_box.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..fe499ec0d0eefc9e45c32bac296055fe1c49bc20
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_tor_box.cpp
+@@ -0,0 +1,258 @@
++#include "tele/tele_tor_box.h"
++
++#include "base/options.h"
++#include "core/application.h"
++#include "core/core_settings.h"
++#include "core/file_utilities.h"
++#include "settings.h"
++#include "settings/settings_common.h"
++#include "tele/tele_launch_flags.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_message_proxy.h"
++#include "tele/tele_options.h"
++#include "tele/tele_tor_bundle.h"
++#include "ui/layers/generic_box.h"
++#include "ui/layers/show.h"
++#include "ui/widgets/buttons.h"
++#include "ui/widgets/labels.h"
++#include "ui/wrap/vertical_layout.h"
++#include "styles/style_boxes.h"
++#include "styles/style_layers.h"
++#include "styles/style_menu_icons.h"
++#include "styles/style_settings.h"
++
++#include <QtCore/QDir>
++#include <QtCore/QFile>
++#include <QtCore/QJsonDocument>
++#include <QtCore/QJsonObject>
++#include <QtCore/QPointer>
++#include <QtCore/QSaveFile>
++#include <QtCore/QTemporaryDir>
++#include <QtNetwork/QNetworkAccessManager>
++#include <QtNetwork/QNetworkReply>
++
++namespace Tele {
++namespace {
++
++constexpr auto kLimit = 48 * 1024 * 1024;
++
++struct Install {
++	bool busy = false;
++	bool closed = false;
++	QByteArray bytes;
++	QPointer<QNetworkReply> reply;
++};
++
++void Apply(not_null<Ui::GenericBox*> box, bool enabled) {
++	auto &option = base::options::lookup<bool>(kOptionTor);
++	if (Core::Quitting()) return;
++	const auto previous = option.value();
++	option.set(enabled);
++	base::options::flush();
++	auto file = QFile(cWorkingDir() + u"tdata/experimental_options.json"_q);
++	const auto present = file.exists();
++	const auto doc = file.open(QIODevice::ReadOnly)
++		? QJsonDocument::fromJson(file.readAll())
++		: QJsonDocument();
++	const auto saved = doc.object().value(QString::fromLatin1(kOptionTor)).toBool();
++	file.close();
++	if (enabled != saved || (present && !doc.isObject())) {
++		option.set(previous);
++		base::options::flush();
++		box->uiShow()->showToast(Lower(u"Could not save proxy settings."_q));
++		return;
++	}
++	box->closeBox();
++	Core::Restart();
++}
++
++bool CanDownload() {
++	if (OfflineForLaunch() || TorEnabled() || TorBundleUrl().isEmpty()) return false;
++	const auto &proxy = Core::App().settings().proxy();
++	return !RequireMessageProxy()
++		|| (proxy.isEnabled() && !proxy.isMtprotoOnly()
++			&& AllowMessageProxy(proxy.selected()));
++}
++
++void InstallBox(not_null<Ui::GenericBox*> box, QString fromFile, bool download) {
++	box->setTitle(rpl::single(Lower(u"Use Tor"_q)));
++	const auto label = box->addRow(object_ptr<Ui::FlatLabel>(box,
++		download ? Lower(u"Downloading Tor…"_q) : Lower(u"Checking Tor…"_q),
++		st::boxLabel), style::al_justify);
++	const auto state = std::make_shared<Install>();
++	const auto weak = QPointer<Ui::GenericBox>(box.get());
++	const auto fail = [=] {
++		if (!weak || state->closed) return;
++		weak->showLoading(false);
++		label->setText(Lower(u"Tor setup failed."_q) + u" "_q
++			+ Lower(u"Check the connection or choose the official bundle."_q));
++	};
++	box->boxClosing() | rpl::on_next([=] {
++		state->closed = true;
++		if (state->reply) state->reply->abort();
++	}, box->lifetime());
++	box->addButton(rpl::single(Lower(u"Cancel"_q)), [=] { box->closeBox(); });
++	box->showLoading(true);
++	const auto check = [=](QByteArray bytes) {
++		if (state->closed || state->busy) return;
++		state->busy = true;
++		const auto path = TorArchivePath();
++		const auto save = download || path != fromFile;
++		label->setText(Lower(u"Checking Tor…"_q));
++		crl::async([=] {
++			auto content = bytes;
++			if (!download) {
++				auto file = QFile(fromFile);
++				if (file.open(QIODevice::ReadOnly) && file.size() <= kLimit) {
++					content = file.read(kLimit);
++				}
++			}
++			auto dir = QTemporaryDir();
++			const auto valid = dir.isValid() && ExtractTorBundle(content, dir.path());
++			crl::on_main([=] {
++				if (!weak || state->closed || Core::Quitting()) return;
++				if (!valid) {
++					fail();
++					return;
++				}
++				if (save) {
++					auto file = QSaveFile(path);
++					const auto folder = QFileInfo(path).dir();
++					if (!folder.mkpath(u"."_q) || QFileInfo(folder.path()).isSymLink()
++						|| QFileInfo(folder.path()).isJunction()
++						|| !file.open(QIODevice::WriteOnly)
++						|| file.write(content) != content.size() || !file.commit()) {
++						fail();
++						return;
++					}
++				}
++				weak->showLoading(false);
++				label->setText(Lower(u"Tor is ready."_q) + u" "_q
++					+ Lower(u"Restart QT to connect."_q));
++				weak->addButton(rpl::single(Lower(u"Restart"_q)), [=] {
++					Apply(weak.data(), true);
++				});
++			});
++		});
++	};
++	if (!download) {
++		check({});
++		return;
++	}
++	if (!CanDownload()) {
++		fail();
++		return;
++	}
++	auto request = QNetworkRequest(QUrl(TorBundleUrl()));
++	request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
++	request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
++	request.setTransferTimeout(60000);
++	const auto manager = new QNetworkAccessManager(box.get());
++	const auto reply = manager->get(request);
++	state->reply = reply;
++	reply->setReadBufferSize(256 * 1024);
++	QObject::connect(reply, &QIODevice::readyRead, box.get(), [=] {
++		if (!CanDownload() || state->bytes.size() + reply->bytesAvailable() > kLimit) {
++			reply->abort();
++			return;
++		}
++		state->bytes += reply->readAll();
++	});
++	QObject::connect(reply, &QNetworkReply::finished, box.get(), [=] {
++		state->reply = nullptr;
++		if (state->closed) return;
++		if (!CanDownload() || reply->error() != QNetworkReply::NoError
++			|| reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200
++			|| state->bytes.size() + reply->bytesAvailable() > kLimit) {
++			fail();
++			return;
++		}
++		state->bytes += reply->readAll();
++		check(std::move(state->bytes));
++	});
++}
++
++void Action(
++		not_null<Ui::GenericBox*> box,
++		const QString &title,
++		const style::icon &icon,
++		Fn<void()> callback) {
++	const auto button = box->addRow(Settings::CreateButtonWithIcon(
++		box, rpl::single(title), st::settingsButton,
++		{ .icon = &icon, .type = Settings::IconType::Simple }
++	), style::margins(), style::al_justify);
++	button->setAllowTextLines(0);
++	button->addClickHandler(std::move(callback));
++}
++
++}
++
++bool TorSupported() {
++	return !TorBundleUrl().isEmpty();
++}
++
++rpl::producer<QString> TorStatusValue() {
++	return Core::App().settings().proxy().connectionTypeValue(
++	) | rpl::map([] { return TorStatus(); });
++}
++
++void TorBox(not_null<Ui::GenericBox*> box) {
++	const auto active = TorEnabled();
++	box->setWidth(st::boxWideWidth);
++	box->setTitle(rpl::single(Lower(u"Use Tor"_q)));
++	if (active) {
++		const auto status = box->addRow(object_ptr<Ui::FlatLabel>(
++			box, TorStatus(), st::boxLabel), style::al_justify);
++		TorStatusValue() | rpl::on_next([=](const QString &text) {
++			status->setText(text);
++		}, status->lifetime());
++	}
++	box->addRow(object_ptr<Ui::FlatLabel>(box,
++		Lower(u"Messages and media use Tor on all accounts."_q) + u"\n"_q
++			+ Lower(u"Calls and web apps are blocked while Tor is on."_q),
++		st::boxLabel), style::al_justify);
++	if (active) {
++		Action(box, Lower(u"Turn off and restart"_q), st::menuIconNetwork, [=] {
++			Apply(box, false);
++		});
++	} else if (CanDownload()) {
++		box->addRow(object_ptr<Ui::FlatLabel>(box,
++			Lower(u"The download connects to torproject.org before Tor starts."_q),
++			st::boxLabel), style::al_justify);
++		Action(box, Lower(u"Download Tor"_q), st::menuIconDownload, [=] {
++			box->uiShow()->show(Box(InstallBox, QString(), true));
++		});
++	}
++	if (!OfflineForLaunch() && TorSupported()) {
++		if (QFileInfo::exists(TorArchivePath())) {
++			Action(box, active ? Lower(u"Retry connection"_q) : Lower(u"Use saved bundle"_q),
++				st::menuIconRestartBot, [=] {
++					box->uiShow()->show(Box(InstallBox, TorArchivePath(), false));
++				});
++		}
++		Action(box, Lower(u"Choose Tor Expert Bundle"_q), st::menuIconShowInFolder, [=] {
++			FileDialog::GetOpenPath(box.get(), Lower(u"Choose Tor Expert Bundle"_q),
++				Lower(u"Tor Expert Bundle"_q) + QStringLiteral(" (*.tar.gz)"), crl::guard(box, [=](FileDialog::OpenResult &&result) {
++					if (!result.paths.isEmpty()) {
++						box->uiShow()->show(Box(InstallBox, result.paths.front(), false));
++					}
++				}));
++		});
++	} else {
++		box->addRow(object_ptr<Ui::FlatLabel>(box,
++			Lower(u"Tor is unavailable for this launch."_q), st::boxLabel), style::al_justify);
++	}
++	box->addButton(rpl::single(Lower(u"Close"_q)), [=] { box->closeBox(); });
++}
++
++void AddTorProxyRow(not_null<Ui::VerticalLayout*> inner, std::shared_ptr<Ui::Show> show) {
++	if (!TorSupported()) return;
++	const auto button = Settings::AddButtonWithLabel(inner,
++		rpl::single(Lower(u"Use Tor"_q)), TorStatusValue(), st::settingsButton,
++		{ &st::menuIconNetwork });
++	button->addClickHandler([=] {
++		show->show(Box(TorBox));
++	});
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_tor_box.h b/Telegram/SourceFiles/tele/tele_tor_box.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..35097ecf1124189be6e185f578ad4d470d98262c
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_tor_box.h
+@@ -0,0 +1,21 @@
++#pragma once
++
++#include "tele/tele_tor.h"
++
++#include <rpl/producer.h>
++#include <memory>
++
++namespace Ui {
++class GenericBox;
++class VerticalLayout;
++class Show;
++}
++
++namespace Tele {
++
++[[nodiscard]] bool TorSupported();
++[[nodiscard]] rpl::producer<QString> TorStatusValue();
++void TorBox(not_null<Ui::GenericBox*> box);
++void AddTorProxyRow(not_null<Ui::VerticalLayout*> inner, std::shared_ptr<Ui::Show> show);
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_tor_bundle.cpp b/Telegram/SourceFiles/tele/tele_tor_bundle.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..9795e47458fa6bf9876473f9e26d7dafb4f35a01
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_tor_bundle.cpp
+@@ -0,0 +1,163 @@
++#include "tele/tele_tor_bundle.h"
++
++#include <QtCore/QCryptographicHash>
++#include <QtCore/QDir>
++#include <QtCore/QFile>
++#include <QtCore/QFileInfo>
++
++#include <zlib.h>
++
++#include <algorithm>
++#include <array>
++
++namespace Tele {
++namespace {
++
++#if defined(Q_OS_WIN)
++constexpr auto kPackage = "tor-expert-bundle-windows-x86_64-16.0.4.tar.gz";
++constexpr auto kDigest = "a604c095282582fb7a466a47c945715f0ea148cbe8bbfe71a070970c702dbbd9";
++constexpr auto kArchiveSize = 23887396;
++constexpr auto kTarSize = 78469120;
++constexpr auto kProgram = "tor/tor.exe";
++constexpr auto kFiles = std::array{
++	kProgram, "docs/tor.txt", "docs/libevent.txt", "docs/openssl.txt", "docs/zlib.txt",
++};
++#else
++constexpr auto kPackage = "tor-expert-bundle-linux-x86_64-16.0.4.tar.gz";
++constexpr auto kDigest = "a5ac5838df392c793e98170ff86b4de01d85e9ac11a6471e5c8b6b60c83fc6c7";
++constexpr auto kArchiveSize = 33873831;
++constexpr auto kTarSize = 112824320;
++constexpr auto kProgram = "tor/tor";
++constexpr auto kFiles = std::array{
++	kProgram, "docs/tor.txt", "docs/libevent.txt", "docs/openssl.txt",
++	"tor/libcrypto.so.3", "tor/libevent-2.1.so.7", "tor/libssl.so.3",
++};
++#endif
++
++bool SafeDirectory(const QDir &dir) {
++	const auto info = QFileInfo(dir.path());
++	if (!info.isAbsolute() || !info.isDir() || info.isSymLink()
++		|| info.isJunction() || !info.isReadable()) {
++		return false;
++	}
++#ifdef Q_OS_UNIX
++	const auto sensitive = Qt::CaseSensitive;
++#else
++	const auto sensitive = Qt::CaseInsensitive;
++#endif
++	return dir.canonicalPath().compare(dir.absolutePath(), sensitive) == 0;
++}
++
++bool ReadBlock(z_stream &stream, char *buffer, int size) {
++	if (stream.total_out + size > kTarSize) {
++		return false;
++	}
++	stream.next_out = reinterpret_cast<Bytef*>(buffer);
++	stream.avail_out = size;
++	return inflate(&stream, Z_NO_FLUSH) == Z_OK && !stream.avail_out;
++}
++
++bool Unpack(z_stream &stream, const QDir &root) {
++	constexpr auto kBlock = 512;
++	constexpr auto kBuffer = 64 * 1024;
++	auto buffer = std::array<char, kBuffer>();
++	auto written = size_t(0);
++	for (auto index = 0; index < 64; ++index) {
++		if (!ReadBlock(stream, buffer.data(), kBlock)) {
++			return false;
++		}
++		if (!buffer.front()) {
++			stream.next_out = reinterpret_cast<Bytef*>(buffer.data());
++			stream.avail_out = kBuffer;
++			return written == kFiles.size()
++				&& inflate(&stream, Z_FINISH) == Z_STREAM_END
++				&& stream.total_out == kTarSize
++				&& !stream.avail_in;
++		}
++		const auto header = QByteArrayView(buffer.data(), kBlock);
++		const auto end = header.first(100).indexOf('\0');
++		auto ok = false;
++		const auto size = header.sliced(124, 11).toInt(&ok, 8);
++		if (end <= 0 || !ok || size < 0 || size > 32 * 1024 * 1024
++			|| header.sliced(257, 5) != "ustar" || header[345]
++			|| (header[156] != '0' && header[156] != '5')) {
++			return false;
++		}
++		const auto name = header.first(end);
++		const auto member = std::find_if(kFiles.begin(), kFiles.end(), [&](const char *path) {
++			return name == QByteArrayView(path);
++		});
++		auto file = QFile();
++		if (member != kFiles.end()) {
++			file.setFileName(root.filePath(QString::fromLatin1(*member)));
++			if (header[156] != '0' || !size || !SafeDirectory(QFileInfo(file).dir())
++				|| !file.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
++				return false;
++			}
++			++written;
++		}
++		for (auto offset = 0; offset < size; offset += kBuffer) {
++			const auto length = std::min(kBuffer, size - offset);
++			const auto padded = (length + kBlock - 1) / kBlock * kBlock;
++			if (!ReadBlock(stream, buffer.data(), padded)
++				|| (file.isOpen() && file.write(buffer.data(), length) != length)) {
++				return false;
++			}
++		}
++		if (file.isOpen()) {
++			if (!file.flush() || file.size() != size) {
++				return false;
++			}
++#ifdef Q_OS_UNIX
++			auto permissions = QFile::ReadOwner | QFile::WriteOwner;
++			if (member == kFiles.begin()) {
++				permissions |= QFile::ExeOwner;
++			}
++			if (!file.setPermissions(permissions)) {
++				return false;
++			}
++#endif
++		}
++	}
++	return false;
++}
++
++}
++
++QString TorBundleUrl() {
++#if defined(Q_PROCESSOR_X86_64) && (defined(Q_OS_WIN) || defined(Q_OS_LINUX))
++	return QStringLiteral("https://dist.torproject.org/torbrowser/16.0.4/")
++		+ QString::fromLatin1(kPackage);
++#else
++	return {};
++#endif
++}
++
++QString TorBundleProgram(const QString &directory) {
++	return (directory.isEmpty() || TorBundleUrl().isEmpty())
++		? QString()
++		: QDir(directory).absoluteFilePath(QString::fromLatin1(kProgram));
++}
++
++bool ExtractTorBundle(const QByteArray &archive, const QString &emptyDirectory) {
++	if (TorBundleUrl().isEmpty() || archive.size() != kArchiveSize
++		|| QCryptographicHash::hash(archive, QCryptographicHash::Sha256).toHex() != kDigest) {
++		return false;
++	}
++	const auto root = QDir(emptyDirectory);
++	if (emptyDirectory.isEmpty() || !SafeDirectory(root)
++		|| !root.isEmpty(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System)
++		|| !root.mkdir(QStringLiteral("tor")) || !root.mkdir(QStringLiteral("docs"))) {
++		return false;
++	}
++	auto stream = z_stream();
++	stream.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(archive.constData()));
++	stream.avail_in = kArchiveSize;
++	if (inflateInit2(&stream, 16 + MAX_WBITS) != Z_OK) {
++		return false;
++	}
++	const auto result = Unpack(stream, root);
++	return inflateEnd(&stream) == Z_OK && result;
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_tor_bundle.h b/Telegram/SourceFiles/tele/tele_tor_bundle.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..0f1853ec4e4bf83bdec18e6d2dad18b9eef9a3d6
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_tor_bundle.h
+@@ -0,0 +1,14 @@
++#pragma once
++
++#include <QtCore/QByteArray>
++#include <QtCore/QString>
++
++namespace Tele {
++
++[[nodiscard]] QString TorBundleUrl();
++[[nodiscard]] bool ExtractTorBundle(
++	const QByteArray &archive,
++	const QString &emptyDirectory);
++[[nodiscard]] QString TorBundleProgram(const QString &directory);
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_tor_control.cpp b/Telegram/SourceFiles/tele/tele_tor_control.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..61801f52e63f4e6b859d6d80b2706a10695a5ce9
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_tor_control.cpp
+@@ -0,0 +1,65 @@
++#include "tele/tele_tor_control.h"
++
++#include <array>
++#include <utility>
++#include <QtCore/QMessageAuthenticationCode>
++#include <QtCore/QRandomGenerator>
++#include <QtCore/QRegularExpression>
++
++namespace Tele {
++namespace {
++
++QByteArray Mac(const QByteArray &key, const QByteArray &data) {
++	return QMessageAuthenticationCode::hash(data, key, QCryptographicHash::Sha256);
++}
++
++}
++
++QByteArray TorControl::begin(QByteArray cookie) {
++	if (cookie.size() != 32 || !_cookie.isEmpty()) return {};
++	_cookie = std::move(cookie);
++	auto words = std::array<quint32, 8>();
++	QRandomGenerator::system()->generate(words.begin(), words.end());
++	_nonce = QByteArray(reinterpret_cast<const char*>(words.data()), sizeof(words));
++	return "AUTHCHALLENGE SAFECOOKIE " + _nonce.toHex() + "\r\n";
++}
++
++QByteArray TorControl::authenticate(const QByteArray &challenge) {
++	static const auto pattern = QRegularExpression(QStringLiteral(
++		"\\A250 AUTHCHALLENGE SERVERHASH=([0-9a-fA-F]{64}) SERVERNONCE=([0-9a-fA-F]{64})\\r\\n\\z"));
++	const auto match = pattern.match(QString::fromLatin1(challenge));
++	if (_nonce.isEmpty() || !match.hasMatch()) return {};
++	const auto data = _cookie + _nonce + QByteArray::fromHex(match.captured(2).toLatin1());
++	_cookie.fill(0);
++	_nonce.clear();
++	const auto check = Mac("Tor safe cookie authentication server-to-controller hash", data);
++	const auto expected = QByteArray::fromHex(match.captured(1).toLatin1());
++	auto difference = 0;
++	for (auto i = 0; i < 32; ++i) difference |= check[i] ^ expected[i];
++	if (difference) return {};
++	const auto proof = Mac("Tor safe cookie authentication controller-to-server hash", data);
++	return "AUTHENTICATE " + proof.toHex() + "\r\nTAKEOWNERSHIP\r\n";
++}
++
++int TorControl::LocalPort(const QByteArray &address) {
++	if (!address.startsWith("127.0.0.1:")) return 0;
++	const auto digits = address.mid(10);
++	const auto port = digits.toInt();
++	return (port >= 1024 && port <= 65535 && digits == QByteArray::number(port)) ? port : 0;
++}
++
++int TorControl::ReadyPort(const QByteArray &reply, qint64 processId) {
++	const auto lines = reply.split('\n');
++	if (processId <= 0 || lines.size() != 5 || !lines[4].isEmpty()
++		|| lines[0] != "250-process/pid=" + QByteArray::number(processId) + "\r"
++		|| !lines[1].startsWith("250-net/listeners/socks=\"")
++		|| !lines[1].endsWith("\"\r")
++		|| !lines[2].startsWith("250-status/bootstrap-phase=NOTICE BOOTSTRAP PROGRESS=100 TAG=done ")
++		|| lines[3] != "250 OK\r") {
++		return 0;
++	}
++	const auto address = lines[1].split('"');
++	return address.size() == 3 ? LocalPort(address[1]) : 0;
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_tor_control.h b/Telegram/SourceFiles/tele/tele_tor_control.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..7347d9964c9bb88c3f3d086cd4b20958a5d50e44
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_tor_control.h
+@@ -0,0 +1,20 @@
++#pragma once
++
++#include <QtCore/QByteArray>
++#include <QtCore/QString>
++
++namespace Tele {
++
++class TorControl {
++public:
++	[[nodiscard]] QByteArray begin(QByteArray cookie);
++	[[nodiscard]] QByteArray authenticate(const QByteArray &challenge);
++	[[nodiscard]] static int LocalPort(const QByteArray &address);
++	[[nodiscard]] static int ReadyPort(const QByteArray &reply, qint64 processId);
++
++private:
++	QByteArray _cookie;
++	QByteArray _nonce;
++};
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_tor_test.cpp b/Telegram/SourceFiles/tele/tele_tor_test.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..be77333fe29473ac89007c1575aeabe45a279294
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_tor_test.cpp
+@@ -0,0 +1,61 @@
++#include "tele/tele_tor_test.h"
++
++#include "tele/tele_tor_control.h"
++
++#include <QtCore/QMessageAuthenticationCode>
++
++namespace Tele {
++
++QString TestTorControl() {
++	for (const auto address : {
++		"127.0.0.1:0", "127.0.0.1:1", "127.0.0.1:65536", "127.0.0.1:+9050",
++		"127.0.0.1:9001 ", "127.0.0.2:9050", "localhost:9050", "0.0.0.0:9050",
++	}) {
++		if (TorControl::LocalPort(address)) return QStringLiteral("unexpected endpoint");
++	}
++	const auto ready = QByteArray(
++		"250-process/pid=1234\r\n"
++		"250-net/listeners/socks=\"127.0.0.1:51754\"\r\n"
++		"250-status/bootstrap-phase=NOTICE BOOTSTRAP PROGRESS=100 TAG=done SUMMARY=\"Done\"\r\n"
++		"250 OK\r\n");
++	if (TorControl::ReadyPort(ready, 1234) != 51754
++		|| TorControl::ReadyPort(ready, 1235)
++		|| TorControl::ReadyPort(ready, 0)) return QStringLiteral("wrong Tor process");
++	for (const auto &invalid : {
++		QByteArray(ready).replace("100", "99"),
++		QByteArray(ready).replace("127.0.0.1", "192.0.2.1"),
++		QByteArray(ready).replace("51754", "51754\" \"127.0.0.1:9050"),
++		QByteArray(ready).replace("250 OK", "551 Error"),
++		QByteArray(ready).replace("TAG=done", "TAG=loading"),
++	}) {
++		if (TorControl::ReadyPort(invalid, 1234)) return QStringLiteral("unready SOCKS listener");
++	}
++	auto auth = TorControl();
++	if (!auth.begin(QByteArray(31, 'a')).isEmpty()) return QStringLiteral("short cookie");
++	const auto cookie = QByteArray(32, 'a');
++	const auto nonce = QByteArray(32, 'b');
++	const auto request = auth.begin(cookie);
++	if (!request.startsWith("AUTHCHALLENGE SAFECOOKIE ") || !request.endsWith("\r\n")) {
++		return QStringLiteral("invalid challenge");
++	}
++	const auto client = QByteArray::fromHex(request.split(' ').last().trimmed());
++	const auto mac = [&](QByteArray key) {
++		return QMessageAuthenticationCode::hash(
++			cookie + client + nonce, key, QCryptographicHash::Sha256).toHex();
++	};
++	const auto challenge = "250 AUTHCHALLENGE SERVERHASH="
++		+ mac("Tor safe cookie authentication server-to-controller hash")
++		+ " SERVERNONCE=" + nonce.toHex() + "\r\n";
++	const auto answer = "AUTHENTICATE "
++		+ mac("Tor safe cookie authentication controller-to-server hash")
++		+ "\r\nTAKEOWNERSHIP\r\n";
++	if (client.size() != 32 || auth.authenticate(challenge) != answer
++		|| !auth.authenticate(challenge).isEmpty()) return QStringLiteral("authentication failed");
++	auto other = TorControl();
++	if (other.begin(cookie).isEmpty() || !other.authenticate(challenge).isEmpty()) {
++		return QStringLiteral("replayed challenge accepted");
++	}
++	return {};
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_tor_test.h b/Telegram/SourceFiles/tele/tele_tor_test.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..3fdaf81530b9d5b83ba1358615bc03e4598e2ee7
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_tor_test.h
+@@ -0,0 +1,9 @@
++#pragma once
++
++#include <QtCore/QString>
++
++namespace Tele {
++
++[[nodiscard]] QString TestTorControl();
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_view_tl.cpp b/Telegram/SourceFiles/tele/tele_view_tl.cpp
+index dbb5382c20976733a4ce764940301897e8ebff80..453b6c60a7b785f2610d9e711fc044bf7703dd93 100644
+--- a/Telegram/SourceFiles/tele/tele_view_tl.cpp
++++ b/Telegram/SourceFiles/tele/tele_view_tl.cpp
+@@ -1,4 +1,5 @@
+ #include "tele/tele_view_tl.h"
++#include "tele/tele_tor.h"
+ 
+ #include "api/api_credits.h"
+ #include "base/random.h"
+@@ -191,6 +192,9 @@ void ViewStoryTl(
+ } // namespace
+ 
+ void OpenTl(not_null<Main::Session*> session, const QByteArray &bytes) {
++	if (BlockForTor()) {
++		return;
++	}
+ 	const auto packed = (bytes.size() > kPackFrom)
+ 		? RawDeflate(bytes)
+ 		: QByteArray();
+diff --git a/Telegram/SourceFiles/tests/test_core_settings.cc b/Telegram/SourceFiles/tests/test_core_settings.cc
+index ee8fefc806433c9f1456586c17063ae4d8eb0849..5881304ee93b112efb2bd7cf2cbaf6b21f331c1b 100644
+--- a/Telegram/SourceFiles/tests/test_core_settings.cc
++++ b/Telegram/SourceFiles/tests/test_core_settings.cc
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "core/core_settings.h"
++#include "tele/tele_tor_test.h"
+ 
+ #include "base/platform/base_platform_info.h"
+ #include "chat_helpers/spellchecker_locale_ids.h"
+@@ -1058,6 +1059,7 @@ struct Edit {
+ 
+ [[nodiscard]] std::vector<Check> Checks() {
+ 	return {
++		{ "proxy.tor-control", Tele::TestTorControl },
+ 		{ "write.default-golden", CheckWriteDefaultGolden },
+ 		{ "read.default-golden", CheckReadDefaultGolden },
+ 		{ "write.early-numbers", CheckWriteEarlyNumbers },
+diff --git a/Telegram/SourceFiles/tgw/tgw_bridge.cpp b/Telegram/SourceFiles/tgw/tgw_bridge.cpp
+index 802ccf767368f286f454ec156347b585e5c0f540..48c0fd32ff05faa4d144380e9ebb70c6505a57eb 100644
+--- a/Telegram/SourceFiles/tgw/tgw_bridge.cpp
++++ b/Telegram/SourceFiles/tgw/tgw_bridge.cpp
+@@ -6,6 +6,8 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "tgw/tgw_bridge.h"
++#include "tele/tele_lowercase.h"
++#include "tele/tele_tor.h"
+ 
+ #include "core/application.h"
+ #include "core/click_handler_types.h"
+@@ -242,6 +244,10 @@ QString Bridge::openLink(const QString &url, bool telegram) {
+ 	const auto method = telegram ? u"openTelegramLink"_q : u"openLink"_q;
+ 	const auto controller = findController();
+ 	const auto local = Core::TryConvertUrlToLocal(url);
++	if ((!telegram || !local.startsWith(u"tg://"_q, Qt::CaseInsensitive))
++		&& Tele::BlockForTor()) {
++		return Tele::Lower(u"Unavailable"_q);
++	}
+ 	if (!controller) {
+ 		return method + u": refused, no window of this account is open"_q;
+ 	} else if (controller->isLayerShown() && !pageLayerOnTop()) {
+diff --git a/Telegram/SourceFiles/ui/controls/location_picker.cpp b/Telegram/SourceFiles/ui/controls/location_picker.cpp
+index 547a228739e90e067dfc38f9c559e03af51dedb9..c6b7f2c277b17b0d0cfb38121f5dcf0352251a11 100644
+--- a/Telegram/SourceFiles/ui/controls/location_picker.cpp
++++ b/Telegram/SourceFiles/ui/controls/location_picker.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "ui/controls/location_picker.h"
++#include "tele/tele_tor.h"
+ 
+ #include "base/platform/base_platform_info.h"
+ #include "core/cached_webview_availability.h"
+@@ -343,6 +344,9 @@ LocationPicker::LocationPicker(Descriptor &&descriptor)
+ }
+ 
+ bool LocationPicker::Available(const LocationPickerConfig &config) {
++	if (Tele::TorEnabled()) {
++		return false;
++	}
+ #ifdef _DEBUG
+ 	return true;
+ #endif
+diff --git a/Telegram/SourceFiles/window/window_connecting_widget.cpp b/Telegram/SourceFiles/window/window_connecting_widget.cpp
+index 5c14f4fea4dc4f6f5e23ab0f1badb5cf7b9ab4a0..ad9e99e98f0fe68f21ff4b2e20a719cc9fb8d2d8 100644
+--- a/Telegram/SourceFiles/window/window_connecting_widget.cpp
++++ b/Telegram/SourceFiles/window/window_connecting_widget.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "window/window_connecting_widget.h"
++#include "tele/tele_tor.h"
+ 
+ #include "boxes/abstract_box.h"
+ #include "boxes/connection_box.h"
+@@ -323,7 +324,7 @@ void ConnectionState::refreshState() {
+ 		const auto ready = !Core::UpdaterDisabled()
+ 			&& (Checker().state() == Checker::State::Ready);
+ 		const auto state = _account->mtp().dcstate();
+-		const auto proxy = Core::App().settings().proxy().isEnabled();
++		const auto proxy = Tele::TorEnabled() || Core::App().settings().proxy().isEnabled();
+ 		if (state == MTP::ConnectingState
+ 			|| state == MTP::DisconnectedState
+ 			|| (state < 0 && state > -600)) {
+diff --git a/Telegram/SourceFiles/window/window_session_controller.cpp b/Telegram/SourceFiles/window/window_session_controller.cpp
+index fb366e54dd00b496289dc0aa048ee42cf8560e99..9ffa497a77489c0a66e4e254caa4e6117058a02a 100644
+--- a/Telegram/SourceFiles/window/window_session_controller.cpp
++++ b/Telegram/SourceFiles/window/window_session_controller.cpp
+@@ -141,6 +141,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "tele/tele_local_folders.h"
+ #include "tele/tele_options.h"
+ #include "tele/tele_lowercase.h"
++#include "tele/tele_tor.h"
+ #include "tele/tele_username_aliases.h"
+ 
+ #include "styles/style_chat_helpers.h"
+@@ -1135,6 +1136,9 @@ void SessionNavigation::resolveConferenceCall(
+ 		QString slug,
+ 		MsgId inviteMsgId,
+ 		FullMsgId contextId) {
++	if (Tele::BlockForTor()) {
++		return;
++	}
+ 	_conferenceCallResolveContextId = contextId;
+ 	if (_conferenceCallSlug == slug
+ 		&& _conferenceCallInviteMsgId == inviteMsgId) {
+@@ -1355,6 +1359,9 @@ void SessionNavigation::applyBoostsChecked(
+ void SessionNavigation::joinVoiceChatFromLink(
+ 		not_null<PeerData*> peer,
+ 		const PeerByLinkInfo &info) {
++	if (Tele::BlockForTor()) {
++		return;
++	}
+ 	Expects(info.voicechatHash.has_value());
+ 
+ 	const auto bad = crl::guard(this, [=] {
+diff --git a/Telegram/cmake/test_core_settings.cmake b/Telegram/cmake/test_core_settings.cmake
+index d2228667a0a4434d88f7d099246bcb6a2fe55612..82c55a3a89b5af091bffbd690cbde635ff6c1491 100644
+--- a/Telegram/cmake/test_core_settings.cmake
++++ b/Telegram/cmake/test_core_settings.cmake
+@@ -39,6 +39,8 @@ if (WIN32 AND NOT DESKTOP_APP_USE_PACKAGED)
+         platform/platform_notifications_manager.h
+         storage/serialize_common.cpp
+         storage/serialize_common.h
++        tele/tele_tor_control.cpp
++        tele/tele_tor_test.cpp
+         tests/test_core_settings.cc
+         tests/test_core_settings_app_symbols.cc
+         tests/test_core_settings_pch.hpp
