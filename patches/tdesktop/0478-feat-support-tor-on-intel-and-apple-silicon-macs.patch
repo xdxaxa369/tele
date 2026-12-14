@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 09:27:45 +0100
+Subject: [PATCH] feat: support tor on intel and apple silicon macs
+
+---
+ Telegram/SourceFiles/editor/editor_paint.cpp  |  3 ++
+ Telegram/SourceFiles/tele/tele_tor.cpp        |  2 +
+ Telegram/SourceFiles/tele/tele_tor_bundle.cpp | 41 ++++++++++++++++---
+ 3 files changed, 41 insertions(+), 5 deletions(-)
+
+diff --git a/Telegram/SourceFiles/editor/editor_paint.cpp b/Telegram/SourceFiles/editor/editor_paint.cpp
+index 41d41110c7850f80399aa0445b03c9902ad9a32b..21017ea325dd5111bdc9c87bd272640580d67306 100644
+--- a/Telegram/SourceFiles/editor/editor_paint.cpp
++++ b/Telegram/SourceFiles/editor/editor_paint.cpp
+@@ -1206,6 +1206,9 @@ void Paint::addStoryWeather(
+ }
+ 
+ void Paint::chooseWeather() {
++	if (Tele::BlockForTor()) {
++		return;
++	}
+ 	const auto session = Paint::session();
+ 	if (!session) {
+ 		return;
+diff --git a/Telegram/SourceFiles/tele/tele_tor.cpp b/Telegram/SourceFiles/tele/tele_tor.cpp
+index 894eb554b46796dfac398000c91a328b310e823e..4a87c64d47dc0c3e5db6023b1721ab21b55d368b 100644
+--- a/Telegram/SourceFiles/tele/tele_tor.cpp
++++ b/Telegram/SourceFiles/tele/tele_tor.cpp
+@@ -152,7 +152,9 @@ private:
+ 		env.insert(u"TEMP"_q, base);
+ 		env.insert(u"TMP"_q, base);
+ #else
++#ifdef Q_OS_LINUX
+ 		env.insert(u"LD_LIBRARY_PATH"_q, base + u"/tor"_q);
++#endif
+ 		env.insert(u"HOME"_q, base);
+ #endif
+ 		_process.setProcessEnvironment(env);
+diff --git a/Telegram/SourceFiles/tele/tele_tor_bundle.cpp b/Telegram/SourceFiles/tele/tele_tor_bundle.cpp
+index 9795e47458fa6bf9876473f9e26d7dafb4f35a01..425e24d91d642f1b30f1fcd4e3b43182f1451163 100644
+--- a/Telegram/SourceFiles/tele/tele_tor_bundle.cpp
++++ b/Telegram/SourceFiles/tele/tele_tor_bundle.cpp
+@@ -4,6 +4,7 @@
+ #include <QtCore/QDir>
+ #include <QtCore/QFile>
+ #include <QtCore/QFileInfo>
++#include <QtCore/QOperatingSystemVersion>
+ 
+ #include <zlib.h>
+ 
+@@ -22,6 +23,23 @@ constexpr auto kProgram = "tor/tor.exe";
+ constexpr auto kFiles = std::array{
+ 	kProgram, "docs/tor.txt", "docs/libevent.txt", "docs/openssl.txt", "docs/zlib.txt",
+ };
++#elif defined(Q_OS_MACOS)
++#ifdef Q_PROCESSOR_ARM_64
++constexpr auto kPackage = "tor-expert-bundle-macos-aarch64-16.0.4.tar.gz";
++constexpr auto kDigest = "cad68d130daeaa24a10a6dd3c42174f5c20cbc0a91e84a9e0a88422fafebf0c8";
++constexpr auto kArchiveSize = 19130658;
++constexpr auto kTarSize = 63068160;
++#else
++constexpr auto kPackage = "tor-expert-bundle-macos-x86_64-16.0.4.tar.gz";
++constexpr auto kDigest = "ef8d2b4e251b4649816caccac4b1006c0b44aa1d61ee7f08f3e10bb7724a6fd0";
++constexpr auto kArchiveSize = 19676711;
++constexpr auto kTarSize = 65679360;
++#endif
++constexpr auto kProgram = "tor/tor";
++constexpr auto kFiles = std::array{
++	kProgram, "docs/tor.txt", "docs/libevent.txt", "docs/openssl.txt",
++	"tor/libevent-2.1.7.dylib",
++};
+ #else
+ constexpr auto kPackage = "tor-expert-bundle-linux-x86_64-16.0.4.tar.gz";
+ constexpr auto kDigest = "a5ac5838df392c793e98170ff86b4de01d85e9ac11a6471e5c8b6b60c83fc6c7";
+@@ -125,12 +143,15 @@ bool Unpack(z_stream &stream, const QDir &root) {
+ }
+ 
+ QString TorBundleUrl() {
+-#if defined(Q_PROCESSOR_X86_64) && (defined(Q_OS_WIN) || defined(Q_OS_LINUX))
+-	return QStringLiteral("https://dist.torproject.org/torbrowser/16.0.4/")
+-		+ QString::fromLatin1(kPackage);
+-#else
++#if defined(Q_OS_MACOS) && !defined(OS_MAC_STORE) && (defined(Q_PROCESSOR_X86_64) || defined(Q_PROCESSOR_ARM_64))
++	if (QOperatingSystemVersion::current() < QOperatingSystemVersion::MacOSCatalina) {
++		return {};
++	}
++#elif !defined(Q_PROCESSOR_X86_64) || (!defined(Q_OS_WIN) && !defined(Q_OS_LINUX))
+ 	return {};
+ #endif
++	return QStringLiteral("https://dist.torproject.org/torbrowser/16.0.4/")
++		+ QString::fromLatin1(kPackage);
+ }
+ 
+ QString TorBundleProgram(const QString &directory) {
+@@ -144,8 +165,18 @@ bool ExtractTorBundle(const QByteArray &archive, const QString &emptyDirectory)
+ 		|| QCryptographicHash::hash(archive, QCryptographicHash::Sha256).toHex() != kDigest) {
+ 		return false;
+ 	}
++	const auto input = QFileInfo(emptyDirectory);
++	if (!input.isAbsolute() || !input.isDir() || input.isSymLink() || input.isJunction()) {
++		return false;
++	}
++#ifdef Q_OS_MACOS
++	const auto canonical = input.canonicalFilePath();
++	if (canonical.isEmpty()) return false;
++	const auto root = QDir(canonical);
++#else
+ 	const auto root = QDir(emptyDirectory);
+-	if (emptyDirectory.isEmpty() || !SafeDirectory(root)
++#endif
++	if (!SafeDirectory(root)
+ 		|| !root.isEmpty(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System)
+ 		|| !root.mkdir(QStringLiteral("tor")) || !root.mkdir(QStringLiteral("docs"))) {
+ 		return false;

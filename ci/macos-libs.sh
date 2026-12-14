@@ -20,6 +20,13 @@ case "$action" in
         if oras pull --output "$work" "$repo:$tag" > "$RUNNER_TEMP/oras-pull.log" 2>&1; then
           cat "$work"/libs.tar.zst.part-* | zstd -d -q | tar -xf -
           rm -rf "$work"
+          if [[ ${MACOS_LIBS_CHANNEL:-} == qt-macos-* && "$(cat Libraries/cache_keys/tele-prepared 2>/dev/null)" != "$1" ]]; then
+            for path in tlottie wallet-engine tinyasr tinylid tmath/ffi tmarkdown/ffi; do
+              if [[ ! -s "Libraries/$path/Cargo.toml" ]]; then
+                rm -f "Libraries/cache_keys/${path%%/*}"
+              fi
+            done
+          fi
           echo "restored $repo:$tag"
           exit 0
         fi

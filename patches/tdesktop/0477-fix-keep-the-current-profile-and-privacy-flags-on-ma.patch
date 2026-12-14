@@ -1,0 +1,212 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 09:25:33 +0100
+Subject: [PATCH] fix: keep the current profile and privacy flags on macos
+ restart
+
+---
+ Telegram/CMakeLists.txt                       |  2 +
+ .../SourceFiles/platform/mac/launcher_mac.mm  |  9 +++-
+ Telegram/SourceFiles/tele/tele_relaunch.h     | 50 +++++++++++++++++++
+ .../tele/tele_relaunch_test_mac.mm            | 20 ++++++++
+ Telegram/SourceFiles/tele/tele_tor_test.cpp   | 22 ++++++++
+ Telegram/cmake/test_tor_mac.cmake             | 20 ++++++++
+ 6 files changed, 122 insertions(+), 1 deletion(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_relaunch.h
+ create mode 100644 Telegram/SourceFiles/tele/tele_relaunch_test_mac.mm
+ create mode 100644 Telegram/cmake/test_tor_mac.cmake
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index e36085ae80d4536c2e21caf33db12a334e794a43..dc7e5275c7b48a0f5594ca8e4bd2536cbfea1d9c 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -85,6 +85,7 @@ include(cmake/test_iv_editor_table_grid.cmake)
+ include(cmake/test_mtproto_aes.cmake)
+ include(cmake/test_speech_model_rules.cmake)
+ include(cmake/test_text_contracts.cmake)
++include(cmake/test_tor_mac.cmake)
+ include(cmake/test_wallet_card_tint.cmake)
+ include(cmake/test_wallet_phrase_shares.cmake)
+ 
+@@ -3421,6 +3422,7 @@ PRIVATE
+     tele/tele_link_rewrites_box.h
+     tele/tele_launch_flags.cpp
+     tele/tele_launch_flags.h
++    tele/tele_relaunch.h
+     tele/tele_links.cpp
+     tele/tele_links.h
+     tele/tele_copy_links.cpp
+diff --git a/Telegram/SourceFiles/platform/mac/launcher_mac.mm b/Telegram/SourceFiles/platform/mac/launcher_mac.mm
+index 758fa0e0dafc3ba064ab7191926b18374f32a67d..953cbc9134dd083b020565903176eeaf06d78659 100644
+--- a/Telegram/SourceFiles/platform/mac/launcher_mac.mm
++++ b/Telegram/SourceFiles/platform/mac/launcher_mac.mm
+@@ -13,6 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "base/platform/base_platform_file_utilities.h"
+ #include "base/platform/mac/base_utilities_mac.h"
+ #include "tele/tele_launch_flags.h"
++#include "tele/tele_relaunch.h"
+ 
+ #include <Cocoa/Cocoa.h>
+ #include <CoreFoundation/CFURL.h>
+@@ -47,7 +48,13 @@ bool Launcher::launchUpdater(UpdaterLaunch action) {
+ 	if (action == UpdaterLaunch::JustRelaunch) {
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+-		NSDictionary *conf = [NSDictionary dictionaryWithObject:[NSArray array] forKey:NSWorkspaceLaunchConfigurationArguments];
++		const auto arguments = Tele::MacRelaunchArguments({
++			.workdir = customWorkingDir() ? cWorkingDir() : QString(),
++			.dataFile = cDataFile(),
++			.privacyFlags = Tele::LaunchFlagArguments(),
++			.noUpdate = cNoStartUpdate(),
++		});
++		NSDictionary *conf = [NSDictionary dictionaryWithObject:arguments forKey:NSWorkspaceLaunchConfigurationArguments];
+ 		[[NSWorkspace sharedWorkspace] launchApplicationAtURL:[NSURL fileURLWithPath:Q2NSString(cExeDir() + cExeName())] options:NSWorkspaceLaunchAsync | NSWorkspaceLaunchNewInstance configuration:conf error:0];
+ #pragma clang diagnostic pop
+ 		return true;
+diff --git a/Telegram/SourceFiles/tele/tele_relaunch.h b/Telegram/SourceFiles/tele/tele_relaunch.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..7ddc79323b116063f1268a9f4a9d14db1d1efc5d
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_relaunch.h
+@@ -0,0 +1,50 @@
++#pragma once
++
++#include <QtCore/QStringList>
++
++#ifdef __OBJC__
++#import <Foundation/Foundation.h>
++#endif
++
++namespace Tele {
++
++struct RelaunchProfile {
++	QString workdir;
++	QString dataFile;
++	QStringList privacyFlags;
++	bool noUpdate = false;
++};
++
++[[nodiscard]] inline QStringList RelaunchArguments(const RelaunchProfile &profile) {
++	auto result = QStringList();
++	for (const auto &flag : profile.privacyFlags) {
++		if (flag == QStringLiteral("-teleoffline")
++			|| flag == QStringLiteral("-noteleserver")
++			|| flag == QStringLiteral("-noteleupdate")) {
++			result << flag;
++		}
++	}
++	if (!profile.workdir.isEmpty()) {
++		result << QStringLiteral("-workdir") << profile.workdir;
++	}
++	if (!profile.dataFile.isEmpty() && profile.dataFile != QStringLiteral("data")) {
++		result << QStringLiteral("-key") << profile.dataFile;
++	}
++	if (profile.noUpdate) {
++		result << QStringLiteral("-noupdate");
++	}
++	return result;
++}
++
++#ifdef __OBJC__
++[[nodiscard]] inline NSArray *MacRelaunchArguments(const RelaunchProfile &profile) {
++	auto *result = [NSMutableArray array];
++	const auto arguments = RelaunchArguments(profile);
++	for (const auto &argument : arguments) {
++		[result addObject:argument.toNSString()];
++	}
++	return result;
++}
++#endif
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_relaunch_test_mac.mm b/Telegram/SourceFiles/tele/tele_relaunch_test_mac.mm
+new file mode 100644
+index 0000000000000000000000000000000000000000..599e95e63256873051492e7949f9f14f60b77e28
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_relaunch_test_mac.mm
+@@ -0,0 +1,20 @@
++#include "tele/tele_relaunch.h"
++#include "tele/tele_tor_test.h"
++
++int main() {
++	@autoreleasepool {
++		const auto arguments = Tele::MacRelaunchArguments({
++			.workdir = QStringLiteral("/tmp/QT profile/Проверка/"),
++			.dataFile = QStringLiteral("test_42"),
++			.privacyFlags = { QStringLiteral("-teleoffline") },
++			.noUpdate = true,
++		});
++		if (![arguments isEqualToArray:@[
++			@"-teleoffline", @"-workdir", @"/tmp/QT profile/Проверка/",
++			@"-key", @"test_42", @"-noupdate"
++		]]) {
++			return 1;
++		}
++		return Tele::TestTorControl().isEmpty() ? 0 : 2;
++	}
++}
+diff --git a/Telegram/SourceFiles/tele/tele_tor_test.cpp b/Telegram/SourceFiles/tele/tele_tor_test.cpp
+index be77333fe29473ac89007c1575aeabe45a279294..49a7fed1d461872af8307aaf89f59bb70cdc54ae 100644
+--- a/Telegram/SourceFiles/tele/tele_tor_test.cpp
++++ b/Telegram/SourceFiles/tele/tele_tor_test.cpp
+@@ -1,5 +1,6 @@
+ #include "tele/tele_tor_test.h"
+ 
++#include "tele/tele_relaunch.h"
+ #include "tele/tele_tor_control.h"
+ 
+ #include <QtCore/QMessageAuthenticationCode>
+@@ -7,6 +8,27 @@
+ namespace Tele {
+ 
+ QString TestTorControl() {
++	const auto folder = QStringLiteral("/tmp/QT profile/Проверка/");
++	const auto key = QStringLiteral("test_42");
++	const auto offline = QStringLiteral("-teleoffline");
++	const auto noServer = QStringLiteral("-noteleserver");
++	const auto noUpdate = QStringLiteral("-noteleupdate");
++	const auto workdir = QStringLiteral("-workdir");
++	const auto keyFlag = QStringLiteral("-key");
++	if (!RelaunchArguments({}).isEmpty()
++		|| !RelaunchArguments({ {}, QStringLiteral("data"), {} }).isEmpty()
++		|| RelaunchArguments({ folder, {}, {} }) != QStringList{ workdir, folder }
++		|| RelaunchArguments({ {}, key, {} }) != QStringList{ keyFlag, key }
++		|| RelaunchArguments({
++			folder,
++			key,
++			{ offline, noServer, noUpdate, QStringLiteral("-quit"), QStringLiteral("tg://test") },
++			true,
++		}) != QStringList{
++			offline, noServer, noUpdate, workdir, folder, keyFlag, key, QStringLiteral("-noupdate"),
++		}) {
++		return QStringLiteral("invalid profile restart arguments");
++	}
+ 	for (const auto address : {
+ 		"127.0.0.1:0", "127.0.0.1:1", "127.0.0.1:65536", "127.0.0.1:+9050",
+ 		"127.0.0.1:9001 ", "127.0.0.2:9050", "localhost:9050", "0.0.0.0:9050",
+diff --git a/Telegram/cmake/test_tor_mac.cmake b/Telegram/cmake/test_tor_mac.cmake
+new file mode 100644
+index 0000000000000000000000000000000000000000..eae50113b8dd5f304f0499a6cdbe595b39b91ed2
+--- /dev/null
++++ b/Telegram/cmake/test_tor_mac.cmake
+@@ -0,0 +1,20 @@
++if (APPLE)
++    add_executable(test_tor_mac)
++    init_non_host_target(test_tor_mac "(tests)")
++    nice_target_sources(test_tor_mac ${src_loc}
++    PRIVATE
++        tele/tele_relaunch.h
++        tele/tele_relaunch_test_mac.mm
++        tele/tele_tor_control.cpp
++        tele/tele_tor_control.h
++        tele/tele_tor_test.cpp
++        tele/tele_tor_test.h
++    )
++    target_include_directories(test_tor_mac PRIVATE ${src_loc})
++    target_link_libraries(test_tor_mac PRIVATE desktop-app::external_qt "-framework Foundation")
++    set_target_properties(test_tor_mac PROPERTIES
++        EXCLUDE_FROM_ALL TRUE
++        EXCLUDE_FROM_DEFAULT_BUILD TRUE
++        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test_tor_mac
++    )
++endif()

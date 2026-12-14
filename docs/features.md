@@ -314,6 +314,7 @@ settings → tele → privacy.
 | [469](../patches/tdesktop/0469-feat-hide-your-ip-from-the-other-person-in-private-c.patch) | use relays for new private calls and stop the call if a relay is unavailable | QT → privacy → devices → hide IP in private calls, off |
 | [470](../patches/tdesktop/0470-feat-require-an-explicit-proxy-for-telegram-messages.patch) | keep Telegram messaging offline unless a selected proxy has an IP address | QT → privacy → devices → require a proxy for Telegram messages, off, needs a restart |
 | [476](../patches/tdesktop/0476-feat-add-optional-tor-routing-to-proxy-settings.patch) | route messages and media for all accounts through Tor and block calls, live streams and web apps | QT → privacy → devices → use Tor, off, needs a restart |
+| [478](../patches/tdesktop/0478-feat-support-tor-on-intel-and-apple-silicon-macs.patch) | use the matching Tor bundle on Intel and Apple silicon Macs and block weather location requests while Tor is on | with 476 |
 | [1022](../patches/Telegram/ThirdParty/tgcalls/0002-feat-enforce-relay-only-ice-candidates-for-private-c.patch) | allow only relay candidates for private calls in the call library | with 469 |
 | [1024](../patches/Telegram/lib_webview/0001-feat-block-embedded-browsers-in-tor-mode.patch) | prevent embedded browsers from opening outside Tor | with 476 |
 
@@ -592,6 +593,7 @@ always on, or without a switch of their own.
 | [472](../patches/tdesktop/0472-fix-keep-isolated-test-profiles-from-changing-window.patch) | keep Windows shortcuts unchanged for isolated profiles that skip URL registration | always on |
 | [473](../patches/tdesktop/0473-fix-translate-privacy-search-terms-and-update-errors.patch) | translate privacy search terms and updater errors in Russian and Ukrainian | always on |
 | [474](../patches/tdesktop/0474-fix-draw-script-and-notification-rows-on-telegram-de.patch) | draw script and notification rows with the current desktop renderer | always on |
+| [477](../patches/tdesktop/0477-fix-keep-the-current-profile-and-privacy-flags-on-ma.patch) | keep the selected profile and network privacy flags when QT restarts on macOS | always on |
 | [1001](../patches/Telegram/lib_ui/0001-fix-unbreakable-characters-no-longer-scroll-text-fie.patch) | a text field with a long run of characters that can't wrap no longer scrolls sideways and hides everything else | always on |
 | [1005](../patches/Telegram/lib_ui/0005-fix-the-maximize-button-follows-the-real-window-stat.patch) | the maximize button of a window shows and does the right thing after resizing or moving the window drops its maximized or full screen state | always on |
 | [1008](../patches/Telegram/lib_rpl/0001-fix-topic-tabs-no-longer-crash-after-you-move-them.patch) | topic and direct message tabs no longer crash after you move them to the top, bottom or side and then scroll them. the cause was in the library that passes events around, so anything else that lost updates the same way is fixed too | always on |
