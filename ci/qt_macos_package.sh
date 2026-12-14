@@ -1,18 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-parts="$RUNNER_TEMP/parts"
-release="$RUNNER_TEMP/qt-universal"
-for arch in x86_64 arm64; do
-  mkdir "$parts/$arch"
-  tar -xf "$parts/qt-macos-slice-$arch/QT-$arch.tar" -C "$parts/$arch"
-done
-bash tele/ci/macos-merge.sh "$parts/x86_64" "$parts/arm64" "$release"
+[[ "$(uname -m)" == arm64 ]]
+release="$GITHUB_WORKSPACE/tdesktop/out/Release"
+entitlements="$GITHUB_WORKSPACE/tdesktop/Telegram/Telegram/Telegram.entitlements"
 app="$release/QT.app"
 executable="$app/Contents/MacOS/QT"
 plist="$app/Contents/Info.plist"
 test -x "$executable"
-lipo -verify_arch x86_64 arm64 "$executable"
+[[ "$(lipo -archs "$executable")" == arm64 ]]
 [[ "$(plutil -extract CFBundleExecutable raw "$plist")" == QT ]]
 [[ "$(plutil -extract CFBundleIdentifier raw "$plist")" == io.github.xdxaxa369.QuantumTele ]]
 [[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == "$(tr -d '\r\n' < tele/UPSTREAM | cut -c2-)" ]]
@@ -29,23 +25,25 @@ PY
 
 strip "$executable"
 helper="$app/Contents/Helpers/TelegramWidgetHelper"
+test -x "$helper"
+[[ "$(lipo -archs "$helper")" == arm64 ]]
 codesign --verify --strict --all-architectures "$helper"
 while IFS= read -r -d '' other; do
   codesign --force --sign - --timestamp=none "$other"
 done < <(find "$app/Contents/Helpers" -type f -perm -u+x ! -name TelegramWidgetHelper -print0)
-codesign --force --sign - --timestamp=none --entitlements "$release/Telegram.entitlements" "$app"
+codesign --force --sign - --timestamp=none --entitlements "$entitlements" "$app"
 codesign --verify --strict --deep --all-architectures "$app"
 
 dist="$GITHUB_WORKSPACE/dist"
 mkdir -p "$dist" "$RUNNER_TEMP/qt-dmg" "$RUNNER_TEMP/qt-mounted" "$RUNNER_TEMP/qt-unzipped"
-zipfile="$dist/$TAG-macos.zip"
+zipfile="$dist/$TAG-macos-arm64.zip"
 (cd "$release" && zip -qry -X "$zipfile" QT.app)
 unzip -q "$zipfile" -d "$RUNNER_TEMP/qt-unzipped"
 codesign --verify --strict --deep --all-architectures "$RUNNER_TEMP/qt-unzipped/QT.app"
 
 ditto "$app" "$RUNNER_TEMP/qt-dmg/QT.app"
 ln -s /Applications "$RUNNER_TEMP/qt-dmg/Applications"
-dmg="$dist/$TAG-macos.dmg"
+dmg="$dist/$TAG-macos-arm64.dmg"
 mount="$RUNNER_TEMP/qt-mounted"
 hdiutil create -quiet -volname "Quantum-Tele" -srcfolder "$RUNNER_TEMP/qt-dmg" -fs HFS+ -format UDZO "$dmg"
 hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mount" "$dmg"
@@ -92,4 +90,4 @@ exit(1)
 SWIFT
 kill -0 "$pid"
 python3 tele/ci/qt_native_tests.py "$profile" --check-profile
-(cd "$dist" && shasum -a 256 "$TAG-macos.zip" "$TAG-macos.dmg" > SHA256SUMS && shasum -a 256 -c SHA256SUMS)
+(cd "$dist" && shasum -a 256 "$TAG-macos-arm64.zip" "$TAG-macos-arm64.dmg" > SHA256SUMS && shasum -a 256 -c SHA256SUMS)
