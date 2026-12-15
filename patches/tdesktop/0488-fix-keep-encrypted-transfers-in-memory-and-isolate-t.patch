@@ -1,0 +1,2718 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 08:10:41 +0100
+Subject: [PATCH] fix: keep encrypted transfers in memory and isolate text and
+ photo checks
+
+---
+ Telegram/CMakeLists.txt                       |  15 +
+ Telegram/Resources/tele/translations/ru.json  |   1 +
+ Telegram/Resources/tele/translations/uk.json  |   1 +
+ Telegram/SourceFiles/_other/widget_helper.cpp |   2 +
+ .../SourceFiles/data/data_document_media.cpp  |   2 +
+ .../data/data_document_resolver.cpp           |   2 +
+ .../data/data_file_click_handler.cpp          |   4 +
+ Telegram/SourceFiles/storage/file_upload.cpp  |   6 +-
+ Telegram/SourceFiles/tele/tele_sealed.cpp     |  12 +-
+ .../tele/tele_sealed_attachments.cpp          | 233 ++++++-----
+ .../tele/tele_sealed_attachments.h            |  18 +
+ .../SourceFiles/tele/tele_sealed_auto.cpp     |   2 +
+ .../SourceFiles/tele/tele_sealed_crypto.cpp   |  32 +-
+ .../SourceFiles/tele/tele_sealed_crypto.h     |   2 +
+ .../SourceFiles/tele/tele_sealed_download.cpp | 363 ++++++++++++++++++
+ .../SourceFiles/tele/tele_sealed_download.h   |  23 ++
+ .../SourceFiles/tele/tele_sealed_files.cpp    |  18 +-
+ Telegram/SourceFiles/tele/tele_sealed_files.h |   4 +-
+ .../SourceFiles/tele/tele_sealed_helper.cpp   |  51 +++
+ .../SourceFiles/tele/tele_sealed_helper.h     |  10 +
+ .../tele/tele_sealed_isolation.cpp            | 190 +++++++++
+ .../SourceFiles/tele/tele_sealed_isolation.h  |  12 +
+ .../SourceFiles/tele/tele_sealed_media.cpp    |   7 +-
+ .../tele/tele_sealed_media_cache.cpp          | 217 ++++++-----
+ .../tele/tele_sealed_media_cache.h            |   6 +
+ .../SourceFiles/tele/tele_sealed_parts.cpp    |  98 +++--
+ Telegram/SourceFiles/tele/tele_sealed_png.cpp | 156 ++++++++
+ Telegram/SourceFiles/tele/tele_sealed_png.h   |  10 +
+ .../SourceFiles/tele/tele_sealed_protocol.h   |  47 +++
+ .../SourceFiles/tele/tele_sealed_search.cpp   |   5 +-
+ .../SourceFiles/tele/tele_sealed_send.cpp     |  11 +
+ Telegram/SourceFiles/tele/tele_sealed_send.h  |   1 +
+ .../SourceFiles/tele/tele_sealed_text.cpp     |  30 +-
+ Telegram/SourceFiles/tele/tele_sealed_text.h  |   1 +
+ .../SourceFiles/tele/tele_sealed_validate.h   | 125 ++++++
+ 35 files changed, 1457 insertions(+), 260 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_download.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_download.h
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_helper.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_helper.h
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_isolation.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_isolation.h
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_png.cpp
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_png.h
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_protocol.h
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_validate.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index cabbb63d5e658963234233466ccf1717881b9b0f..5f1667e78d30b34f3482f0e7d7677c408a3fada7 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3530,6 +3530,11 @@ PRIVATE
+     tele/tele_sealed_backup.h
+     tele/tele_sealed_crypto.cpp
+     tele/tele_sealed_crypto.h
++    tele/tele_sealed_download.cpp
++    tele/tele_sealed_download.h
++    tele/tele_sealed_isolation.cpp
++    tele/tele_sealed_isolation.h
++    tele/tele_sealed_protocol.h
+     tele/tele_sealed_files.cpp
+     tele/tele_sealed_files.h
+     tele/tele_sealed_forward_share.cpp
+@@ -4162,6 +4167,16 @@ if (APPLE
+     OR WIN32
+     OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+     include(cmake/telegram_widget_helper.cmake)
++    nice_target_sources(TelegramWidgetHelper ${src_loc}
++    PRIVATE
++        tele/tele_sealed_helper.cpp
++        tele/tele_sealed_helper.h
++        tele/tele_sealed_png.cpp
++        tele/tele_sealed_png.h
++        tele/tele_sealed_protocol.h
++        tele/tele_sealed_validate.h
++    )
++    target_link_libraries(TelegramWidgetHelper PRIVATE desktop-app::external_zlib)
+ endif()
+ 
+ if (NOT DESKTOP_APP_DISABLE_AUTOUPDATE AND NOT build_macstore AND NOT build_winstore)
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index 37399c88899abe7c37a0326553254f17be504ab0..39a336e74bbe2f30905ea21e171756e0768a8842 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -773,6 +773,7 @@
+ 		"Check for updates": "Проверить обновления",
+ 		"Check offline language packs.": "Проверьте языковые пакеты.",
+ 		"Check the connection or choose the official bundle.": "Проверьте соединение или выберите официальный пакет.",
++		"Check your encryption keys.": "Проверьте ключи шифрования.",
+ 		"Checking Tor…": "Проверка Tor…",
+ 		"Checking app passcode…": "Проверка код-пароля приложения…",
+ 		"Checking for updates...": "Проверка обновлений...",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index 81196e738782217ba558bfb767344c8dfe392a55..fcc503fb10d000cb0a4a8dd7f881fcb3fe15a018 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -773,6 +773,7 @@
+ 		"Check for updates": "Перевірити оновлення",
+ 		"Check offline language packs.": "Перевірте мовні пакети.",
+ 		"Check the connection or choose the official bundle.": "Перевірте з’єднання або виберіть офіційний пакунок.",
++		"Check your encryption keys.": "Перевірте ключі шифрування.",
+ 		"Checking Tor…": "Перевірка Tor…",
+ 		"Checking app passcode…": "Перевірка код-пароля застосунку…",
+ 		"Checking for updates...": "Перевірка оновлень...",
+diff --git a/Telegram/SourceFiles/_other/widget_helper.cpp b/Telegram/SourceFiles/_other/widget_helper.cpp
+index 70e4d01ae4f20695f77f51d2ec7d506c7fa864b7..8f2c2e7536bbffe300ee308fccc6d61b75a7657e 100644
+--- a/Telegram/SourceFiles/_other/widget_helper.cpp
++++ b/Telegram/SourceFiles/_other/widget_helper.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "_other/widget_helper.h"
++#include "tele/tele_sealed_helper.h"
+ 
+ #include "test/test_widget_helper_probe_lockdown.h"
+ #include "twidget/remote_stream.h"
+@@ -50,6 +51,7 @@ namespace {
+ }
+ 
+ [[noreturn]] void Run(std::vector<std::string> arguments) {
++	if (Tele::RunSealedHelper(arguments)) std::_Exit(0);
+ 	if (!ArgumentsAllowed(arguments)) {
+ 		Exit("unexpected arguments");
+ 	}
+diff --git a/Telegram/SourceFiles/data/data_document_media.cpp b/Telegram/SourceFiles/data/data_document_media.cpp
+index 99081d707bfebe2fd6c1f516f2eef62197dece78..f2e051710feb70d9e93afd836a94005834e0a960 100644
+--- a/Telegram/SourceFiles/data/data_document_media.cpp
++++ b/Telegram/SourceFiles/data/data_document_media.cpp
+@@ -26,6 +26,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "ui/image/image_prepare.h"
+ #include "window/themes/window_theme_preview.h"
+ #include "tele/tele_download_folders.h"
++#include "tele/tele_sealed_attachments.h"
+ #include "tele/secret/secret_chats.h"
+ 
+ #include <QtCore/QBuffer>
+@@ -344,6 +345,7 @@ Image *DocumentMedia::getStickerLargeNow() {
+ void DocumentMedia::automaticLoad(
+ 		Data::FileOrigin origin,
+ 		const HistoryItem *item) {
++	if (Tele::IsSealedDocument(_owner)) return;
+ 	if (_owner->status != FileReady
+ 		|| loaded()
+ 		|| _owner->uploading()
+diff --git a/Telegram/SourceFiles/data/data_document_resolver.cpp b/Telegram/SourceFiles/data/data_document_resolver.cpp
+index fa04777175738602a76bd9ced50d7666be74990b..4945a5a668b81ca748903f6e2758698147df0861 100644
+--- a/Telegram/SourceFiles/data/data_document_resolver.cpp
++++ b/Telegram/SourceFiles/data/data_document_resolver.cpp
+@@ -18,6 +18,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "data/data_document_media.h"
+ #include "data/data_file_click_handler.h"
+ #include "data/data_session.h"
++#include "tele/tele_sealed_attachments.h"
+ #include "history/view/media/history_view_gif.h"
+ #include "history/history.h"
+ #include "history/history_item.h"
+@@ -259,6 +260,7 @@ void ResolveDocument(
+ 		return;
+ 	}
+ 	const auto msgId = item ? item->fullId() : FullMsgId();
++	if (Tele::OpenSealedAttachment(msgId, document)) return;
+ 
+ 	const auto showDocument = [&] {
+ 		if (controller) {
+diff --git a/Telegram/SourceFiles/data/data_file_click_handler.cpp b/Telegram/SourceFiles/data/data_file_click_handler.cpp
+index 6ae47f2ec77cc91d6e60c40c3979732e1837dcfc..20c0bf5d2322d73b3b8617380b9cf15e01b26686 100644
+--- a/Telegram/SourceFiles/data/data_file_click_handler.cpp
++++ b/Telegram/SourceFiles/data/data_file_click_handler.cpp
+@@ -17,6 +17,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "data/data_session.h"
+ #include "main/main_session.h"
+ #include "tele/tele_download_folders.h"
++#include "tele/tele_sealed_attachments.h"
+ 
+ FileClickHandler::FileClickHandler(FullMsgId context)
+ : _context(context) {
+@@ -70,6 +71,7 @@ DocumentOpenClickHandler::DocumentOpenClickHandler(
+ }
+ 
+ void DocumentOpenClickHandler::onClickImpl() const {
++	if (Tele::OpenSealedAttachment(context(), document())) return;
+ 	_handler(context());
+ }
+ 
+@@ -82,6 +84,7 @@ void DocumentSaveClickHandler::Save(
+ 		return;
+ 	}
+ 
++	if (mode == Mode::ToCacheOrFile && Tele::OpenSealedAttachment(origin, data)) return;
+ 	const auto toCache = (mode == Mode::ToCacheOrFile && data->saveToCache());
+ 	if (data->forbidsFileSave() && !(toCache && data->isVideoMessage())) {
+ 		return;
+@@ -177,6 +180,7 @@ void DocumentOpenWithClickHandler::Open(
+ 		return;
+ 	}
+ 
++	if (Tele::OpenSealedAttachment(origin, data)) return;
+ 	data->saveFromDataSilent();
+ 	const auto path = data->filepath(true);
+ 	if (!path.isEmpty()) {
+diff --git a/Telegram/SourceFiles/storage/file_upload.cpp b/Telegram/SourceFiles/storage/file_upload.cpp
+index 7698fa0886651d3d52425515e9e6d2b97ccb34c2..e03ab7fa5af77381d69de8b9d859689dc10497b7 100644
+--- a/Telegram/SourceFiles/storage/file_upload.cpp
++++ b/Telegram/SourceFiles/storage/file_upload.cpp
+@@ -369,7 +369,10 @@ void Uploader::upload(
+ 					std::move(file->goodThumbnailBytes),
+ 					Data::kImageCacheTag));
+ 		}
+-		if (!preparing && !file->content.isEmpty()) {
++		const auto sealed = !preparing && Tele::IsSealedUpload(file);
++		if (sealed) {
++			if (const auto media = document->activeMediaView()) media->setBytes(file->content);
++		} else if (!preparing && !file->content.isEmpty()) {
+ 			document->setDataAndCache(file->content);
+ 		}
+ 		if (!preparing
+@@ -378,6 +381,7 @@ void Uploader::upload(
+ 			document->setLocation(Core::FileLocation(file->filepath));
+ 		} else if (!preparing
+ 			&& !file->content.isEmpty()
++			&& !sealed
+ 			&& !document->saveToCache()
+ 			&& !document->forbidsFileSave()
+ 			&& !document->useStreamingLoader()
+diff --git a/Telegram/SourceFiles/tele/tele_sealed.cpp b/Telegram/SourceFiles/tele/tele_sealed.cpp
+index c3fa9472fa14228525ff12359cd46332228cda6f..e363877ed0a1209de71e6c14df5074c1d1a41d98 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed.cpp
+@@ -1,4 +1,5 @@
+ #include "tele/tele_sealed.h"
++#include "tele/tele_sealed_isolation.h"
+ 
+ #include "api/api_common.h"
+ #include "apiwrap.h"
+@@ -32,6 +33,7 @@
+ #include "tele/tele_sealed_jobs.h"
+ #include "tele/tele_sealed_send.h"
+ #include "tele/tele_sealed_rich_send.h"
++#include "tele/tele_sealed_text.h"
+ #include "tele/tele_sealed_transport.h"
+ #include "tele/tele_sealed_view.h"
+ #include "ui/boxes/confirm_box.h"
+@@ -294,7 +296,7 @@ void ComposeBox(
+ 		const auto clean = gsl::finally([&] {
+ 			OPENSSL_cleanse(plain.data(), size_t(plain.size()));
+ 		});
+-		if (plain.isEmpty() || plain.size() > kSealedPlaintextLimit) {
++		if (plain.size() > kSealedPlaintextLimit || !IsSealedTextAllowed(field->getLastText())) {
+ 			field->showError();
+ 			return;
+ 		}
+@@ -404,6 +406,10 @@ void DecryptMessageBox(
+ 			own, expected, context, epoch, label, envelope = *envelope, keys, permit = std::move(permit)] {
+ 			const auto result = std::make_shared<ManualPlainText>();
+ 			result->bytes = SealedDecrypt(keys.identity.privateKey, expected, envelope, context);
++			if (result->bytes && !CheckSealedText(*result->bytes, false)) {
++				OPENSSL_cleanse(result->bytes->data(), size_t(result->bytes->size()));
++				result->bytes.reset();
++			}
+ 			crl::on_main([weak, weakController, weakSession, state, id, token, from,
+ 				outgoing, own, expected, epoch, result, label] {
+ 				const auto box = weak.get();
+@@ -427,7 +433,7 @@ void DecryptMessageBox(
+ 					return;
+ 				}
+ 				const auto text = QString::fromUtf8(*result->bytes);
+-				if (text.toUtf8() != *result->bytes) {
++				if (text.toUtf8() != *result->bytes || !IsSealedTextAllowed(text)) {
+ 					label->setText(Lower(u"The verified key couldn’t decrypt this message."_q));
+ 					return;
+ 				}
+@@ -698,7 +704,7 @@ void AddSealedMessageAction(
+ 	}
+ 	const auto media = item->media();
+ 	const auto document = media ? media->document() : nullptr;
+-	if (document && document->filename() == u"message.teleenc"_q) {
++	if (IsSealedAttachment(item, document)) {
+ 		const auto id = item->fullId();
+ 		const auto open = [=](SealedFileAction action) {
+ 			const auto resolved = controller->session().data().message(id);
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_attachments.cpp b/Telegram/SourceFiles/tele/tele_sealed_attachments.cpp
+index d7be168059be3b61372c15f1dfb6246e7203ebd1..c0096280fc1b34e197c2d0c9c326611567788c9d 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_attachments.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_attachments.cpp
+@@ -5,6 +5,8 @@
+ #include "base/timer.h"
+ #include "base/weak_qptr.h"
+ #include "core/file_utilities.h"
++#include "core/application.h"
++#include "core/mime_type.h"
+ #include "data/data_chat_participant_status.h"
+ #include "data/data_document.h"
+ #include "data/data_document_media.h"
+@@ -24,6 +26,10 @@
+ #include "tele/tele_sealed.h"
+ #include "tele/tele_sealed_auto.h"
+ #include "tele/tele_sealed_crypto.h"
++#include "tele/tele_sealed_download.h"
++#include "tele/tele_sealed_media_cache.h"
++#include "tele/tele_options.h"
++#include "tele/secret/secret_chats.h"
+ #include "tele/tele_sealed_files.h"
+ #include "tele/tele_sealed_jobs.h"
+ #include "tele/tele_sealed_send.h"
+@@ -33,6 +39,9 @@
+ #include "ui/widgets/buttons.h"
+ #include "ui/widgets/checkbox.h"
+ #include "ui/widgets/labels.h"
++#include "ui/painter.h"
++#include "ui/text/format_values.h"
++#include "window/window_controller.h"
+ #include "window/window_session_controller.h"
+ #include "styles/style_boxes.h"
+ #include "styles/style_layers.h"
+@@ -44,7 +53,7 @@
+ #include <QtCore/QMimeDatabase>
+ #include <QtCore/QMimeType>
+ #include <QtCore/QSaveFile>
+-#include <QtCore/QTemporaryDir>
++#include <QtCore/QCryptographicHash>
+ 
+ #include <openssl/crypto.h>
+ 
+@@ -53,8 +62,7 @@
+ namespace Tele {
+ namespace {
+ 
+-constexpr auto kCiphertextLimit = qsizetype(34 * 1024 * 1024);
+-constexpr auto kDownloadTimeout = crl::time(90 * 1000);
++constexpr auto kPreviewIdle = crl::time(5 * 60 * 1000);
+ 
+ void Cleanse(QByteArray &bytes) {
+ 	if (!bytes.isEmpty()) {
+@@ -85,8 +93,11 @@ struct SendState {
+ 
+ struct PlainFile {
+ 	std::optional<SealedFilePayload> file;
++	QImage image;
++	QByteArray digest;
+ 
+ 	~PlainFile() {
++		if (!image.isNull() && image.isDetached()) OPENSSL_cleanse(image.bits(), size_t(image.sizeInBytes()));
+ 		if (file) {
+ 			Cleanse(file->bytes);
+ 		}
+@@ -95,13 +106,10 @@ struct PlainFile {
+ 
+ struct OpenState {
+ 	std::shared_ptr<PlainFile> plain;
+-	std::shared_ptr<Data::DocumentMedia> media;
+-	std::shared_ptr<QTemporaryDir> temporary;
+-	QString path;
++	rpl::lifetime download;
+ 	QByteArray pending;
+ 	bool active = true;
+ 	bool processing = false;
+-	bool ownDownload = false;
+ 	bool choosingPath = false;
+ };
+ 
+@@ -324,26 +332,13 @@ void SendBox(
+ 	box->addButton(rpl::single(Lower(u"Cancel"_q)), [=] { box->closeBox(); });
+ }
+ 
+-[[nodiscard]] std::optional<QByteArray> AvailableCiphertext(
+-		not_null<DocumentData*> document,
+-		const std::shared_ptr<OpenState> &state) {
+-	const auto bytes = state->media->bytes();
+-	if (!bytes.isEmpty()) {
+-		return bytes.size() <= kCiphertextLimit
+-			? std::make_optional(bytes)
+-			: std::nullopt;
+-	}
+-	if (!state->path.isEmpty()) {
+-		if (auto bytes = ReadFile(state->path, kCiphertextLimit)) {
+-			return bytes;
+-		}
+-	}
+-	const auto &location = document->location(true);
+-	if (!location.isEmpty() && location.accessEnable()) {
+-		const auto guard = gsl::finally([&] { location.accessDisable(); });
+-		return ReadFile(location.name(), kCiphertextLimit);
+-	}
+-	return std::nullopt;
++[[nodiscard]] QString SuggestedName(const QString &name) {
++	return (Core::DetectNameType(name) == Core::NameType::Executable
++		|| name.startsWith(u'.') || name.endsWith(u".lnk"_q, Qt::CaseInsensitive)
++		|| name.endsWith(u".url"_q, Qt::CaseInsensitive)
++		|| name.endsWith(u".desktop"_q, Qt::CaseInsensitive))
++		? u"file.bin"_q
++		: name;
+ }
+ 
+ [[nodiscard]] bool WriteDecryptedFile(const QString &path, const QByteArray &bytes) {
+@@ -366,7 +361,7 @@ void SavePlainFile(
+ 		box.get(),
+ 		Lower(u"Save decrypted file"_q),
+ 		FileDialog::AllFilesFilter(),
+-		state->plain->file->name,
++		SuggestedName(state->plain->file->name),
+ 		crl::guard(box, [=](QString &&path) {
+ 			state->choosingPath = false;
+ 			const auto window = controller.get();
+@@ -396,24 +391,18 @@ void OpenBox(
+ 	box->setWidth(st::boxWideWidth);
+ 	box->setMaxHeight(st::boxMaxListHeight);
+ 	box->setTitle(rpl::single(Lower(u"Encrypted file"_q)));
+-	if (!peer || !document || !SealedPeerAllowed(peer)
+-		|| item->Get<HistoryMessageForwarded>() || document->filename() != u"message.teleenc"_q
+-		|| document->size <= 0 || document->size > kCiphertextLimit
+-		|| document->hasWebLocation() || !document->hasRemoteLocation()) {
++	if (!peer || !IsSealedAttachment(item, document) || !SealedPeerAllowed(peer)) {
+ 		controller->showToast(Lower(u"This encrypted file is unavailable or too large."_q));
+ 		box->closeBox();
+ 		return;
+ 	}
+ 	const auto from = item->from()->id;
+ 	const auto outgoing = from == session->userPeerId();
+-	if (!outgoing && from != peer->id) {
+-		box->closeBox();
+-		return;
+-	}
+-	auto keys = SealedKeys(controller, peer, outgoing
+-		? SealedKeyPurpose::ReadOwn
+-		: SealedKeyPurpose::ReadIncoming);
++	const auto purpose = outgoing ? SealedKeyPurpose::ReadOwn : SealedKeyPurpose::ReadIncoming;
++	const auto automatic = SealedAutomaticSelected(item->history());
++	auto keys = automatic ? SealedAutomaticKeys(item->history(), purpose) : SealedKeys(controller, peer, purpose);
+ 	if (!keys) {
++		if (automatic) controller->showToast(Lower(u"Check your encryption keys."_q));
+ 		box->closeBox();
+ 		return;
+ 	}
+@@ -424,7 +413,8 @@ void OpenBox(
+ 	const auto expected = outgoing ? keys->identity.publicKey : keys->peerKey;
+ 	const auto epoch = SealedAutomaticEpoch();
+ 	const auto state = std::make_shared<OpenState>();
+-	state->media = document->createMediaView();
++	const auto documentId = document->id;
++	const auto declaredSize = document->size;
+ 	const auto weak = base::make_weak(box);
+ 	const auto controllerWeak = base::make_weak(controller);
+ 	const auto sessionWeak = base::make_weak(session);
+@@ -441,10 +431,32 @@ void OpenBox(
+ 			return false;
+ 		}
+ 		const auto resolved = owner->data().message(itemId);
+-		return resolved && resolved->from()->id == from && !resolved->Get<HistoryMessageForwarded>()
+-			&& resolved->media() && resolved->media()->document() == document;
++		return IsSealedAttachment(resolved, document) && resolved->from()->id == from
++			&& document->id == documentId && document->size == declaredSize
++			&& SealedAutomaticSelected(resolved->history()) == automatic;
++	};
++	const auto picture = box->addRow(object_ptr<Ui::RpWidget>(box), style::al_justify);
++	picture->resize(picture->width(), 0);
++	picture->paintRequest() | rpl::on_next([=] {
++		if (!state->plain || state->plain->image.isNull() || !current()) return;
++		const auto &image = state->plain->image;
++		auto p = QPainter(picture);
++		const auto quality = PainterHighQualityEnabler(p);
++		const auto size = image.size().scaled(picture->size(), Qt::KeepAspectRatio);
++		p.drawImage(QRect((picture->width() - size.width()) / 2, 0, size.width(), size.height()), image);
++	}, picture->lifetime());
++	const auto progress = box->lifetime().make_state<base::Timer>([=] {
++		if (!current()) return;
++		const auto item = sessionWeak->data().message(itemId);
++		const auto bytes = SealedDownloadProgress(item);
++		if (bytes > 0) label->setText(LowerOnly(Ui::FormatDownloadText(bytes, declaredSize)));
++	});
++	const auto idle = box->lifetime().make_state<base::Timer>([=] { box->closeBox(); });
++	const auto choosePath = [=] {
++		if (!current()) return;
++		idle->callOnce(kPreviewIdle);
++		SavePlainFile(box, controllerWeak, state, current);
+ 	};
+-	const auto choosePath = [=] { SavePlainFile(box, controllerWeak, state, current); };
+ 	const auto save = box->addButton(rpl::single(Lower(u"Save as"_q)), choosePath);
+ 	save->setDisabled(true);
+ 	box->addButton(rpl::single(Lower(u"Close"_q)), [=] { box->closeBox(); });
+@@ -455,23 +467,29 @@ void OpenBox(
+ 		state->active = false;
+ 		state->plain.reset();
+ 		state->pending.clear();
+-		if (sessionWeak && state->ownDownload
+-			&& document->loadingFilePath() == state->path) {
+-			document->cancel();
+-		}
+-		state->temporary.reset();
++		state->download.destroy();
++		progress->cancel();
++		idle->cancel();
++		picture->update();
+ 		label->setText(QString());
+ 	};
+ 	GuardSealedBox(box, session, clear);
+-	box->boxClosing() | rpl::on_next(clear, box->lifetime());
++	session->data().itemRemoved() | rpl::on_next([=](not_null<const HistoryItem*> removed) {
++		if (removed->fullId() == itemId) box->closeBox();
++	}, box->lifetime());
+ 	SealedAutomaticChanges() | rpl::on_next([=] {
+-		if (SealedAutomaticEpoch() != epoch) box->closeBox();
++		if (!current()) box->closeBox();
+ 	}, box->lifetime());
+ 	const auto decrypt = [=](QByteArray ciphertext) {
+ 		if (!state->active || state->processing) {
+ 			return;
+ 		}
+-		if (SealedAutomaticEpoch() != epoch) return;
++		progress->cancel();
++		if (!current() || ciphertext.size() != declaredSize) {
++			box->closeBox();
++			return;
++		}
++		label->setText(Lower(u"Decrypting…"_q));
+ 		auto permit = TrySealedDecryptJob();
+ 		if (!permit) {
+ 			state->pending = std::move(ciphertext);
+@@ -490,7 +508,10 @@ void OpenBox(
+ 			auto result = std::make_shared<PlainFile>();
+ 			if (plain) {
+ 				const auto cleanse = gsl::finally([&] { Cleanse(*plain); });
+-				result->file = OpenSealedFilePayload(*plain);
++				result->file = OpenSealedFilePayload(*plain, &result->image);
++				if (!result->image.isNull()) {
++					result->digest = QCryptographicHash::hash(ciphertext, QCryptographicHash::Sha256);
++				}
+ 			}
+ 			crl::on_main(weak, [=] {
+ 				const auto strong = weak.get();
+@@ -505,12 +526,16 @@ void OpenBox(
+ 				}
+ 				state->plain = result;
+ 				const auto &file = *result->file;
+-				label->setText(Lower(Plural(
+-					u"Decrypted file: %1 (%2 byte)."_q,
+-					u"Decrypted file: %1 (%2 bytes)."_q,
+-					file.bytes.size()))
+-					.arg(file.name)
+-					.arg(file.bytes.size()));
++				label->setText(LowerOnly(file.name) + u" · "_q + LowerOnly(Ui::FormatSizeText(file.bytes.size())));
++				if (!result->image.isNull()) {
++					const auto size = result->image.size().scaled(st::boxWideWidth, st::boxWideWidth, Qt::KeepAspectRatio);
++					picture->resize(picture->width(), size.height());
++					picture->update();
++					if (automatic) {
++						RetrySealedMedia(sessionWeak->data().message(itemId), result->image, result->digest);
++					}
++				}
++				idle->callOnce(kPreviewIdle);
+ 				save->setDisabled(false);
+ 				if (action == SealedFileAction::SaveAs) {
+ 					choosePath();
+@@ -523,47 +548,69 @@ void OpenBox(
+ 			decrypt(std::exchange(state->pending, QByteArray()));
+ 		}
+ 	}, box->lifetime());
+-	if (auto bytes = AvailableCiphertext(document, state)) {
+-		decrypt(std::move(*bytes));
+-		return;
+-	}
+-	const auto downloaded = [=] {
+-		if (!state->active || state->processing || !state->pending.isEmpty() || document->loading()) {
+-			return;
+-		}
+-		if (auto bytes = AvailableCiphertext(document, state)) {
+-			decrypt(std::move(*bytes));
+-		} else {
+-			label->setText(Lower(u"The encrypted file could not be downloaded."_q));
+-		}
+-	};
+-	session->downloaderTaskFinished(
+-	) | rpl::on_next(downloaded, box->lifetime());
+-	if (!document->loading()) {
+-		state->temporary = std::make_shared<QTemporaryDir>();
+-		if (!state->temporary->isValid()) {
+-			label->setText(Lower(u"A temporary encrypted download could not be created."_q));
++	box->showLoading(true);
++	ReadLocalSealedFile(document, crl::guard(box, [=](QByteArray local) {
++		if (!current()) return;
++		if (!local.isEmpty()) {
++			decrypt(std::move(local));
+ 			return;
+ 		}
+-		state->path = state->temporary->filePath(u"message.teleenc"_q);
+-		state->ownDownload = true;
+-		document->save(Data::FileOriginMessage(itemId), state->path);
+-		downloaded();
+-	}
+-	const auto timeout = box->lifetime().make_state<base::Timer>([=] {
+-		if (state->active && !state->processing && state->pending.isEmpty()) {
+-			state->processing = true;
+-			if (state->ownDownload && document->loadingFilePath() == state->path) {
+-				document->cancel();
+-			}
+-			label->setText(Lower(u"The encrypted download timed out. Open the file again to retry."_q));
+-		}
+-	});
+-	timeout->callOnce(kDownloadTimeout);
++		const auto item = sessionWeak->data().message(itemId);
++		progress->callEach(300);
++		DownloadSealedFile(item) | rpl::on_next_error([=](QByteArray bytes) {
++			decrypt(std::move(bytes));
++		}, [=](SealedDownloadError error) {
++			if (!state->active) return;
++			progress->cancel();
++			box->showLoading(false);
++			label->setText(error == SealedDownloadError::Timeout
++				? Lower(u"The encrypted download timed out. Open the file again to retry."_q)
++				: Lower(u"The encrypted file could not be downloaded."_q));
++		}, state->download);
++	}));
+ }
+ 
+ }
+ 
++bool IsSealedDocument(const DocumentData *document) {
++	return document && SealedFileSizeAllowed(document->size)
++		&& document->filename() == u"message.teleenc"_q
++		&& document->mimeString() == u"application/octet-stream"_q
++		&& EncryptedMessages();
++}
++
++bool IsSealedAttachment(const HistoryItem *item, const DocumentData *document) {
++	if (!item || !IsSealedDocument(document)
++		|| !item->media() || item->media()->document() != document
++		|| document->hasWebLocation() || !document->hasRemoteLocation() || document->uploading()
++		|| document->forbidsFileSave() || item->forbidsSaving() || item->isService()
++		|| item->Get<HistoryMessageForwarded>() || item->groupId() || !item->originalText().empty()
++		|| !item->computeUnavailableReason().isEmpty()) return false;
++	const auto peer = item->history()->peer->asUser();
++	return peer && !peer->isBot() && !peer->isServiceUser() && !Secret::IsSecretPeer(peer)
++		&& &item->history()->session() == &document->session()
++		&& (item->from()->id == peer->id || item->from()->id == document->session().userPeerId());
++}
++
++bool OpenSealedAttachment(const Data::FileOrigin &origin, not_null<DocumentData*> document) {
++	const auto id = std::get_if<Data::FileOriginMessage>(&origin.data);
++	return id && OpenSealedAttachment(*id, document);
++}
++
++bool OpenSealedAttachment(FullMsgId context, not_null<DocumentData*> document) {
++	if (!context || !IsSealedDocument(document)) return false;
++	const auto item = document->owner().message(context);
++	if (!IsSealedAttachment(item, document)) return false;
++	const auto peer = item->history()->peer;
++	auto window = Core::App().windowForShowingHistory(peer);
++	if (!window) window = Core::App().windowFor(peer);
++	const auto controller = window ? window->sessionController() : nullptr;
++	if (controller && &controller->session() == &document->session() && !Core::App().passcodeLocked()) {
++		ShowSealedFileOpen(controller, item, SealedFileAction::Decrypt);
++	}
++	return true;
++}
++
+ void ShowSealedFileSend(
+ 		not_null<Window::SessionController*> controller,
+ 		not_null<UserData*> peer) {
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_attachments.h b/Telegram/SourceFiles/tele/tele_sealed_attachments.h
+index 90dd426b16da575be54e8b08e4d5f0a4056645ec..bddf4997a4be551c9c62a724e995220876f22f87 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_attachments.h
++++ b/Telegram/SourceFiles/tele/tele_sealed_attachments.h
+@@ -1,8 +1,14 @@
+ #pragma once
+ 
++class DocumentData;
++struct FullMsgId;
+ class HistoryItem;
+ class UserData;
+ 
++namespace Data {
++struct FileOrigin;
++}
++
+ namespace Window {
+ class SessionController;
+ }
+@@ -14,6 +20,18 @@ enum class SealedFileAction {
+ 	SaveAs,
+ };
+ 
++void ReadLocalSealedFile(not_null<DocumentData*> document, Fn<void(QByteArray)> done);
++[[nodiscard]] bool IsSealedDocument(const DocumentData *document);
++[[nodiscard]] bool IsSealedAttachment(
++	const HistoryItem *item,
++	const DocumentData *document);
++[[nodiscard]] bool OpenSealedAttachment(
++	const Data::FileOrigin &origin,
++	not_null<DocumentData*> document);
++[[nodiscard]] bool OpenSealedAttachment(
++	FullMsgId context,
++	not_null<DocumentData*> document);
++
+ void ShowSealedFileSend(
+ 	not_null<Window::SessionController*> controller,
+ 	not_null<UserData*> peer);
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_auto.cpp b/Telegram/SourceFiles/tele/tele_sealed_auto.cpp
+index 9e4aef3350ecbfddc933d59ad20a8b18d099e92a..db2988cd9fd011a7cb16f077d6633434e8cb23fe 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_auto.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_auto.cpp
+@@ -1,4 +1,5 @@
+ #include "tele/tele_sealed_auto.h"
++#include "tele/tele_sealed_isolation.h"
+ 
+ #include "base/options.h"
+ #include "base/weak_qptr.h"
+@@ -67,6 +68,7 @@ void Invalidate() {
+ 		Runtime->cachedSession = nullptr;
+ 	}
+ 	++Epoch;
++	StopSealedTextChecks();
+ 	ClearProtectedClipboard();
+ 	ClearSealedSearch();
+ 	ClearSealedViews();
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_crypto.cpp b/Telegram/SourceFiles/tele/tele_sealed_crypto.cpp
+index 9b16a24a39c3ecf027648f1d4f1c4303dd2ca37a..a67350204e042901195b64c98e368a937c7cadc7 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_crypto.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_crypto.cpp
+@@ -528,22 +528,28 @@ struct HpkeContext {
+ 	return QByteArray(padded.constData() + kLengthSize, length);
+ }
+ 
+-[[nodiscard]] bool ValidEnvelope(
+-		const QByteArray &envelope,
+-		char version = kEnvelopeVersion,
+-		qsizetype limit = kSealedPlaintextLimit) {
+-	if (envelope.size() < kHeaderSize + 2 * (PaddedSize(1, version) + kTagSize)
+-		|| envelope.size() > kHeaderSize + 2 * (PaddedSize(limit, version) + kTagSize)
+-		|| envelope.front() != version
+-		|| (envelope.size() - kHeaderSize) % 2 != 0) {
++[[nodiscard]] bool ValidEnvelopeSize(
++		qint64 size,
++		char version,
++		qsizetype limit) {
++	if (size < kHeaderSize + 2 * (PaddedSize(1, version) + kTagSize)
++		|| size > kHeaderSize + 2 * (PaddedSize(limit, version) + kTagSize)
++		|| (size - kHeaderSize) % 2 != 0) {
+ 		return false;
+ 	}
+-	const auto padded = (envelope.size() - kHeaderSize) / 2 - kTagSize;
++	const auto padded = (size - kHeaderSize) / 2 - kTagSize;
+ 	return (version == kEnvelopeVersion)
+ 		? padded == PaddedSize(1, version)
+ 		: padded % kFileBucket == 0;
+ }
+ 
++[[nodiscard]] bool ValidEnvelope(
++		const QByteArray &envelope,
++		char version = kEnvelopeVersion,
++		qsizetype limit = kSealedPlaintextLimit) {
++	return ValidEnvelopeSize(envelope.size(), version, limit) && envelope.front() == version;
++}
++
+ [[nodiscard]] QByteArray Binding(
+ 		const char *label,
+ 		char role,
+@@ -845,6 +851,14 @@ std::optional<QByteArray> SealedDecrypt(
+ 		kSealedPlaintextLimit);
+ }
+ 
++bool SealedFileSizeAllowed(qint64 size) {
++	return ValidEnvelopeSize(size, kFileVersion, kSealedFileLimit);
++}
++
++bool IsSealedFileEnvelope(const QByteArray &data) {
++	return ValidEnvelope(data, kFileVersion, kSealedFileLimit);
++}
++
+ std::optional<QByteArray> SealedEncryptFile(
+ 		const QByteArray &senderPrivateKey,
+ 		const QByteArray &recipientPublicKey,
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_crypto.h b/Telegram/SourceFiles/tele/tele_sealed_crypto.h
+index ab70ecc8b570f4ef98d1424cf4fdf6b2b184d9a5..5be7d8e6cd4ee8e84dee8f58a1b7329b7fb7fa34 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_crypto.h
++++ b/Telegram/SourceFiles/tele/tele_sealed_crypto.h
+@@ -42,6 +42,8 @@ struct SealedIdentity {
+ 	const QByteArray &expectedSenderPublicKey,
+ 	const QByteArray &envelope,
+ 	const QByteArray &context);
++[[nodiscard]] bool SealedFileSizeAllowed(qint64 size);
++[[nodiscard]] bool IsSealedFileEnvelope(const QByteArray &data);
+ [[nodiscard]] std::optional<QByteArray> SealedEncryptFile(
+ 	const QByteArray &senderPrivateKey,
+ 	const QByteArray &recipientPublicKey,
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_download.cpp b/Telegram/SourceFiles/tele/tele_sealed_download.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..2e06d6befc03638449d3ec6c4b147c6b0946f783
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_download.cpp
+@@ -0,0 +1,363 @@
++#include "tele/tele_sealed_download.h"
++
++#include "base/timer.h"
++#include "base/weak_ptr.h"
++#include "core/application.h"
++#include "crl/crl_on_main.h"
++#include "data/data_document.h"
++#include "data/data_file_origin.h"
++#include "data/data_media_types.h"
++#include "data/data_session.h"
++#include "history/history.h"
++#include "history/history_item.h"
++#include "main/main_session.h"
++#include "storage/download_manager_mtproto.h"
++#include "tele/tele_sealed_attachments.h"
++#include "tele/tele_sealed_auto.h"
++#include "ui/image/image_location.h"
++
++#include <algorithm>
++#include <bitset>
++#include <cstring>
++#include <map>
++#include <memory>
++#include <optional>
++
++namespace Tele {
++namespace {
++
++constexpr auto kCacheBytes = qsizetype(40 * 1024 * 1024);
++constexpr auto kCacheCount = size_t(32);
++constexpr auto kRetention = crl::time(5 * 60 * 1000);
++constexpr auto kIdleTimeout = crl::time(90 * 1000);
++constexpr auto kMaxActive = 2;
++constexpr auto kPart = qint64(Storage::kDownloadPartSize);
++
++using Error = SealedDownloadError;
++using Consumer = rpl::consumer<QByteArray, Error>;
++
++struct Key {
++	FullMsgId id;
++	DocumentId document = 0;
++	qint64 size = 0;
++	uint64 epoch = 0;
++
++	friend auto operator<=>(const Key&, const Key&) = default;
++};
++
++Key Identity(not_null<HistoryItem*> item) {
++	const auto file = item->media() ? item->media()->document() : nullptr;
++	return {
++		item->fullId(),
++		file ? file->id : 0,
++		file ? file->size : 0,
++		SealedAutomaticEpoch(),
++	};
++}
++
++void FailLater(Consumer consumer) {
++	crl::on_main([=] { consumer.put_error(Error::Failed); });
++}
++
++class Downloads;
++std::map<Main::Session*, Downloads*> Sessions;
++int ActiveCount = 0;
++
++class Transfer final : public Storage::DownloadMtprotoTask {
++public:
++	Transfer(
++		not_null<DocumentData*> file,
++		FullMsgId id,
++		Fn<void(std::optional<Error>)> done)
++	: DownloadMtprotoTask(
++		&file->session().downloader(),
++		file->videoPreloadLocation(),
++		Data::FileOriginMessage(id))
++	, _bytes(file->size, Qt::Uninitialized)
++	, _done(std::move(done))
++	, _timeout([this] { finish(Error::Timeout); }) {
++		++ActiveCount;
++	}
++
++	~Transfer() override {
++		--ActiveCount;
++	}
++
++	void start() {
++		_timeout.callOnce(kIdleTimeout, Qt::PreciseTimer);
++		addToQueue();
++	}
++
++	[[nodiscard]] qint64 received() const {
++		return _received;
++	}
++
++	[[nodiscard]] QByteArray takeBytes() {
++		return std::move(_bytes);
++	}
++
++private:
++	bool readyToRequest() const override {
++		return !_finished && _next < _bytes.size();
++	}
++
++	int64 takeNextRequestOffset() override {
++		Expects(readyToRequest());
++		const auto result = _next;
++		_next += kPart;
++		return result;
++	}
++
++	bool feedPart(int64 offset, const QByteArray &bytes) override {
++		if (_finished) return false;
++		if (offset < 0 || offset >= _bytes.size() || offset >= _next
++			|| offset % kPart || _parts[offset / kPart]
++			|| bytes.size() != std::min(kPart, _bytes.size() - offset)) {
++			cancelOnFail();
++			return false;
++		}
++		_parts.set(offset / kPart);
++		std::memcpy(_bytes.data() + offset, bytes.constData(), bytes.size());
++		_received += bytes.size();
++		if (_received == _bytes.size()) {
++			finish(std::nullopt);
++		} else {
++			_timeout.callOnce(kIdleTimeout, Qt::PreciseTimer);
++		}
++		return true;
++	}
++
++	void cancelOnFail() override {
++		finish(Error::Failed);
++	}
++
++	void finish(std::optional<Error> error) {
++		if (_finished) return;
++		_finished = true;
++		_timeout.cancel();
++		crl::on_main(this, [this, error] {
++			const auto done = std::move(_done);
++			done(error);
++		});
++	}
++
++	QByteArray _bytes;
++	Fn<void(std::optional<Error>)> _done;
++	base::Timer _timeout;
++	std::bitset<(kSealedCipherLimit + kPart - 1) / kPart> _parts;
++	qint64 _next = 0;
++	qint64 _received = 0;
++	bool _finished = false;
++
++};
++
++struct Request {
++	std::unique_ptr<Transfer> transfer;
++	std::map<uint64, Consumer> observers;
++};
++
++struct Cached {
++	QByteArray bytes;
++	crl::time expires = 0;
++};
++
++class Downloads final : public base::has_weak_ptr {
++public:
++	explicit Downloads(not_null<Main::Session*> session)
++	: _session(session)
++	, _expiry([this] { prune(); }) {
++		Sessions.emplace(session, this);
++		session->data().itemRemoved() | rpl::on_next([this](
++				not_null<const HistoryItem*> item) {
++			forget(item->fullId());
++		}, _lifetime);
++		session->data().itemIdChanged() | rpl::on_next([this](
++				const Data::Session::IdChange &change) {
++			forget({ change.newId.peer, change.oldId });
++			forget(change.newId);
++		}, _lifetime);
++		session->data().sessionDataAboutToBeCleared() | rpl::on_next([this] {
++			_closed = true;
++			clear();
++		}, _lifetime);
++	}
++
++	~Downloads() {
++		Sessions.erase(_session);
++		clear();
++	}
++
++	void clear() {
++		invalidate_weak_ptrs(this);
++		_expiry.cancel();
++		_cache.clear();
++		for (const auto &[key, request] : _requests) reject(request);
++		_requests.clear();
++	}
++
++	qint64 progress(const Key &key) const {
++		const auto active = _requests.find(key);
++		if (active != _requests.end()) return active->second.transfer->received();
++		const auto i = _cache.find(key);
++		return (i != _cache.end() && i->second.expires > crl::now())
++			? i->second.bytes.size()
++			: 0;
++	}
++
++	rpl::lifetime subscribe(Key key, Consumer consumer) {
++		const auto file = resolve(key);
++		if (!file) {
++			FailLater(consumer);
++			return {};
++		}
++		const auto weak = base::make_weak(this);
++		prune();
++		if (const auto i = _cache.find(key); i != _cache.end()) {
++			i->second.expires = crl::now() + kRetention;
++			crl::on_main([=] {
++				if (weak) weak->deliver(key, consumer);
++				else consumer.put_error(Error::Failed);
++			});
++			return {};
++		}
++		const auto token = ++_token;
++		const auto [i, added] = _requests.try_emplace(key);
++		if (added && ActiveCount >= kMaxActive) {
++			_requests.erase(i);
++			FailLater(consumer);
++			return {};
++		}
++		auto &request = i->second;
++		request.observers.emplace(token, consumer);
++		if (added) {
++			request.transfer = std::make_unique<Transfer>(file, key.id,
++				[this, key](std::optional<Error> error) { finish(key, error); });
++			request.transfer->start();
++		}
++		return [=] {
++			if (weak) weak->unsubscribe(key, token);
++		};
++	}
++
++private:
++	DocumentData *resolve(const Key &key) const {
++		if (_closed || Core::Quitting() || key.epoch != SealedAutomaticEpoch()
++			|| key.size <= 0 || key.size > kSealedCipherLimit) return nullptr;
++		const auto item = _session->data().message(key.id);
++		const auto file = item && item->media() ? item->media()->document() : nullptr;
++		return (file && file->id == key.document && file->size == key.size
++			&& IsSealedAttachment(item, file) && file->videoPreloadLocation().valid())
++			? file
++			: nullptr;
++	}
++
++	void unsubscribe(const Key &key, uint64 token) {
++		const auto i = _requests.find(key);
++		if (i == _requests.end()) return;
++		i->second.observers.erase(token);
++		if (i->second.observers.empty()) _requests.erase(i);
++	}
++
++	static void reject(const Request &request) {
++		for (const auto &[token, consumer] : request.observers) FailLater(consumer);
++	}
++
++	void forget(FullMsgId id) {
++		std::erase_if(_cache, [=](const auto &entry) {
++			return entry.first.id == id;
++		});
++		std::erase_if(_requests, [=](const auto &entry) {
++			if (entry.first.id != id) return false;
++			reject(entry.second);
++			return true;
++		});
++	}
++
++	void prune(qsizetype reserve = 0) {
++		const auto now = crl::now();
++		auto total = qsizetype();
++		for (const auto &[key, entry] : _cache) total += entry.bytes.size();
++		while (!_cache.empty()) {
++			const auto first = std::min_element(_cache.begin(), _cache.end(),
++				[](const auto &a, const auto &b) {
++					return a.second.expires < b.second.expires;
++				});
++			const auto left = first->second.expires - now;
++			if (left > 0 && total + reserve <= kCacheBytes
++				&& _cache.size() + (reserve ? 1 : 0) <= kCacheCount) {
++				_expiry.callOnce(left, Qt::PreciseTimer);
++				return;
++			}
++			total -= first->second.bytes.size();
++			_cache.erase(first);
++		}
++		_expiry.cancel();
++	}
++
++	void deliver(const Key &key, Consumer consumer) const {
++		const auto i = _cache.find(key);
++		if (i == _cache.end() || i->second.expires <= crl::now() || !resolve(key)) {
++			consumer.put_error(Error::Failed);
++			return;
++		}
++		if (consumer.put_next(QByteArray(i->second.bytes))) consumer.put_done();
++	}
++
++	void finish(Key key, std::optional<Error> error) {
++		const auto i = _requests.find(key);
++		if (i == _requests.end()) return;
++		auto observers = std::move(i->second.observers);
++		if (!error && resolve(key)) {
++			prune(key.size);
++			_cache[key] = { i->second.transfer->takeBytes(), crl::now() + kRetention };
++			if (!_expiry.isActive()) _expiry.callOnce(kRetention, Qt::PreciseTimer);
++		}
++		_requests.erase(i);
++		const auto weak = base::make_weak(this);
++		for (const auto &[token, consumer] : observers) {
++			if (error || !weak) {
++				consumer.put_error(error.value_or(Error::Failed));
++			} else {
++				weak->deliver(key, consumer);
++			}
++		}
++	}
++
++	const not_null<Main::Session*> _session;
++	base::Timer _expiry;
++	std::map<Key, Cached> _cache;
++	std::map<Key, Request> _requests;
++	uint64 _token = 0;
++	bool _closed = false;
++	rpl::lifetime _lifetime;
++
++};
++
++}
++
++rpl::producer<QByteArray, SealedDownloadError> DownloadSealedFile(
++		not_null<HistoryItem*> item) {
++	const auto session = &item->history()->session();
++	const auto i = Sessions.find(session);
++	const auto state = (i == Sessions.end())
++		? session->lifetime().make_state<Downloads>(session)
++		: i->second;
++	const auto key = Identity(item);
++	const auto weak = base::make_weak(state);
++	return rpl::make_producer<QByteArray, Error>([=](Consumer consumer) {
++		if (weak) return weak->subscribe(key, consumer);
++		FailLater(consumer);
++		return rpl::lifetime();
++	});
++}
++
++qint64 SealedDownloadProgress(not_null<HistoryItem*> item) {
++	const auto i = Sessions.find(&item->history()->session());
++	return (i == Sessions.end()) ? 0 : i->second->progress(Identity(item));
++}
++
++void ClearSealedDownloads() {
++	for (const auto &[session, state] : Sessions) state->clear();
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_download.h b/Telegram/SourceFiles/tele/tele_sealed_download.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..f216f3a462b8d6eb9b1bcd19defb1eea927bd8d5
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_download.h
+@@ -0,0 +1,23 @@
++#pragma once
++
++#include "base/basic_types.h"
++
++#include <rpl/producer.h>
++
++class HistoryItem;
++
++namespace Tele {
++
++inline constexpr auto kSealedCipherLimit = qsizetype(34 * 1024 * 1024);
++
++enum class SealedDownloadError {
++	Failed,
++	Timeout,
++};
++
++[[nodiscard]] rpl::producer<QByteArray, SealedDownloadError> DownloadSealedFile(
++	not_null<HistoryItem*> item);
++[[nodiscard]] qint64 SealedDownloadProgress(not_null<HistoryItem*> item);
++void ClearSealedDownloads();
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_files.cpp b/Telegram/SourceFiles/tele/tele_sealed_files.cpp
+index 95024ea5ebbef6af086a71e61f2470aa81d4da97..00aec817ca148444de8e058409f0446f795f09dc 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_files.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_files.cpp
+@@ -1,4 +1,5 @@
+ #include "tele/tele_sealed_files.h"
++#include "tele/tele_sealed_isolation.h"
+ 
+ #include <QtCore/QBuffer>
+ #include <QtCore/QIODevice>
+@@ -134,7 +135,7 @@ qint64 BoundedOutput::writeData(const char *data, qint64 size) {
+ 	return result;
+ }
+ 
+-[[nodiscard]] bool PixelPngAllowed(const QByteArray &bytes) {
++[[nodiscard]] bool PixelPngAllowed(const QByteArray &bytes, QImage *image = nullptr) {
+ 	if (!bytes.startsWith(QByteArray::fromHex("89504e470d0a1a0a"))) {
+ 		return false;
+ 	}
+@@ -202,6 +203,10 @@ qint64 BoundedOutput::writeData(const char *data, qint64 size) {
+ 	if (!ended) {
+ 		return false;
+ 	}
++	if (image) {
++		*image = ReadSealedPixels(bytes, size);
++		return !image->isNull() && image->size() == size;
++	}
+ 	auto input = QBuffer();
+ 	input.setData(bytes);
+ 	if (!input.open(QIODevice::ReadOnly)) {
+@@ -316,7 +321,8 @@ std::optional<QByteArray> PrepareSealedFilePayload(
+ }
+ 
+ std::optional<SealedFilePayload> OpenSealedFilePayload(
+-		const QByteArray &payload) {
++		const QByteArray &payload, QImage *image) {
++	if (image) *image = QImage();
+ 	if (payload.size() < kHeaderSize || payload.size() > kSealedFilePayloadLimit
+ 		|| std::memcmp(payload.constData(), kMagic, kMagicSize) != 0) {
+ 		return std::nullopt;
+@@ -351,9 +357,11 @@ std::optional<SealedFilePayload> OpenSealedFilePayload(
+ 		return std::nullopt;
+ 	}
+ 	auto content = payload.mid(headerSize + nameSize);
+-	if (presentation == SealedFilePresentation::Image
+-		&& (name != u"photo.png"_q || !PixelPngAllowed(content))) {
+-		return std::nullopt;
++	if (presentation == SealedFilePresentation::Image) {
++		auto decoded = QImage();
++		if (name != u"photo.png"_q || !PixelPngAllowed(content, image ? image : &decoded)) {
++			return std::nullopt;
++		}
+ 	}
+ 	return SealedFilePayload{
+ 		.name = name,
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_files.h b/Telegram/SourceFiles/tele/tele_sealed_files.h
+index 62b763078acb36e5dc1b76c245fc473fd143f475..e5d578d7b57a105bab26bb315850c85bc4670a0d 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_files.h
++++ b/Telegram/SourceFiles/tele/tele_sealed_files.h
+@@ -5,6 +5,8 @@
+ 
+ #include <optional>
+ 
++class QImage;
++
+ namespace Tele {
+ 
+ inline constexpr auto kSealedFilePayloadLimit = qsizetype(16 * 1024 * 1024);
+@@ -27,6 +29,6 @@ struct SealedFilePayload {
+ 	bool sanitizePhoto = false,
+ 	SealedFilePresentation presentation = SealedFilePresentation::Document);
+ [[nodiscard]] std::optional<SealedFilePayload> OpenSealedFilePayload(
+-	const QByteArray &payload);
++	const QByteArray &payload, QImage *image = nullptr);
+ 
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_helper.cpp b/Telegram/SourceFiles/tele/tele_sealed_helper.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..7e4ef427e5d6b846628658a9a7a293420fe5d3fc
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_helper.cpp
+@@ -0,0 +1,51 @@
++#include "tele/tele_sealed_helper.h"
++
++#include "_other/widget_helper.h"
++#include "tele/tele_sealed_png.h"
++#include "tele/tele_sealed_protocol.h"
++#include "tele/tele_sealed_validate.h"
++
++#include <cstdlib>
++
++namespace Tele {
++namespace {
++
++using namespace SealedProtocol;
++
++bool Serve(Stream &stream, bool photo) {
++	if (!stream.write(kReady)) return false;
++	for (auto i = 0; i != (photo ? 1 : kTextBatch); ++i) {
++		auto kind = char(0);
++		if (!Read(stream, &kind, 1)) return !photo && i > 0;
++		if (photo ? kind != kPhoto : (kind != kPlain && kind != kRich)) return false;
++		const auto length = ReceiveSize(stream);
++		if (!length || length > (photo ? kMaxPhoto : kMaxText)) return false;
++		auto bytes = std::string(length, '\0');
++		if (!Read(stream, bytes.data(), bytes.size())) return false;
++		if (photo) {
++			const auto pixels = DecodeSealedPng(bytes);
++			return !pixels.empty() && pixels.size() <= 4 * kMaxPixels
++				&& SendSize(stream, std::uint32_t(pixels.size()))
++				&& stream.write({ reinterpret_cast<const char*>(pixels.data()), pixels.size() });
++		}
++		const auto valid = ValidateSealedTextBytes(bytes, kind == kRich);
++		auto data = static_cast<volatile char*>(bytes.data());
++		for (auto j = std::size_t(0); j < bytes.size(); ++j) data[j] = 0;
++		if (!stream.write(valid ? "Y" : "N")) return false;
++	}
++	return true;
++}
++
++}
++
++bool RunSealedHelper(const std::vector<std::string> &arguments) {
++	if (arguments.size() != 2 || (arguments[1] != kText && arguments[1] != kImage)) {
++		return false;
++	}
++	const auto stream = WidgetHelper::Adopt(arguments.front());
++	if (!stream || !WidgetHelper::Lockdown().empty()
++		|| !Serve(*stream, arguments[1] == kImage)) std::_Exit(1);
++	return true;
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_helper.h b/Telegram/SourceFiles/tele/tele_sealed_helper.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..ec27b5604e11e5c851d5e70938b9fae865ba8525
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_helper.h
+@@ -0,0 +1,10 @@
++#pragma once
++
++#include <string>
++#include <vector>
++
++namespace Tele {
++
++[[nodiscard]] bool RunSealedHelper(const std::vector<std::string> &arguments);
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_isolation.cpp b/Telegram/SourceFiles/tele/tele_sealed_isolation.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..24c68b4eb01a9160c01675523367c8b34f6506a6
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_isolation.cpp
+@@ -0,0 +1,190 @@
++#include "tele/tele_sealed_isolation.h"
++
++#include "platform/platform_widget_helper.h"
++#include "tele/tele_sealed_protocol.h"
++#include "tele/tele_sealed_media_cache.h"
++
++#include <QtCore/QCoreApplication>
++#include <QtCore/QThread>
++
++#include <atomic>
++#include <chrono>
++#include <condition_variable>
++#include <mutex>
++#include <set>
++#include <thread>
++
++namespace Tele {
++namespace {
++
++using namespace SealedProtocol;
++using Clock = std::chrono::steady_clock;
++
++class Reader;
++
++struct Channels {
++	std::mutex mutex;
++	std::set<Reader*> readers;
++	std::atomic<std::uint64_t> generation = 0;
++};
++
++Channels &Live() {
++	static auto value = Channels();
++	return value;
++}
++
++class Reader final {
++public:
++	explicit Reader(bool image)
++	: _generation(Live().generation.load())
++	, _helper(Platform::WidgetHelper::Launch({
++		QString::fromLatin1((image ? kImage : kText).data())
++	})) {
++	}
++
++	void start() {
++		if (!_helper.error.isEmpty() || !_helper.complete || !_helper.stream) return;
++		{
++			auto &live = Live();
++			const auto lock = std::lock_guard(live.mutex);
++			if (_generation != live.generation.load()) return;
++			live.readers.insert(this);
++		}
++		arm(10);
++		_guard = std::thread([this] {
++			auto lock = std::unique_lock(_mutex);
++			while (!_closed) {
++				const auto deadline = _deadline;
++				if (Clock::now() >= deadline) {
++					_closed = true;
++					break;
++				}
++				_changed.wait_until(lock, deadline);
++			}
++			lock.unlock();
++			_helper.stream->shutdown();
++			_helper.complete(20, 1000);
++		});
++		auto reply = std::array<char, kReady.size()>();
++		_ready = Read(*_helper.stream, reply.data(), reply.size())
++			&& std::string_view(reply.data(), reply.size()) == kReady;
++	}
++
++	void stop() {
++		const auto lock = std::lock_guard(_mutex);
++		_closed = true;
++		_changed.notify_one();
++	}
++
++	~Reader() {
++		{
++			auto &live = Live();
++			const auto lock = std::lock_guard(live.mutex);
++			live.readers.erase(this);
++		}
++		stop();
++		if (_guard.joinable()) {
++			_guard.join();
++		} else if (_helper.complete) {
++			_helper.stream.reset();
++			_helper.complete(20, 1000);
++		}
++	}
++
++	[[nodiscard]] bool active() {
++		const auto lock = std::lock_guard(_mutex);
++		return _ready && !_closed && _generation == Live().generation.load() && _remaining > 0;
++	}
++
++	bool send(char tag, const QByteArray &input) {
++		if (!active()) return false;
++		--_remaining;
++		arm(10);
++		return _helper.stream->write({ &tag, 1 })
++			&& SendSize(*_helper.stream, std::uint32_t(input.size()))
++			&& _helper.stream->write({ input.constData(), std::size_t(input.size()) });
++	}
++
++	char verdict() {
++		auto reply = char(0);
++		if (!Read(*_helper.stream, &reply, 1) || _generation != Live().generation.load()) return 0;
++		arm(15);
++		return reply;
++	}
++
++	bool pixels(QImage &image) {
++		if (ReceiveSize(*_helper.stream) != std::uint32_t(image.sizeInBytes())) return false;
++		return Read(*_helper.stream, reinterpret_cast<char*>(image.bits()), std::size_t(image.sizeInBytes()))
++			&& _generation == Live().generation.load();
++	}
++
++private:
++	void arm(int seconds) {
++		const auto lock = std::lock_guard(_mutex);
++		_deadline = Clock::now() + std::chrono::seconds(seconds);
++		_changed.notify_one();
++	}
++
++	const std::uint64_t _generation;
++	Platform::WidgetHelper::Launched _helper;
++	int _remaining = kTextBatch;
++	bool _ready = false;
++	bool _closed = false;
++	std::thread _guard;
++	std::mutex _mutex;
++	std::condition_variable _changed;
++	Clock::time_point _deadline;
++};
++
++bool Background() {
++	const auto app = QCoreApplication::instance();
++	return app && !QCoreApplication::closingDown() && QThread::currentThread() != app->thread();
++}
++
++}
++
++bool CheckSealedText(const QByteArray &bytes, bool rich) {
++	if (!Background() || bytes.isEmpty() || bytes.size() > (rich ? kMaxText : 1024U)) return false;
++	(void)Live();
++	static auto mutex = std::mutex();
++	static auto reader = std::unique_ptr<Reader>();
++	const auto lock = std::lock_guard(mutex);
++	try {
++		if (!reader || !reader->active()) {
++			reader.reset();
++			reader = std::make_unique<Reader>(false);
++			reader->start();
++		}
++		const auto reply = reader->send(rich ? kRich : kPlain, bytes) ? reader->verdict() : 0;
++		if ((reply != 'Y' && reply != 'N') || !reader->active()) reader.reset();
++		return reply == 'Y';
++	} catch (...) {
++		reader.reset();
++		return false;
++	}
++}
++
++QImage ReadSealedPixels(const QByteArray &png, QSize size) {
++	if (!Background() || !SealedMediaImageSizeAllowed(size)
++		|| png.isEmpty() || png.size() > kMaxPhoto) return {};
++	try {
++		auto reader = Reader(true);
++		reader.start();
++		if (!reader.send(kPhoto, png)) return {};
++		auto image = QImage(size, QImage::Format_RGBA8888);
++		if (image.isNull() || image.sizeInBytes() != qint64(size.width()) * size.height() * 4
++			|| !reader.pixels(image)) return {};
++		return std::move(image).convertToFormat(QImage::Format_ARGB32);
++	} catch (...) {
++		return {};
++	}
++}
++
++void StopSealedTextChecks() {
++	auto &live = Live();
++	const auto lock = std::lock_guard(live.mutex);
++	++live.generation;
++	for (const auto reader : live.readers) reader->stop();
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_isolation.h b/Telegram/SourceFiles/tele/tele_sealed_isolation.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..8537b0562d12773c52eb0ecf7d7cdbfdf56b606b
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_isolation.h
+@@ -0,0 +1,12 @@
++#pragma once
++
++#include <QtCore/QByteArray>
++#include <QtGui/QImage>
++
++namespace Tele {
++
++[[nodiscard]] bool CheckSealedText(const QByteArray &bytes, bool rich);
++[[nodiscard]] QImage ReadSealedPixels(const QByteArray &png, QSize size);
++void StopSealedTextChecks();
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_media.cpp b/Telegram/SourceFiles/tele/tele_sealed_media.cpp
+index a0811cb14086a26153bb326f06d856547690f9a9..fb7e04cde0a9ec39ab349f1d7f485b4794a968de 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_media.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_media.cpp
+@@ -53,6 +53,7 @@ struct PreviewState {
+ 	QPointer<Ui::GenericBox> box;
+ 	QPointer<Ui::RpWidget> picture;
+ 	bool active = true;
++	bool choosingPath = false;
+ };
+ 
+ std::vector<std::weak_ptr<PreviewState>> Previews;
+@@ -103,10 +104,12 @@ void PreviewBox(
+ 		if (!PreviewCurrent(state)) ClearPreview(state, true);
+ 	}, box->lifetime());
+ 	box->addButton(rpl::single(Lower(u"Save"_q)), [=] {
+-		if (!weakController || !PreviewCurrent(state)) return;
++		if (!weakController || !PreviewCurrent(state) || state->choosingPath) return;
++		state->choosingPath = true;
+ 		FileDialog::GetWritePath(box.get(), Lower(u"Save decrypted file"_q),
+ 			FileDialog::AllFilesFilter(), u"photo.png"_q,
+ 			crl::guard(box, [=](QString &&path) {
++				state->choosingPath = false;
+ 				const auto window = weakController.get();
+ 				if (path.isEmpty() || !window || !PreviewCurrent(state)) return;
+ 				const auto current = state->image;
+@@ -119,7 +122,7 @@ void PreviewBox(
+ 				}
+ 				Platform::File::PostprocessDownloaded(path);
+ 				window->showToast(Lower(u"Decrypted file saved."_q));
+-			}));
++			}), crl::guard(box, [=] { state->choosingPath = false; }));
+ 	});
+ 	box->addButton(rpl::single(Lower(u"Close"_q)), [=] { box->closeBox(); });
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_media_cache.cpp b/Telegram/SourceFiles/tele/tele_sealed_media_cache.cpp
+index e39dfc69d467409d2574c14c399f905bc3795ad6..e540ea3dfe916dad8b3aafa35e337706018cd241 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_media_cache.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_media_cache.cpp
+@@ -1,6 +1,5 @@
+ #include "tele/tele_sealed_media_cache.h"
+ 
+-#include "base/timer.h"
+ #include "base/weak_ptr.h"
+ #include "core/application.h"
+ #include "core/file_location.h"
+@@ -8,32 +7,29 @@
+ #include "data/data_auto_download.h"
+ #include "data/data_document.h"
+ #include "data/data_document_media.h"
+-#include "data/data_file_origin.h"
+ #include "data/data_media_types.h"
+ #include "data/data_session.h"
+ #include "data/data_user.h"
+ #include "history/history.h"
+ #include "history/history_item.h"
+-#include "history/history_item_components.h"
+ #include "history/view/history_view_element.h"
+ #include "main/main_account.h"
+ #include "main/main_domain.h"
+ #include "main/main_session.h"
+ #include "main/main_session_settings.h"
++#include "tele/tele_sealed_attachments.h"
+ #include "tele/tele_sealed_auto.h"
++#include "tele/tele_sealed_download.h"
+ #include "tele/tele_sealed_files.h"
+ #include "tele/tele_sealed_jobs.h"
+ #include "tele/tele_sealed_media.h"
+ #include "tele/tele_sealed_reply.h"
+ 
+-#include <QtCore/QBuffer>
+ #include <QtCore/QCryptographicHash>
+ #include <QtCore/QDataStream>
+ #include <QtCore/QDateTime>
+ #include <QtCore/QFile>
+ #include <QtCore/QFileInfo>
+-#include <QtCore/QTemporaryDir>
+-#include <QtGui/QImageReader>
+ 
+ #include <openssl/crypto.h>
+ 
+@@ -46,12 +42,10 @@
+ namespace Tele {
+ namespace {
+ 
+-constexpr auto kCipherLimit = qsizetype(34 * 1024 * 1024);
+ constexpr auto kImageBytes = qsizetype(64 * 1024 * 1024);
+ constexpr auto kImageCount = 3;
+ constexpr auto kViewCount = 128;
+ constexpr auto kPipelineCount = 1;
+-constexpr auto kDownloadTimeout = crl::time(90 * 1000);
+ 
+ void Cleanse(QByteArray &bytes) {
+ 	if (!bytes.isEmpty()) OPENSSL_cleanse(bytes.data(), size_t(bytes.size()));
+@@ -95,20 +89,12 @@ void PumpAll();
+ void MakeRoom(qsizetype bytes);
+ 
+ std::optional<Candidate> Current(HistoryItem *item) {
+-	if (Clearing || Core::Quitting() || !item
+-		|| !SealedAutomaticSelected(item->history()) || item->isService()
+-		|| item->Get<HistoryMessageForwarded>() || item->groupId() || !item->originalText().empty()
+-		|| !item->computeUnavailableReason().isEmpty()) return std::nullopt;
+-	const auto peer = item->history()->peer->asUser();
++	if (Clearing || Core::Quitting() || !item || !SealedAutomaticSelected(item->history())) return std::nullopt;
+ 	const auto document = item->media() ? item->media()->document() : nullptr;
+-	if (!peer || !document || document->filename() != u"message.teleenc"_q
+-		|| document->mimeString() != u"application/octet-stream"_q
+-		|| document->size <= 0 || document->size > kCipherLimit
+-		|| document->hasWebLocation() || !document->hasRemoteLocation()) return std::nullopt;
++	if (!IsSealedAttachment(item, document)) return std::nullopt;
++	const auto peer = item->history()->peer->asUser();
+ 	const auto session = &item->history()->session();
+-	const auto from = item->from()->id;
+-	const auto own = from == session->userPeerId();
+-	if (!own && from != peer->id) return std::nullopt;
++	const auto own = item->from()->id == session->userPeerId();
+ 	const auto epoch = SealedAutomaticEpoch();
+ 	auto keys = SealedAutomaticKeys(item->history(), own
+ 		? SealedKeyPurpose::ReadOwn : SealedKeyPurpose::ReadIncoming);
+@@ -131,13 +117,26 @@ std::optional<Candidate> Current(HistoryItem *item) {
+ 
+ struct Source {
+ 	QByteArray bytes;
++	bool downloaded = false;
+ 	QString path;
+ 	std::optional<Core::FileLocation> location;
+ };
+ 
++std::optional<Source> Available(not_null<DocumentData*> document) {
++	if (const auto media = document->activeMediaView()) {
++		const auto bytes = media->bytes();
++		if (!bytes.isEmpty() && bytes.size() == document->size) return Source{ .bytes = bytes };
++	}
++	const auto location = document->location(true);
++	if (!location.isEmpty() && QFileInfo(location.name()).isFile()) {
++		return Source{ .path = location.name(), .location = location };
++	}
++	return std::nullopt;
++}
++
+ std::optional<QByteArray> Read(Source source, qint64 declaredSize) {
+ 	if (!source.bytes.isEmpty()) {
+-		return source.bytes.size() == declaredSize && source.bytes.size() <= kCipherLimit
++		return source.bytes.size() == declaredSize && source.bytes.size() <= kSealedCipherLimit
+ 			? std::make_optional(std::move(source.bytes)) : std::nullopt;
+ 	}
+ 	if (source.location && !source.location->accessEnable()) return std::nullopt;
+@@ -145,13 +144,13 @@ std::optional<QByteArray> Read(Source source, qint64 declaredSize) {
+ 		if (source.location) source.location->accessDisable();
+ 	});
+ 	const auto before = QFileInfo(source.path);
+-	if (!before.isFile() || before.size() != declaredSize || before.size() > kCipherLimit) return std::nullopt;
++	if (!before.isFile() || before.size() != declaredSize || before.size() > kSealedCipherLimit) return std::nullopt;
+ 	auto file = QFile(source.path);
+ 	if (!file.open(QIODevice::ReadOnly)) return std::nullopt;
+-	auto bytes = file.read(kCipherLimit + 1);
++	auto bytes = file.read(kSealedCipherLimit + 1);
+ 	const auto after = QFileInfo(source.path);
+ 	return file.error() == QFileDevice::NoError && file.atEnd()
+-		&& bytes.size() == declaredSize && bytes.size() <= kCipherLimit
++		&& bytes.size() == declaredSize && bytes.size() <= kSealedCipherLimit
+ 		&& after.size() == before.size() && after.lastModified() == before.lastModified()
+ 		? std::make_optional(std::move(bytes)) : std::nullopt;
+ }
+@@ -160,12 +159,8 @@ struct Job {
+ 	FullMsgId id;
+ 	DocumentId document = 0;
+ 	QByteArray binding;
+-	std::shared_ptr<Data::DocumentMedia> media;
+-	std::shared_ptr<QTemporaryDir> temporary;
+-	QString path;
++	std::optional<Source> source;
+ 	std::atomic_bool canceled = false;
+-	crl::time started = 0;
+-	bool ownDownload = false;
+ 	bool worker = false;
+ 	bool counted = true;
+ };
+@@ -178,13 +173,12 @@ struct Result {
+ 	QDateTime sourceModified;
+ 	qint64 sourceSize = 0;
+ 	QByteArray cipherDigest;
+-	bool authenticated = false;
+ };
+ 
+ Result Decode(const std::shared_ptr<Job> &job, Source source, Candidate candidate) {
+ 	auto result = Result();
+ 	if (job->canceled.load()) return result;
+-	result.nativeCipher = source.bytes;
++	if (!source.downloaded) result.nativeCipher = source.bytes;
+ 	result.sourcePath = source.path;
+ 	result.sourceLocation = source.location;
+ 	auto cipher = Read(std::move(source), candidate.declaredSize);
+@@ -205,27 +199,14 @@ Result Decode(const std::shared_ptr<Job> &job, Source source, Candidate candidat
+ 	if (!plain) return result;
+ 	const auto clearPlain = gsl::finally([&] { Cleanse(*plain); });
+ 	if (job->canceled.load()) return result;
+-	auto payload = OpenSealedFilePayload(*plain);
++	auto image = QImage();
++	const auto clearImage = gsl::finally([&] { Cleanse(image); });
++	auto payload = OpenSealedFilePayload(*plain, &image);
+ 	if (!payload) return result;
+ 	const auto clearPayload = gsl::finally([&] { Cleanse(payload->bytes); });
+-	result.authenticated = true;
+-	if (payload->presentation != SealedFilePresentation::Image || job->canceled.load()) return result;
+-	if (payload->bytes.size() < 33 || uchar(payload->bytes[24]) > 8) return result;
+-	auto buffer = QBuffer(&payload->bytes);
+-	if (!buffer.open(QIODevice::ReadOnly)) return result;
+-	auto reader = QImageReader(&buffer, "png");
+-	reader.setAutoTransform(false);
+-	if (reader.format().toLower() != "png" || !SealedMediaImageSizeAllowed(reader.size())
+-		|| reader.imageCount() > 1 || job->canceled.load()) return result;
+-	auto image = reader.read();
+-	const auto clearImage = gsl::finally([&] { Cleanse(image); });
+-	if (image.isNull() || !SealedMediaImageSizeAllowed(image.size()) || job->canceled.load()) return result;
+-	if (image.format() != QImage::Format_ARGB32) {
+-		auto converted = image.convertToFormat(QImage::Format_ARGB32);
+-		Cleanse(image);
+-		image = std::move(converted);
+-	}
+-	if (image.isNull() || image.sizeInBytes() > kImageBytes || job->canceled.load()) return result;
++	if (job->canceled.load() || payload->presentation != SealedFilePresentation::Image
++		|| image.isNull() || image.format() != QImage::Format_ARGB32
++		|| !SealedMediaImageSizeAllowed(image.size()) || image.sizeInBytes() > kImageBytes) return result;
+ 	result.photo = std::make_shared<SealedDecodedMedia>();
+ 	result.photo->image = std::move(image);
+ 	result.photo->epoch = candidate.epoch;
+@@ -249,7 +230,6 @@ struct ImageRecord {
+ 	QByteArray binding;
+ 	QByteArray cipherDigest;
+ 	std::shared_ptr<SealedDecodedMedia> photo;
+-	std::shared_ptr<QTemporaryDir> temporary;
+ 	quint64 touched = 0;
+ };
+ 
+@@ -270,15 +250,14 @@ bool SourceCurrent(const auto &record, not_null<DocumentData*> document) {
+ 		return info.isFile() && info.size() == record.sourceSize
+ 			&& info.lastModified() == record.sourceModified;
+ 	}
+-	return false;
++	return record.cipherDigest.size() == 32;
+ }
+ 
+ class SessionMedia final {
+ public:
+ 	explicit SessionMedia(not_null<Main::Session*> value)
+ 	: session(value)
+-	, instance(++NextInstance)
+-	, timer([=] { schedule(); }) {
++	, instance(++NextInstance) {
+ 		Sessions.emplace(session, this);
+ 		session->data().itemVisibilitiesUpdates() | rpl::on_next([=] { schedule(); }, lifetime);
+ 		session->downloaderTaskFinished() | rpl::on_next([=] { schedule(); }, lifetime);
+@@ -313,10 +292,7 @@ public:
+ 	}
+ 
+ 	~SessionMedia() {
+-		if (active) {
+-			active->canceled.store(true);
+-			if (!active->worker && active->counted) { --Pipelines; active->counted = false; }
+-		}
++		stop();
+ 		Sessions.erase(session);
+ 	}
+ 
+@@ -344,17 +320,10 @@ public:
+ 	}
+ 
+ 	void stop() {
+-		timer.cancel();
+ 		if (!active) return;
+ 		const auto job = std::exchange(active, nullptr);
+ 		job->canceled.store(true);
+-		if (usable && job->ownDownload) {
+-			const auto document = session->data().document(job->document);
+-			if (document->loadingFilePath() == job->path) {
+-				document->cancel();
+-				document->resetCancelled();
+-			}
+-		}
++		download.destroy();
+ 		if (!job->worker && job->counted) { --Pipelines; job->counted = false; }
+ 	}
+ 
+@@ -408,23 +377,30 @@ public:
+ 		});
+ 	}
+ 
+-	std::optional<Source> available(const std::shared_ptr<Job> &job, not_null<DocumentData*> document) {
+-		const auto bytes = job->media->bytes();
+-		if (!bytes.isEmpty()) return Source{ .bytes = bytes };
+-		if (document->loading()) return std::nullopt;
+-		if (!job->path.isEmpty() && QFileInfo(job->path).isFile()) return Source{ .path = job->path };
+-		const auto location = document->location(true);
+-		if (!location.isEmpty() && QFileInfo(location.name()).isFile()) {
+-			return Source{ .path = location.name(), .location = location };
+-		}
+-		return std::nullopt;
++	void fetch(const std::shared_ptr<Job> &job, not_null<HistoryItem*> item) {
++		const auto failed = [=] {
++			if (active != job || job->source || job->worker) return;
++			attempted[job->id] = job->binding;
++			stop();
++			schedule();
++		};
++		DownloadSealedFile(item) | rpl::on_next_error_done([=](QByteArray bytes) {
++			if (active != job || job->source || job->worker) return;
++			if (bytes.isEmpty()) return failed();
++			job->source = Source{ .bytes = std::move(bytes), .downloaded = true };
++			schedule();
++		}, [=](SealedDownloadError) {
++			failed();
++		}, failed, download);
+ 	}
+ 
+-	void process(const std::shared_ptr<Job> &job, Source source, Candidate candidate) {
++	void process(const std::shared_ptr<Job> &job, Candidate candidate) {
+ 		auto permit = TrySealedDecryptJob();
+ 		if (!permit) { waitingForPermit = true; return; }
+ 		job->worker = true;
+-		timer.cancel();
++		download.destroy();
++		auto source = std::move(*job->source);
++		job->source.reset();
+ 		const auto weak = base::make_weak(session.get());
+ 		const auto token = instance;
+ 		crl::async([job, weak, token, source = std::move(source), candidate = std::move(candidate), permit = std::move(permit)]() mutable {
+@@ -444,7 +420,7 @@ public:
+ 					if (valid) {
+ 						std::erase_if(state->attempted, [&](const auto &entry) { return !state->visible(entry.first); });
+ 						state->attempted[job->id] = job->binding;
+-						if (result->photo) state->insert(job, *result);
++						if (result->photo) state->insert(job->id, job->binding, *result);
+ 					}
+ 				}
+ 				if (!Core::Quitting()) PumpAll();
+@@ -452,14 +428,14 @@ public:
+ 		});
+ 	}
+ 
+-	void insert(const std::shared_ptr<Job> &job, const Result &result) {
++	void insert(FullMsgId id, const QByteArray &binding, const Result &result) {
+ 		const auto bytes = result.photo->image.sizeInBytes();
+ 		if (bytes <= 0 || bytes > kImageBytes) return;
+ 		MakeRoom(bytes);
+-		images[job->binding] = { job->id, result.nativeCipher, result.sourcePath, result.sourceLocation,
+-			result.sourceModified, result.sourceSize, job->binding, result.cipherDigest,
+-			result.photo, job->temporary, ++ImageClock };
+-		refresh(job->id);
++		images[binding] = { id, result.nativeCipher, result.sourcePath, result.sourceLocation,
++			result.sourceModified, result.sourceSize, binding, result.cipherDigest,
++			result.photo, ++ImageClock };
++		refresh(id);
+ 	}
+ 
+ 	void pump() {
+@@ -488,14 +464,7 @@ public:
+ 			const auto job = active;
+ 			auto current = Current(session->data().message(job->id));
+ 			if (!current || current->binding != job->binding || !visible(job->id)) { stop(); schedule(); return; }
+-			if (job->worker) return;
+-			if (auto source = available(job, current->document)) {
+-				process(job, std::move(*source), std::move(*current));
+-			} else if (crl::now() - job->started >= kDownloadTimeout) {
+-				attempted[job->id] = job->binding;
+-				stop();
+-				schedule();
+-			}
++			if (!job->worker && job->source) process(job, std::move(*current));
+ 			return;
+ 		}
+ 		if (Pipelines >= kPipelineCount) return;
+@@ -511,25 +480,15 @@ public:
+ 			job->id = record.id;
+ 			job->document = current->document->id;
+ 			job->binding = current->binding;
+-			job->media = current->document->createMediaView();
+-			job->started = crl::now();
+-			auto source = available(job, current->document);
+-			if (!source && !current->document->loading()) {
+-				if (current->document->cancelled() || !Data::AutoDownload::Should(
+-						session->settings().autoDownload(), view->history()->peer, current->document)) continue;
+-				job->temporary = std::make_shared<QTemporaryDir>();
+-				if (!job->temporary->isValid()) continue;
+-				job->path = job->temporary->filePath(u"message.teleenc"_q);
+-				job->ownDownload = true;
+-			}
++			job->source = Available(current->document);
++			if (!job->source && (current->document->cancelled() || !Data::AutoDownload::Should(
++					session->settings().autoDownload(), view->history()->peer, current->document))) continue;
+ 			active = job;
+ 			++Pipelines;
+-			if (source) {
+-				process(job, std::move(*source), std::move(*current));
++			if (job->source) {
++				process(job, std::move(*current));
+ 			} else {
+-				timer.callOnce(kDownloadTimeout);
+-				if (job->ownDownload) current->document->save(
+-					Data::FileOriginMessage(job->id), job->path, LoadFromCloudOrLocal, true);
++				fetch(job, view->data());
+ 			}
+ 			return;
+ 		}
+@@ -541,11 +500,11 @@ public:
+ 	bool queued = false;
+ 	bool waitingForPermit = false;
+ 	bool usable = true;
+-	base::Timer timer;
+ 	std::map<const HistoryView::Element*, ViewRecord> views;
+ 	std::map<QByteArray, ImageRecord> images;
+ 	std::map<FullMsgId, QByteArray> attempted;
+ 	std::shared_ptr<Job> active;
++	rpl::lifetime download;
+ 	rpl::lifetime lifetime;
+ };
+ 
+@@ -597,6 +556,45 @@ SealedDecodedMedia::~SealedDecodedMedia() {
+ 	Cleanse(image);
+ }
+ 
++void ReadLocalSealedFile(not_null<DocumentData*> document, Fn<void(QByteArray)> done) {
++	const auto source = Available(document);
++	if (!source || !source->bytes.isEmpty()) {
++		done(source ? source->bytes : QByteArray());
++		return;
++	}
++	const auto size = document->size;
++	crl::async([=] {
++		const auto bytes = Read(*source, size);
++		crl::on_main([=] { done(bytes.value_or(QByteArray())); });
++	});
++}
++
++void RetrySealedMedia(
++		HistoryItem *item,
++		const QImage &image,
++		const QByteArray &cipherDigest) {
++	if (image.isNull() || image.format() != QImage::Format_ARGB32
++		|| !SealedMediaImageSizeAllowed(image.size()) || image.sizeInBytes() > kImageBytes
++		|| cipherDigest.size() != 32) return;
++	const auto current = Current(item);
++	if (!current) return;
++	const auto i = Sessions.find(&item->history()->session());
++	if (i == Sessions.end() || !i->second->usable) return;
++	const auto state = i->second;
++	const auto id = item->fullId();
++	if (!state->visible(id) || state->images.contains(current->binding)) return;
++	if (state->active && state->active->id == id) state->stop();
++	state->attempted.erase(id);
++	auto result = Result();
++	result.cipherDigest = cipherDigest;
++	result.photo = std::make_shared<SealedDecodedMedia>();
++	result.photo->image = image;
++	result.photo->epoch = current->epoch;
++	result.photo->token = Digest(current->binding + cipherDigest);
++	state->insert(id, current->binding, result);
++	state->schedule();
++}
++
+ void TouchSealedMediaView(const HistoryView::Element *view) {
+ 	if (Clearing || !ContextAllowed(view) || Core::Quitting() || !Current(view->data())) return;
+ 	State(&view->history()->session()).touch(view);
+@@ -642,6 +640,7 @@ void ClearSealedMediaCache() {
+ 	Clearing = true;
+ 	ClearSealedMediaViews();
+ 	for (const auto &[session, state] : Sessions) state->clear();
++	ClearSealedDownloads();
+ 	Clearing = false;
+ }
+ 
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_media_cache.h b/Telegram/SourceFiles/tele/tele_sealed_media_cache.h
+index 79a4d0e2e95f6260c2b4395d384b9c444842466c..ee4796a6014455d3d3d0ae098cb4f1c432868cb1 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_media_cache.h
++++ b/Telegram/SourceFiles/tele/tele_sealed_media_cache.h
+@@ -5,6 +5,8 @@
+ 
+ #include <memory>
+ 
++class HistoryItem;
++
+ namespace HistoryView {
+ class Element;
+ }
+@@ -25,6 +27,10 @@ struct SealedDecodedMedia {
+ 		&& qint64(size.width()) * size.height() <= 16 * 1024 * 1024;
+ }
+ 
++void RetrySealedMedia(
++	HistoryItem *item,
++	const QImage &image,
++	const QByteArray &cipherDigest);
+ void TouchSealedMediaView(const HistoryView::Element *view);
+ void ForgetSealedMediaView(const HistoryView::Element *view);
+ [[nodiscard]] std::shared_ptr<const SealedDecodedMedia> SealedMediaImageFor(
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_parts.cpp b/Telegram/SourceFiles/tele/tele_sealed_parts.cpp
+index 670568bcf5b97e0d3d947d1909262319e0e49c46..b57954d1fbcab080b93a63d2a3ec5bcdd7ed100a 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_parts.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_parts.cpp
+@@ -66,50 +66,87 @@ bool Decimal(QStringView text, bool nonzero) {
+ 	return ok && (!nonzero || value) && QString::number(value) == text;
+ }
+ 
+-std::optional<QString> SafeTag(const QString &source) {
++bool SafeLink(const QUrl &url) {
++	if (!url.isValid() || url.authority().contains(u'@')) return false;
++	const auto decoded = QUrl::fromPercentEncoding(url.toEncoded());
++	if (std::any_of(decoded.begin(), decoded.end(), [](QChar c) {
++		return c == u'\\' || c.category() == QChar::Other_Control
++			|| c.category() == QChar::Other_Format || c == u'\u2028' || c == u'\u2029';
++	})) return false;
++	const auto scheme = url.scheme();
++	if (scheme == u"http"_q || scheme == u"https"_q) return !url.host().isEmpty();
++	if (scheme != u"mailto"_q || !url.authority().isEmpty() || url.hasQuery() || url.hasFragment()) {
++		return false;
++	}
++	const auto address = url.path();
++	const auto at = address.indexOf(u'@');
++	return at > 0 && at < address.size() - 1 && at == address.lastIndexOf(u'@')
++		&& std::none_of(address.begin(), address.end(), [](QChar c) {
++			return c.isSpace() || c == u'/' || c == u':' || c == u'?' || c == u'#';
++		});
++}
++
++struct NormalizedTag {
++	QString id;
++	bool emoji = false;
++};
++
++std::optional<NormalizedTag> SafeTag(const QString &source, std::set<QString> &emojiIds) {
+ 	using Field = Ui::InputField;
+-	auto result = QString();
+-	for (const auto &tag : source.split(QChar('\\'), Qt::SkipEmptyParts)) {
++	constexpr auto kComponentLimit = 16;
++	constexpr auto kEmojiIdLimit = 100;
++	if (source.count(u'\\') >= kComponentLimit) return std::nullopt;
++	auto result = NormalizedTag();
++	auto action = false;
++	auto code = false;
++	auto quote = false;
++	for (const auto &tag : source.split(u'\\')) {
++		if (tag.isEmpty()) return std::nullopt;
+ 		auto value = tag;
+ 		if (tag == Field::kTagBold || tag == Field::kTagItalic
+ 			|| tag == Field::kTagUnderline || tag == Field::kTagStrikeOut
+-			|| tag == Field::kTagCode || tag == Field::kTagSpoiler
+-			|| tag == Field::kTagBlockquote || tag == Field::kTagBlockquoteCollapsed
+-			|| tag == Field::kTagIvMarked || tag == Field::kTagIvSubscript
+-			|| tag == Field::kTagIvSuperscript) {
+-		} else if (tag.startsWith(Field::kTagPre)) {
+-			const auto language = QStringView(tag).mid(Field::kTagPre.size());
++			|| tag == Field::kTagSpoiler || tag == Field::kTagIvMarked
++			|| tag == Field::kTagIvSubscript || tag == Field::kTagIvSuperscript) {
++		} else if (tag == Field::kTagBlockquote || tag == Field::kTagBlockquoteCollapsed) {
++			if (std::exchange(quote, true)) return std::nullopt;
++		} else if (tag == Field::kTagCode || tag.startsWith(Field::kTagPre)) {
++			if (std::exchange(code, true)) return std::nullopt;
++			const auto language = (tag == Field::kTagCode)
++				? QStringView()
++				: QStringView(tag).mid(Field::kTagPre.size());
+ 			if (language.size() > 64 || std::any_of(language.begin(), language.end(), [](QChar c) {
+ 				return !((c >= u'a' && c <= u'z') || (c >= u'A' && c <= u'Z')
+ 					|| (c >= u'0' && c <= u'9') || c == u'_' || c == u'-'
+ 					|| c == u'+' || c == u'#' || c == u'.');
+ 			})) return std::nullopt;
++		} else if (Field::IsCustomDateLink(tag) || tag.startsWith(u"td-date-data-"_q)) {
++			continue;
++		} else if (std::exchange(action, true)) {
++			return std::nullopt;
+ 		} else if (Field::IsCustomEmojiLink(tag)) {
+ 			const auto data = Field::CustomEmojiEntityData(tag);
+ 			if (!Decimal(data, true)) return std::nullopt;
+ 			const auto index = tag.indexOf('?');
+ 			if (index >= 0 && !Decimal(QStringView(tag).mid(index + 1), false)) return std::nullopt;
+-			value = Field::kCustomEmojiTagStart + data;
+-			if (index >= 0) value += tag.mid(index);
++			emojiIds.insert(data);
++			if (emojiIds.size() > kEmojiIdLimit) return std::nullopt;
++			result.emoji = true;
+ 		} else if (TextUtilities::IsMentionLink(tag)) {
++			const auto suffix = tag.indexOf(u'/', TextUtilities::kMentionTagStart.size());
++			if (suffix >= 0 && !Decimal(QStringView(tag).mid(suffix + 1), false)) return std::nullopt;
+ 			value = SealedPortableMentionTag(tag);
+-			if (value.isEmpty()) continue;
+-		} else if (Field::IsCustomDateLink(tag) || tag.startsWith(u"td-date-data-"_q)) {
+-			continue;
++			if (value.isEmpty()) return std::nullopt;
+ 		} else {
+ 			auto url = QUrl(tag, QUrl::StrictMode);
+ 			if (url.scheme().isEmpty() && tag.contains(QChar('.'))
+ 				&& !tag.startsWith(QChar('/')) && !tag.contains(QChar('@'))) {
+ 				url = QUrl(u"https://"_q + tag, QUrl::StrictMode);
+-				value = url.toString();
++				value = url.toString(QUrl::FullyEncoded);
+ 			}
+-			const auto scheme = url.scheme().toLower();
+-			if (!url.isValid() || !Field::IsValidMarkdownLink(tag)
+-				|| !((scheme == u"http"_q || scheme == u"https"_q)
+-					? !url.host().isEmpty()
+-					: scheme == u"mailto"_q && !url.path().isEmpty())) return std::nullopt;
++			if (!SafeLink(url) || !Field::IsValidMarkdownLink(tag)) return std::nullopt;
+ 		}
+-		result = TextUtilities::TagWithAdded(result, value);
++		if (action && code) return std::nullopt;
++		result.id = TextUtilities::TagWithAdded(result.id, value);
+ 	}
+ 	return result;
+ }
+@@ -117,10 +154,23 @@ std::optional<QString> SafeTag(const QString &source) {
+ bool Normalize(const SealedRichText &source, SealedRichText &result) {
+ 	if (!ValidateSealedRichText(source)) return false;
+ 	auto normalized = SealedRichText{ .text = source.text };
++	auto dictionary = std::map<QString, NormalizedTag>();
++	auto emojiIds = std::set<QString>();
+ 	for (const auto &tag : source.tags) {
+-		const auto safe = SafeTag(tag.id);
+-		if (!safe) return false;
+-		if (!safe->isEmpty()) normalized.tags.push_back({ tag.offset, tag.length, *safe });
++		const auto [i, inserted] = dictionary.try_emplace(tag.id);
++		if (inserted) {
++			auto safe = SafeTag(tag.id, emojiIds);
++			if (!safe) return false;
++			i->second = std::move(*safe);
++		}
++		const auto &safe = i->second;
++		if (safe.emoji) {
++			const auto fallback = QStringView(source.text).mid(tag.offset, tag.length);
++			if (fallback.size() > 64 || std::any_of(fallback.begin(), fallback.end(), [](QChar c) {
++				return c.isSpace();
++			})) return false;
++		}
++		if (!safe.id.isEmpty()) normalized.tags.push_back({ tag.offset, tag.length, safe.id });
+ 	}
+ 	if (!ValidateSealedRichText(normalized)) return false;
+ 	result = std::move(normalized);
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_png.cpp b/Telegram/SourceFiles/tele/tele_sealed_png.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..a35326a22e930cb781917deaf00468ecdbce32f4
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_png.cpp
+@@ -0,0 +1,156 @@
++#include "tele/tele_sealed_png.h"
++
++#include <cstddef>
++#include <cstdint>
++#include <cstdlib>
++#include <new>
++
++#include <zlib.h>
++
++namespace Tele {
++namespace {
++
++constexpr auto kSignature = std::string_view("\x89PNG\r\n\x1a\n", 8);
++constexpr auto kRgbaFormat = std::string_view("\x08\x06\0\0\0", 5);
++constexpr auto kMaxInput = std::size_t(16 * 1024 * 1024);
++constexpr auto kMaxSide = std::size_t(16384);
++constexpr auto kMaxPixels = std::size_t(16 * 1024 * 1024);
++constexpr auto kMaxDataChunks = std::size_t(4096);
++constexpr auto kChannels = std::size_t(4);
++
++using Pixels = std::vector<unsigned char>;
++
++struct Image {
++	std::size_t width = 0;
++	std::size_t height = 0;
++	std::vector<std::string_view> chunks;
++};
++
++[[nodiscard]] std::uint32_t Read32(const char *data) {
++	const auto p = reinterpret_cast<const unsigned char*>(data);
++	return (std::uint32_t(p[0]) << 24)
++		| (std::uint32_t(p[1]) << 16)
++		| (std::uint32_t(p[2]) << 8)
++		| std::uint32_t(p[3]);
++}
++
++[[nodiscard]] bool Parse(std::string_view png, Image &image) {
++	if (png.size() > kMaxInput || !png.starts_with(kSignature)) {
++		return false;
++	}
++	png.remove_prefix(kSignature.size());
++	while (png.size() >= 12) {
++		const auto length = Read32(png.data());
++		if (length > png.size() - 12) {
++			return false;
++		}
++		const auto type = png.substr(4, 4);
++		const auto data = png.substr(8, length);
++		const auto crc = crc32(0, reinterpret_cast<const Bytef*>(type.data()), length + 4);
++		if (crc != Read32(png.data() + length + 8)) {
++			return false;
++		}
++		png.remove_prefix(length + 12);
++		if (!image.width) {
++			if (type != "IHDR" || length != 13 || data.substr(8) != kRgbaFormat) {
++				return false;
++			}
++			image.width = Read32(data.data());
++			image.height = Read32(data.data() + 4);
++			if (!image.width || !image.height
++				|| image.width > kMaxSide || image.height > kMaxSide
++				|| image.width * image.height > kMaxPixels) {
++				return false;
++			}
++		} else if (type == "IDAT") {
++			if (image.chunks.size() >= kMaxDataChunks) {
++				return false;
++			}
++			image.chunks.push_back(data);
++		} else {
++			return type == "IEND" && !length && !image.chunks.empty() && png.empty();
++		}
++	}
++	return false;
++}
++
++[[nodiscard]] bool Inflate(const Image &image, Pixels &pixels) {
++	auto stream = z_stream();
++	if (inflateInit(&stream) != Z_OK) {
++		return false;
++	}
++	stream.next_out = pixels.data();
++	stream.avail_out = static_cast<uInt>(pixels.size());
++	auto status = Z_OK;
++	for (const auto chunk : image.chunks) {
++		if (chunk.empty()) {
++			continue;
++		}
++		if (status == Z_STREAM_END) {
++			status = Z_DATA_ERROR;
++			break;
++		}
++		stream.next_in = const_cast<Bytef*>(reinterpret_cast<const Bytef*>(chunk.data()));
++		stream.avail_in = static_cast<uInt>(chunk.size());
++		status = inflate(&stream, Z_NO_FLUSH);
++		if (stream.avail_in || !stream.avail_out || (status != Z_OK && status != Z_STREAM_END)) {
++			break;
++		}
++	}
++	const auto complete = status == Z_STREAM_END && !stream.avail_in && stream.avail_out == 1;
++	return inflateEnd(&stream) == Z_OK && complete;
++}
++
++[[nodiscard]] int Paeth(int left, int above, int corner) {
++	const auto prediction = left + above - corner;
++	const auto a = std::abs(prediction - left);
++	const auto b = std::abs(prediction - above);
++	const auto c = std::abs(prediction - corner);
++	return (a <= b && a <= c) ? left : (b <= c) ? above : corner;
++}
++
++[[nodiscard]] bool Unfilter(Pixels &pixels, std::size_t stride, std::size_t height) {
++	for (auto y = std::size_t(0); y < height; ++y) {
++		const auto source = pixels.data() + y * (stride + 1);
++		const auto filter = *source;
++		if (filter > 4) {
++			return false;
++		}
++		const auto row = pixels.data() + y * stride;
++		const auto previous = y ? row - stride : nullptr;
++		for (auto x = std::size_t(0); x < stride; ++x) {
++			const auto left = (x >= kChannels) ? row[x - kChannels] : 0;
++			const auto above = previous ? previous[x] : 0;
++			const auto corner = (previous && x >= kChannels) ? previous[x - kChannels] : 0;
++			const auto predictor = (filter == 0) ? 0
++				: (filter == 1) ? left
++				: (filter == 2) ? above
++				: (filter == 3) ? ((left + above) / 2)
++				: Paeth(left, above, corner);
++			row[x] = static_cast<unsigned char>(source[x + 1] + predictor);
++		}
++	}
++	pixels.resize(stride * height);
++	return true;
++}
++
++}
++
++std::vector<unsigned char> DecodeSealedPng(std::string_view png) {
++	try {
++		auto image = Image();
++		if (!Parse(png, image)) {
++			return {};
++		}
++		const auto stride = image.width * kChannels;
++		auto pixels = Pixels((stride + 1) * image.height + 1);
++		if (!Inflate(image, pixels) || !Unfilter(pixels, stride, image.height)) {
++			return {};
++		}
++		return pixels;
++	} catch (const std::bad_alloc &) {
++		return {};
++	}
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_png.h b/Telegram/SourceFiles/tele/tele_sealed_png.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..6e13a34e79bc5a7b384c3094ea8db6b061ef2800
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_png.h
+@@ -0,0 +1,10 @@
++#pragma once
++
++#include <string_view>
++#include <vector>
++
++namespace Tele {
++
++[[nodiscard]] std::vector<unsigned char> DecodeSealedPng(std::string_view png);
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_protocol.h b/Telegram/SourceFiles/tele/tele_sealed_protocol.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..413afefc448be897541cf86efec3671385242cac
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_protocol.h
+@@ -0,0 +1,47 @@
++#pragma once
++
++#include "twidget/remote_stream.h"
++
++#include <array>
++#include <cstdint>
++#include <string_view>
++
++namespace Tele::SealedProtocol {
++
++using Stream = twidget::SandboxRemoteStream;
++
++inline constexpr auto kReady = std::string_view("QTS1");
++inline constexpr auto kText = std::string_view("--qt-check-text");
++inline constexpr auto kImage = std::string_view("--qt-decode-photo");
++inline constexpr auto kPlain = char(1);
++inline constexpr auto kRich = char(2);
++inline constexpr auto kPhoto = char(3);
++inline constexpr auto kTextBatch = 256;
++inline constexpr auto kMaxText = 956U * 64;
++inline constexpr auto kMaxPhoto = 16U * 1024 * 1024;
++inline constexpr auto kMaxPixels = 16U * 1024 * 1024;
++
++[[nodiscard]] inline bool Read(Stream &stream, char *data, std::size_t size) {
++	while (size) {
++		const auto count = stream.read(data, size);
++		if (!count || count > size) return false;
++		size -= count;
++		data += count;
++	}
++	return true;
++}
++
++[[nodiscard]] inline bool SendSize(Stream &stream, std::uint32_t size) {
++	const char bytes[] = { char(size >> 24), char(size >> 16), char(size >> 8), char(size) };
++	return stream.write({ bytes, sizeof(bytes) });
++}
++
++[[nodiscard]] inline std::uint32_t ReceiveSize(Stream &stream) {
++	auto bytes = std::array<char, 4>();
++	if (!Read(stream, bytes.data(), bytes.size())) return 0;
++	auto result = std::uint32_t(0);
++	for (const auto byte : bytes) result = (result << 8) | static_cast<unsigned char>(byte);
++	return result;
++}
++
++}
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_search.cpp b/Telegram/SourceFiles/tele/tele_sealed_search.cpp
+index c08cd840a1de3e920e1e912349423837a353af83..e32512213175ff0af353edede45f60db93c08653 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_search.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_search.cpp
+@@ -1,4 +1,5 @@
+ #include "tele/tele_sealed_search.h"
++#include "tele/tele_sealed_isolation.h"
+ 
+ #include "apiwrap.h"
+ #include "base/options.h"
+@@ -218,8 +219,8 @@ ScanResult Scan(const Packet &packet, const WorkerKeys &workerKeys, const QStrin
+ 				own ? keys->identity.publicKey : keys->peerKey, *envelope,
+ 				own ? packet.ownContext : packet.incomingContext);
+ 			if (!plain) continue;
+-			const auto text = QString::fromUtf8(*plain);
+-			const auto match = text.toUtf8() == *plain && Matches(text, query);
++			const auto text = CheckSealedText(*plain, false) ? QString::fromUtf8(*plain) : QString();
++			const auto match = text.toUtf8() == *plain && IsSealedTextAllowed(text) && Matches(text, query);
+ 			OPENSSL_cleanse(plain->data(), size_t(plain->size()));
+ 			if (match) result.ids.push_back(item.id);
+ 		} else if (Matches(item.text, query)) {
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_send.cpp b/Telegram/SourceFiles/tele/tele_sealed_send.cpp
+index 2b724b22e23ee596779e8f3430a8da60fbaa9cd3..ac846810659ed5879e8c45011ca9002eea956095 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_send.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_send.cpp
+@@ -20,6 +20,7 @@
+ #include "tele/tele_drafts.h"
+ #include "tele/tele_options.h"
+ #include "tele/tele_sealed_auto.h"
++#include "tele/tele_sealed_crypto.h"
+ #include "tele/tele_sealed_parts.h"
+ #include "tele/tele_sealed_rich_send.h"
+ #include "tele/tele_sealed_text.h"
+@@ -701,6 +702,16 @@ bool SealedFilesAllowed(
+ 	return allowed;
+ }
+ 
++bool IsSealedUpload(const std::shared_ptr<FilePrepareResult> &file) {
++	return file->type == SendMediaType::File
++		&& file->filename == u"message.teleenc"_q
++		&& file->filemime == u"application/octet-stream"_q
++		&& file->filepath.isEmpty()
++		&& file->filesize == file->content.size()
++		&& IsSealedFileEnvelope(file->content)
++		&& EncryptedMessages();
++}
++
+ bool SealedConfirmedFileAllowed(
+ 		not_null<Main::Session*> session,
+ 		const std::shared_ptr<FilePrepareResult> &file) {
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_send.h b/Telegram/SourceFiles/tele/tele_sealed_send.h
+index 14ecf7caaf3026514fa267384d0ee69e5091d7eb..505fba509bd63807702b090438f48580e88051e5 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_send.h
++++ b/Telegram/SourceFiles/tele/tele_sealed_send.h
+@@ -65,6 +65,7 @@ bool BlockSealedUnsupported(not_null<History*> history);
+ 	not_null<History*> history,
+ 	const Ui::PreparedList &list,
+ 	const Api::SendAction &action);
++[[nodiscard]] bool IsSealedUpload(const std::shared_ptr<FilePrepareResult> &file);
+ [[nodiscard]] bool SealedConfirmedFileAllowed(
+ 	not_null<Main::Session*> session,
+ 	const std::shared_ptr<FilePrepareResult> &file);
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_text.cpp b/Telegram/SourceFiles/tele/tele_sealed_text.cpp
+index 5261167664d2255c089ff31513812dfffea9cc72..a69b448c77b483092ea6a0307d85666174fd4873 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_text.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_text.cpp
+@@ -1,4 +1,5 @@
+ #include "tele/tele_sealed_text.h"
++#include "tele/tele_sealed_isolation.h"
+ 
+ #include <QtCore/QCryptographicHash>
+ #include <QtCore/QtEndian>
+@@ -52,8 +53,13 @@ struct ByteWiper {
+ 		&& CRYPTO_memcmp(a.constData(), b.constData(), 64) == 0;
+ }
+ 
+-[[nodiscard]] bool StrictUnicode(const QString &text) {
++[[nodiscard]] bool StrictUnicode(const QString &text, bool multiline = false) {
+ 	for (auto i = qsizetype(); i < text.size(); ++i) {
++		const auto code = text[i].unicode();
++		if ((code < 0x20 && !(multiline && (code == '\t' || code == '\r' || code == '\n')))
++			|| (code >= 0x7F && code <= 0x9F) || code == 0x202D || code == 0x202E) {
++			return false;
++		}
+ 		if (text[i].isHighSurrogate()) {
+ 			if (++i == text.size() || !text[i].isLowSurrogate()) return false;
+ 		} else if (text[i].isLowSurrogate()) {
+@@ -123,8 +129,7 @@ private:
+ };
+ 
+ [[nodiscard]] std::optional<QByteArray> Encode(const SealedRichText &text) {
+-	if (text.text.isEmpty() || text.text.size() > kSealedRichPayloadLimit
+-		|| text.tags.size() > kSealedRichTagLimit || !StrictUnicode(text.text)) return std::nullopt;
++	if (text.tags.size() > kSealedRichTagLimit || !IsSealedTextAllowed(text.text)) return std::nullopt;
+ 	const auto utf8 = text.text.toUtf8();
+ 	auto size = qint64(kRichMinimum) + utf8.size() + qint64(text.tags.size()) * 10;
+ 	if (size > kSealedRichPayloadLimit) return std::nullopt;
+@@ -137,10 +142,7 @@ private:
+ 			|| tag.id.isEmpty() || tag.id.size() > kSealedRichTagIdLimit
+ 			|| !StrictUnicode(tag.id)) return std::nullopt;
+ 		const auto id = tag.id.toUtf8();
+-		if (id.size() > kSealedRichTagIdLimit
+-			|| std::any_of(id.begin(), id.end(), [](char value) {
+-				return uchar(value) < 0x20 || uchar(value) == 0x7F;
+-			})) return std::nullopt;
++		if (id.size() > kSealedRichTagIdLimit) return std::nullopt;
+ 		if (dictionary.emplace(id, 0).second) {
+ 			size += 2 + id.size();
+ 			if (dictionary.size() > kSealedRichDictionaryLimit
+@@ -249,6 +251,10 @@ struct Token {
+ 
+ }
+ 
++bool IsSealedTextAllowed(const QString &text) {
++	return !text.isEmpty() && text.size() <= kSealedRichPayloadLimit && StrictUnicode(text, true);
++}
++
+ bool ValidateSealedRichText(const SealedRichText &text) {
+ 	auto encoded = Encode(text);
+ 	if (!encoded) return false;
+@@ -271,7 +277,7 @@ std::optional<SealedRichText> DecodeSealedRichText(const QByteArray &payload) {
+ 	const auto utf8 = reader.take(*textSize);
+ 	if (!utf8) return std::nullopt;
+ 	auto result = SealedRichText{ .text = QString::fromUtf8(*utf8) };
+-	if (result.text.toUtf8() != *utf8 || !StrictUnicode(result.text)) return std::nullopt;
++	if (result.text.toUtf8() != *utf8 || !IsSealedTextAllowed(result.text)) return std::nullopt;
+ 	const auto dictionarySize = reader.read16();
+ 	if (!dictionarySize || *dictionarySize > kSealedRichDictionaryLimit) return std::nullopt;
+ 	auto dictionary = std::vector<QString>();
+@@ -376,7 +382,8 @@ std::optional<QByteArray> DecryptSealedSingleTextPayload(
+ 	if (const auto envelope = ParseSealedEnvelope(token)) {
+ 		auto bytes = SealedDecrypt(recipientPrivateKey, expectedSenderPublicKey, *envelope, context);
+ 		if (!bytes) return std::nullopt;
+-		if (QString::fromUtf8(*bytes).toUtf8() == *bytes) return bytes;
++		const auto text = CheckSealedText(*bytes, false) ? QString::fromUtf8(*bytes) : QString();
++		if (text.toUtf8() == *bytes && IsSealedTextAllowed(text)) return bytes;
+ 		Cleanse(*bytes);
+ 		return std::nullopt;
+ 	}
+@@ -384,7 +391,8 @@ std::optional<QByteArray> DecryptSealedSingleTextPayload(
+ 	if (!part) return std::nullopt;
+ 	const auto wipe = ByteWiper{ part->bytes };
+ 	if (part->header.count != 1 || part->bytes.size() != part->size
+-		|| !EqualDigest(Digest(part->bytes), part->digest)) return std::nullopt;
++		|| !EqualDigest(Digest(part->bytes), part->digest)
++		|| !CheckSealedText(part->bytes, true)) return std::nullopt;
+ 	return std::move(part->bytes);
+ }
+ 
+@@ -408,7 +416,7 @@ std::optional<SealedRichText> MergeSealedRichParts(const std::vector<SealedRichP
+ 		payload.append(ordered[i]->bytes);
+ 	}
+ 	if (payload.size() != first.size || !EqualDigest(Digest(payload), first.digest)) return std::nullopt;
+-	return DecodeSealedRichText(payload);
++	return CheckSealedText(payload, true) ? DecodeSealedRichText(payload) : std::nullopt;
+ }
+ 
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_text.h b/Telegram/SourceFiles/tele/tele_sealed_text.h
+index 53d8b38bf74f7fe22ecf9c4dd3f57186554a4143..60af7cd1443aeaa1b4880bbadfbcb6e14057e370 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_text.h
++++ b/Telegram/SourceFiles/tele/tele_sealed_text.h
+@@ -48,6 +48,7 @@ struct SealedRichPart {
+ 	QByteArray bytes;
+ };
+ 
++[[nodiscard]] bool IsSealedTextAllowed(const QString &text);
+ [[nodiscard]] bool ValidateSealedRichText(const SealedRichText &text);
+ [[nodiscard]] std::optional<QByteArray> EncodeSealedRichText(const SealedRichText &text);
+ [[nodiscard]] std::optional<SealedRichText> DecodeSealedRichText(const QByteArray &payload);
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_validate.h b/Telegram/SourceFiles/tele/tele_sealed_validate.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..8bdaf450f70c4f0af02e1408b914674fbedffdaa
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_validate.h
+@@ -0,0 +1,125 @@
++#pragma once
++
++#include <bitset>
++#include <cstddef>
++#include <cstdint>
++#include <string_view>
++
++namespace Tele {
++namespace SealedTextValidation {
++
++inline constexpr auto kPlainLimit = std::size_t(1024);
++inline constexpr auto kRichLimit = std::size_t(956 * 64);
++inline constexpr auto kDictionaryLimit = std::size_t(256);
++inline constexpr auto kTagLimit = std::size_t(1024);
++inline constexpr auto kIdLimit = std::size_t(2048);
++inline constexpr auto kComponentLimit = std::size_t(16);
++using Boundaries = std::bitset<kRichLimit + 1>;
++
++[[nodiscard]] inline std::size_t Utf16Size(
++		std::string_view input,
++		bool multiline,
++		Boundaries *boundaries = nullptr) {
++	if (input.empty() || input.size() > kRichLimit || input.starts_with("\xEF\xBB\xBF")) {
++		return 0;
++	}
++	auto units = std::size_t(0);
++	if (boundaries) (*boundaries)[0] = true;
++	while (!input.empty()) {
++		const auto first = static_cast<unsigned char>(input.front());
++		input.remove_prefix(1);
++		auto code = std::uint32_t(first);
++		if (first >= 0x80) {
++			if (first < 0xC2 || first > 0xF4) return 0;
++			const auto count = (first < 0xE0) ? 1U : (first < 0xF0) ? 2U : 3U;
++			if (input.size() < count) return 0;
++			code &= 0x3FU >> count;
++			for (auto i = 0U; i < count; ++i) {
++				const auto next = static_cast<unsigned char>(input[i]);
++				if ((next & 0xC0) != 0x80) return 0;
++				code = (code << 6) | (next & 0x3F);
++			}
++			input.remove_prefix(count);
++			if ((count == 2 && code < 0x800) || (count == 3 && code < 0x10000)
++				|| (code >= 0xD800 && code <= 0xDFFF) || code > 0x10FFFF) return 0;
++		}
++		if ((code < 0x20 && !(multiline && (code == '\t' || code == '\r' || code == '\n')))
++			|| (code >= 0x7F && code <= 0x9F) || code == 0x202D || code == 0x202E) return 0;
++		units += (code >= 0x10000) ? 2 : 1;
++		if (boundaries) (*boundaries)[units] = true;
++	}
++	return units;
++}
++
++[[nodiscard]] inline bool ValidId(std::string_view id) {
++	if (id.empty() || id.size() > kIdLimit || !Utf16Size(id, false)) return false;
++	auto components = std::size_t(1);
++	auto start = true;
++	for (const auto ch : id) {
++		if (ch == '\\' && (start || ++components > kComponentLimit)) return false;
++		start = (ch == '\\');
++	}
++	return !start;
++}
++
++[[nodiscard]] inline bool Read(
++		std::string_view &input,
++		std::size_t bytes,
++		std::uint32_t &value) {
++	if (input.size() < bytes) return false;
++	value = 0;
++	for (auto i = std::size_t(0); i < bytes; ++i) {
++		value = (value << 8) | static_cast<unsigned char>(input[i]);
++	}
++	input.remove_prefix(bytes);
++	return true;
++}
++
++[[nodiscard]] inline bool ValidRich(std::string_view input) {
++	constexpr auto header = std::string_view("TELERTXT\x01");
++	if (input.size() > kRichLimit || !input.starts_with(header)) return false;
++	input.remove_prefix(header.size());
++	auto size = std::uint32_t(0);
++	if (!Read(input, 4, size) || size > input.size()) return false;
++	auto boundaries = Boundaries();
++	const auto units = Utf16Size(input.substr(0, size), true, &boundaries);
++	if (!units) return false;
++	input.remove_prefix(size);
++	auto count = std::uint32_t(0);
++	if (!Read(input, 2, count) || count > kDictionaryLimit) return false;
++	auto previous = std::string_view();
++	for (auto i = 0U; i < count; ++i) {
++		if (!Read(input, 2, size) || size > input.size()) return false;
++		const auto id = input.substr(0, size);
++		if (!ValidId(id) || id <= previous) return false;
++		previous = id;
++		input.remove_prefix(size);
++	}
++	auto spans = std::uint32_t(0);
++	if (!Read(input, 2, spans) || spans > kTagLimit || count > spans
++		|| input.size() != spans * 10) return false;
++	auto used = std::bitset<kDictionaryLimit>();
++	auto end = std::uint32_t(0);
++	for (auto i = 0U; i < spans; ++i) {
++		auto offset = std::uint32_t(0);
++		auto length = std::uint32_t(0);
++		auto id = std::uint32_t(0);
++		if (!Read(input, 4, offset) || !Read(input, 4, length) || !Read(input, 2, id)
++			|| id >= count || !length || offset < end || offset > units || length > units - offset
++			|| !boundaries[offset] || !boundaries[offset + length]) return false;
++		end = offset + length;
++		used[id] = true;
++	}
++	return input.empty() && used.count() == count;
++}
++
++}
++
++[[nodiscard]] inline bool ValidateSealedTextBytes(std::string_view input, bool rich) {
++	return rich
++		? SealedTextValidation::ValidRich(input)
++		: (input.size() <= SealedTextValidation::kPlainLimit
++			&& SealedTextValidation::Utf16Size(input, true) != 0);
++}
++
++}

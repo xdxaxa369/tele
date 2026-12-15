@@ -329,6 +329,7 @@ settings → tele → privacy.
 | [483](../patches/tdesktop/0483-feat-download-offline-translation-packs-for-38-langu.patch) | search and download 38 two-way language packs for offline translation | QT → privacy → translation → language packs, with 480 |
 | [484](../patches/tdesktop/0484-fix-use-only-the-app-language-for-emoji-and-sticker-.patch) | use only the app language for emoji and sticker searches | QT → privacy → devices → reduce connection details, off |
 | [487](../patches/tdesktop/0487-feat-translate-images-and-outgoing-messages-with-sel.patch) | translate images, remember a local outgoing language per contact, choose a model and download packs in the background | QT → privacy → translation, Send menu and image viewer |
+| [488](../patches/tdesktop/0488-fix-keep-encrypted-transfers-in-memory-and-isolate-t.patch) | open encrypted attachments in memory, save only on request and check incoming text and photos in a restricted helper | QT → privacy → encrypted messages |
 | [1022](../patches/Telegram/ThirdParty/tgcalls/0002-feat-enforce-relay-only-ice-candidates-for-private-c.patch) | allow only relay candidates for private calls in the call library | with 469 |
 | [1024](../patches/Telegram/lib_webview/0001-feat-block-embedded-browsers-in-tor-mode.patch) | prevent embedded browsers from opening outside Tor | with 476 |
 
@@ -630,4 +631,6 @@ everything else.
 | [454](../patches/tdesktop/0454-feat-install-signed-qt-updates-on-linux-and-macos.patch) | check and install signed QT updates on Linux and macOS | settings → QT → updates |
 | [485](../patches/tdesktop/0485-feat-protect-decrypted-copies-and-clear-them-after-o.patch) | block Mini App requests for protected copies and clear decrypted text from the clipboard after a minute or on lock | with encrypted messages |
 | [486](../patches/tdesktop/0486-feat-ask-before-sharing-clipboard-text-or-using-calc.patch) | ask before a Mini App reads the clipboard or a calculation or Telegram object goes to an external service | with Mini Apps, Calcmula or View as TL |
+| [489](../patches/tdesktop/0489-fix-give-media-downloads-time-to-connect-over-tor.patch) | give slow Tor connections more time to start downloading media | proxy settings → use Tor |
+| [490](../patches/tdesktop/0490-fix-recognize-russian-images-and-remember-outgoing-t.patch) | read Russian screenshots, translate images into your default language and remember the outgoing language per chat | image viewer → translate image, right-click send → translate |
 | [1006](../patches/Telegram/lib_ui/0006-feat-let-scripts-swap-label-texts-and-find-full-widt.patch) | text a script changed in tele's windows comes back exactly as it was, formatting and custom emoji included, when the script stops, and rows a script adds to info tables stay above their last full-width line | with 299 |

@@ -21,6 +21,14 @@ int main(int argc, char **argv) {
 	const auto parsed = Tele::OpenSealedFilePayload(*round);
 	require(parsed && parsed->name == "name.txt" && parsed->bytes == QByteArray("abc\0def", 7), "generic binary roundtrip");
 	require((*round)[8] == 1 && parsed->presentation == Tele::SealedFilePresentation::Document, "legacy generic remains document v1");
+	const auto renamed = Tele::PrepareSealedFilePayload("C:\\folder\\NUL.txt", "raw");
+	const auto safe = renamed ? Tele::OpenSealedFilePayload(*renamed) : std::nullopt;
+	require(safe && safe->name == "file.bin" && safe->bytes == "raw", "reserved filename replaced without changing bytes");
+	for (const auto &unsafe : { "COM1.txt", "../x.txt", "C:\\x.txt", "item.tx." }) {
+		auto altered = *round;
+		altered.replace(15, 8, unsafe);
+		require(!Tele::OpenSealedFilePayload(altered), "unsafe inbound filename rejected");
+	}
 	const auto empty = Tele::PrepareSealedFilePayload("empty.bin", {});
 	require(empty && Tele::OpenSealedFilePayload(*empty)->bytes.isEmpty(), "empty file roundtrip");
 	for (const auto &name : {"..", "CON", "aux.txt", "LPT1.bin", "a:b?.txt", "../x/../../last.bin", "a\n\t.txt", "a.", "a ", "NUL.txt"}) {
@@ -105,7 +113,12 @@ int main(int argc, char **argv) {
 	};
 	const auto imagePayload = Tele::PrepareSealedFilePayload("private-camera-location.png", png, true, Tele::SealedFilePresentation::Image);
 	require(imagePayload.has_value(), "explicit image presentation prepares");
-	const auto image = Tele::OpenSealedFilePayload(*imagePayload);
+	auto pixels = QImage();
+	const auto image = Tele::OpenSealedFilePayload(*imagePayload, &pixels);
+	require(pixels.size() == source.size(), "decoded pixels returned for display");
+	for (auto y = 0; y < source.height(); ++y) for (auto x = 0; x < source.width(); ++x) {
+		require(pixels.pixel(x, y) == source.pixel(x, y), "display pixels match independent RGBA fixture");
+	}
 	require(image && image->presentation == Tele::SealedFilePresentation::Image && image->name == "photo.png", "authenticated inner image presentation");
 	require(image->bytes == photo->bytes, "image sanitization preserves legacy pixel bytes");
 	require((*imagePayload)[8] == 2 && (*imagePayload)[9] == 1 && imagePayload->size() == sanitized->size() + 1, "image presentation v2 framing");
@@ -129,7 +142,11 @@ int main(int argc, char **argv) {
 	}
 	modified = *imagePayload;
 	modified[16] = 'x';
-	require(!Tele::OpenSealedFilePayload(modified), "image presentation requires generic sanitized name");
+	require(!Tele::OpenSealedFilePayload(modified, &pixels) && pixels.isNull(),
+		"renamed image refused and previous pixels cleared");
+	pixels = source;
+	require(Tele::OpenSealedFilePayload(*documentImage, &pixels) && pixels.isNull(),
+		"documents never leave an inline preview");
 	modified = *imagePayload;
 	modified.append('x');
 	require(!Tele::OpenSealedFilePayload(modified), "image presentation trailing payload rejected");

@@ -53,9 +53,17 @@ class CatalogTests(unittest.TestCase):
                     self.assertNotIn(entry["sha256"], hashes)
                     hashes.add(entry["sha256"])
 
-    def test_setup_installs_detector_only(self):
-        files = runpy.run_path(str(self.folder / "setup.py"))["FILES"]
-        self.assertEqual(len(files), 1)
+    def test_setup_installs_detector_and_windows_ocr(self):
+        setup = runpy.run_path(str(self.folder / "setup.py"))
+        files = setup["FILES"]
+        windows = sys.platform == "win32"
+        self.assertEqual(len(files), 3 if windows else 1)
+        self.assertEqual(any(key.startswith("tesserocr==") for key in setup["WHEELS"]), windows)
+        code = (self.folder / "ocr.py").read_text(encoding="utf-8")
+        for (_, url, size, digest), lang in zip(files[1:], ("eng", "rus") if windows else (), strict=True):
+            self.assertRegex(url, rf"^https://raw\.githubusercontent\.com/tesseract-ocr/tessdata_fast/[a-f0-9]{{40}}/{lang}\.traineddata$")
+            self.assertRegex(digest, r"^[a-f0-9]{64}$")
+            self.assertIn(f'"{lang}", {size}, "{digest}"', code)
         _, url, size, digest = files[0]
         self.assertEqual(url, "https://dl.fbaipublicfiles.com/fasttext/supervised-models/lid.176.ftz")
         self.assertEqual(size, 938013)
@@ -64,9 +72,10 @@ class CatalogTests(unittest.TestCase):
     def test_embedded_catalog(self):
         qrc = self.resources / "qrc" / "telegram" / "telegram.qrc"
         root = ET.parse(qrc)
-        entries = root.findall("./qresource[@prefix='/tele']/file[@alias='translate/packs.json']")
-        self.assertEqual(len(entries), 1)
-        self.assertEqual((qrc.parent / entries[0].text.strip()).resolve(), self.folder / "packs.json")
+        for name in ("packs.json", "setup.py", "worker.py", "ocr.py"):
+            entries = root.findall(f"./qresource[@prefix='/tele']/file[@alias='translate/{name}']")
+            self.assertEqual(len(entries), 1)
+            self.assertEqual((qrc.parent / entries[0].text.strip()).resolve(), self.folder / name)
 
     def test_local_models(self):
         if MODELS is None:

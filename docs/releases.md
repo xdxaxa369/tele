@@ -1,6 +1,18 @@
 # releases
 
-all 511 patches, newest release first. [features](features.md) groups them by settings page.
+all 514 patches, newest release first. [features](features.md) groups them by settings page.
+
+### QT (Quantum-Tele) v7.5.3.6
+
+**Images** — **Translate image** uses your default translation language. On Windows, open **QT → Privacy → Language packs → Set up** and run the updated script once with Python 3.12 for English and Russian text recognition. Setup downloads the engine and recognition files outside QT’s proxy. Your existing translation packs stay installed.
+
+**Private chats** — Choose **Translate** on Send or the whole draft to remember the language for this contact and account. Highlight text to translate just the selection. Use **Stop translating** on Send to switch it off. Forwarded originals stay unchanged.
+
+| # | what it does | where to toggle |
+|---|---|---|
+| [488](../patches/tdesktop/0488-fix-keep-encrypted-transfers-in-memory-and-isolate-t.patch) | open encrypted attachments in memory, save only on request and check incoming text and photos in a restricted helper | QT → privacy → encrypted messages |
+| [489](../patches/tdesktop/0489-fix-give-media-downloads-time-to-connect-over-tor.patch) | give slow Tor connections more time to start downloading media | proxy settings → use Tor |
+| [490](../patches/tdesktop/0490-fix-recognize-russian-images-and-remember-outgoing-t.patch) | read Russian screenshots, translate images into your default language and remember the outgoing language per chat | image viewer → translate image, right-click send → translate |
 
 ### QT (Quantum-Tele) v7.5.3.5
 

@@ -150,6 +150,40 @@ class WorkerTests(unittest.TestCase):
             with patch.object(sys, "argv", ["worker.py", str(Path(temp).resolve())]), patch("os.chdir"):
                 runpy.run_path(str(script("worker.py")), run_name="__main__")
 
+    def test_image_and_outgoing_routes(self):
+        if MODELS is None:
+            self.skipTest("Provide --models and --python to test offline image and outgoing translation.")
+        short = ["thanks bro", "hey man", "wait", "im good", "goodnight"]
+        samples = [dict(request("ru", text), mode="outgoing") for text in short]
+        samples.extend([
+            dict(request("en", "New mail", "Доброе утро!", "12:45 PM", "123"), mode="image"),
+            dict(request("ru", "Привет", "How are you today?", "123"), mode="outgoing"),
+            dict(request("en", "Привет, how are you today?"), mode="outgoing"),
+            dict(request("en", "Новый день", "مرحبا كيف حالك اليوم؟"), mode="image"),
+            dict(request("en", "Good morning", "12:45 PM"), mode="image"),
+            dict(request("ru", "Привет мир"), mode="outgoing"),
+            dict(request("ru", "Bonjour mon ami"), mode="outgoing"),
+            dict(request("en", "Hello"), mode="other"),
+        ])
+        results = run_worker(MODELS, samples, audit=True)
+        for text, response in zip(short, results[:len(short)], strict=True):
+            self.assertRegex(response["texts"][0], "[А-Яа-я]", text)
+        mail, mixed, single, partial, unchanged, same, unavailable, invalid = results[len(short):]
+        self.assertEqual(mail["texts"][0], "New mail")
+        self.assertIn("morning", mail["texts"][1].lower())
+        self.assertEqual(mail["texts"][2:], ["12:45 PM", "123"])
+        self.assertEqual(mixed["texts"][0], "Привет")
+        self.assertRegex(mixed["texts"][1], "[А-Яа-я]")
+        self.assertEqual(mixed["texts"][2], "123")
+        self.assertNotRegex(single["texts"][0], "[А-Яа-я]")
+        self.assertTrue(single["texts"][0].endswith("how are you today?"))
+        self.assertIn("day", partial["texts"][0].lower())
+        self.assertEqual(partial["texts"][1], "مرحبا كيف حالك اليوم؟")
+        self.assertEqual(unchanged["texts"], ["Good morning", "12:45 PM"])
+        self.assertEqual(same["texts"], ["Привет мир"])
+        self.assertEqual(unavailable, MISSING)
+        self.assertEqual(invalid, FAILED)
+
     def test_real_english_russian(self):
         if MODELS is None:
             self.skipTest("Provide --models and --python to test real English and Russian packs.")

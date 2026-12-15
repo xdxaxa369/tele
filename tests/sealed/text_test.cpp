@@ -1,4 +1,5 @@
 #include "tele/tele_sealed_text.h"
+#include "tele/tele_sealed_isolation.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QCryptographicHash>
@@ -57,6 +58,46 @@ void RngFailure(const QString &path) {
 	Check(!Tele::EncryptSealedRichParts(privateKey, publicKey, rich, Context()), "formatted encryption fails closed without group randomness");
 	Check(!Tele::EncryptSealedRichParts(privateKey, publicKey, {QString(2000, QChar('x')), {}}, Context()), "multipart encryption fails closed without group randomness");
 	Check(!Tele::EncryptSealedRichParts(privateKey, publicKey, {QStringLiteral("private"), {}}, Context()), "legacy short path fails closed without HPKE randomness");
+}
+
+void Preflight() {
+	using namespace Tele;
+	const auto sample = QString::fromUcs4(U"link\t\u041f\u0440\u0438\u0432\u0435\u0442\r\n\u0633\u0644\u0627\u0645 \u65e5\u672c \U0001F469\u200d\U0001F4BB");
+	Check(IsSealedTextAllowed(sample) && CheckSealedText(sample.toUtf8(), false),
+		"multilingual plaintext with RTL, tabs, line breaks and joined emoji");
+	const auto tagged = SealedRichText{ sample, {
+		{ 0, 4, QStringLiteral("**\\https://example.org/a?b=1") },
+		{ int(sample.size() - 5), 5, QStringLiteral("custom-emoji://123456789?42") },
+	} };
+	const auto valid = EncodeSealedRichText(tagged);
+	Check(valid && CheckSealedText(*valid, true) && DecodeSealedRichText(*valid) == tagged,
+		"rich text framing preserves a formatted link and premium emoji");
+	for (auto i = qsizetype(0); i < valid->size(); ++i) {
+		Check(!CheckSealedText(valid->left(i), true), "truncated rich text preflight");
+	}
+	auto altered = *valid;
+	qToBigEndian(quint32(1), altered.data() + altered.size() - 6);
+	Check(!CheckSealedText(altered, true), "span ending inside a surrogate pair rejected");
+	altered = *valid;
+	altered[altered.indexOf("https://")] = '\n';
+	Check(!CheckSealedText(altered, true), "control in a link tag rejected");
+	const auto oversizedTag = QStringLiteral("**\\").repeated(16) + QStringLiteral("__");
+	const auto excessive = EncodeSealedRichText({ sample, {{ 0, 4, oversizedTag }} });
+	Check(!excessive || !CheckSealedText(*excessive, true), "excessive tag components rejected");
+	Check(CheckSealedText(QByteArray(kSealedPlaintextLimit, 'a'), false)
+		&& !CheckSealedText(QByteArray(kSealedPlaintextLimit + 1, 'a'), false), "plaintext preflight size limit");
+	for (const auto code : { 0, 1, 8, 11, 12, 27, 31, 127, 128, 159, 0x202D, 0x202E }) {
+		const auto text = QStringLiteral("a") + QChar(code) + QStringLiteral("b");
+		Check(!IsSealedTextAllowed(text) && !CheckSealedText(text.toUtf8(), false)
+			&& !EncodeSealedRichText({ text, {} }), "unsafe text controls rejected");
+	}
+	for (const auto hex : { "", "80", "C080", "E282", "EDA080", "F4908080", "EFBBBF61" }) {
+		Check(!CheckSealedText(QByteArray::fromHex(hex), false), "noncanonical plaintext rejected");
+	}
+	altered = *valid;
+	altered[13] = 0;
+	Check(!CheckSealedText(altered, true) && !DecodeSealedRichText(altered),
+		"embedded NUL in a rich message rejected");
 }
 
 void Format() {
@@ -141,6 +182,9 @@ void Protocol() {
 	const auto eve = GenerateSealedIdentity();
 	Check(alice && bob && eve, "three independent identities");
 	const auto context = Context();
+	const auto unsafe = SealedEncrypt(alice->privateKey, bob->publicKey, QByteArray("a\0b", 3), context);
+	Check(unsafe && !DecryptSealedSingleTextPayload(bob->privateKey, alice->publicKey,
+		FormatSealedEnvelope(*unsafe), context), "authenticated plaintext still passes through the text filter");
 	const auto mentionTag = QStringLiteral("mention://12345678.0:0");
 	const auto mention = SealedRichText{ QStringLiteral("Meet Alice and @carol"),
 		{{5, 5, mentionTag}} };
@@ -286,6 +330,7 @@ int main(int argc, char **argv) {
 	if (application.arguments().value(1) == QStringLiteral("--rng-failure")) {
 		RngFailure(application.arguments().value(2));
 	} else {
+		Preflight();
 		Format();
 		Protocol();
 	}

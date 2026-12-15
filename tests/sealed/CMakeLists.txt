@@ -100,11 +100,22 @@ set_tests_properties(sealed_transport PROPERTIES LABELS standalone)
 
 add_executable(sealed_files_test
     files_test.cpp
+    isolation_facade.cpp
     "${TDESKTOP_SOURCE_DIR}/Telegram/SourceFiles/tele/tele_sealed_files.cpp"
 )
 configure_sealed_test(sealed_files_test)
 target_precompile_headers(sealed_files_test PRIVATE test_pch.h)
 target_link_libraries(sealed_files_test PRIVATE Qt6::Core Qt6::Gui)
+find_package(ZLIB QUIET)
+if(ZLIB_FOUND)
+    target_sources(sealed_files_test PRIVATE
+        "${TDESKTOP_SOURCE_DIR}/Telegram/SourceFiles/tele/tele_sealed_png.cpp"
+    )
+    target_link_libraries(sealed_files_test PRIVATE ZLIB::ZLIB)
+    target_compile_definitions(sealed_files_test PRIVATE SEALED_TEST_PNG_DECODER)
+else()
+    message(STATUS "Zlib unavailable, using Qt for standalone sealed image fixtures")
+endif()
 
 add_executable(sealed_store_facade_test
     store_facade/store_test.cpp
@@ -172,11 +183,12 @@ endif()
 
 add_executable(sealed_text_test
     text_test.cpp
+    isolation_facade.cpp
     "${TDESKTOP_SOURCE_DIR}/Telegram/SourceFiles/tele/tele_sealed_text.cpp"
     "${TDESKTOP_SOURCE_DIR}/Telegram/SourceFiles/tele/tele_sealed_crypto.cpp"
 )
 configure_sealed_test(sealed_text_test)
-target_link_libraries(sealed_text_test PRIVATE Qt6::Core OpenSSL::Crypto)
+target_link_libraries(sealed_text_test PRIVATE Qt6::Core Qt6::Gui OpenSSL::Crypto)
 add_test(NAME sealed_text COMMAND sealed_text_test)
 add_test(NAME sealed_text_rng_failure
     COMMAND sealed_text_test --rng-failure "${CMAKE_CURRENT_SOURCE_DIR}/hpke-auth-vectors.json"

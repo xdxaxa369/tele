@@ -18,6 +18,8 @@ If Python's `cryptography` package is installed at configure time, CMake also ad
 
 ## coverage
 
+The standalone tests run message validation in process. If CMake finds zlib, image tests use the production PNG decoder. Otherwise Qt decodes the test fixtures. Testing the separate worker process and link handling requires the full app.
+
 - `sealed_crypto`: selected official CFRG authenticated HPKE vectors plus real application envelopes, fixed and bucket padding, self notes, canonical parsing, malformed/tampered input, wrong keys/context and account-bound password-protected backups.
 - `sealed_rng_failure`: a separate process deliberately configures an unavailable random generator, verifies randomness actually fails, then checks that identity generation, message/file encryption and backup export all refuse to continue.
 - `sealed_files`: actual payload packing and bounded parsing, exact file roundtrips, filename handling, EXIF/GPS/orientation, PNG metadata removal, legacy document compatibility and authenticated image-presentation framing with strict PNG/chunk/CRC/decode bounds, normal-photo resizing and unchanged full-size document behavior. The JPEG fixture is embedded in the test.

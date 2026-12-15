@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 08:10:42 +0100
+Subject: [PATCH] fix: give media downloads time to connect over tor
+
+---
+ Telegram/SourceFiles/mtproto/session_private.cpp | 6 ++++--
+ Telegram/SourceFiles/tele/tele_tor.cpp           | 3 ++-
+ 2 files changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/Telegram/SourceFiles/mtproto/session_private.cpp b/Telegram/SourceFiles/mtproto/session_private.cpp
+index 8fac7921f2cb1c9af33da767c85f5d090735af66..cfc955ac4bad4e6c2a0c00265761188189101c10 100644
+--- a/Telegram/SourceFiles/mtproto/session_private.cpp
++++ b/Telegram/SourceFiles/mtproto/session_private.cpp
+@@ -1172,8 +1172,10 @@ void SessionPrivate::connectToServer(bool afterConfig) {
+ 	_pingId = _pingMsgId = _pingIdToSend = _pingSendAt = 0;
+ 	_pingSender.cancel();
+ 
+-	_waitForConnectedTimer.callOnce(Tele::TorTimeout(
+-		_options->proxy, _shiftedDcId, _waitForConnected, Tele::TorWait::Connect));
++	const auto connectTimeout = Tele::TorTimeout(
++		_options->proxy, _shiftedDcId, _waitForConnected, Tele::TorWait::Connect);
++	if (isDownloadDcId(_shiftedDcId)) _waitForConnected = connectTimeout;
++	_waitForConnectedTimer.callOnce(connectTimeout);
+ }
+ 
+ void SessionPrivate::restart() {
+diff --git a/Telegram/SourceFiles/tele/tele_tor.cpp b/Telegram/SourceFiles/tele/tele_tor.cpp
+index 64c298a144d969c0d1a5da54385bc54134a2efe6..e31ad7b2ea67133142c188f5e4c85c70d48705a1 100644
+--- a/Telegram/SourceFiles/tele/tele_tor.cpp
++++ b/Telegram/SourceFiles/tele/tele_tor.cpp
+@@ -328,7 +328,8 @@ qint64 TorTimeout(
+ 		int shiftedDcId,
+ 		qint64 timeout,
+ 		TorWait stage) {
+-	return (!MTP::GetDcIdShift(shiftedDcId) && MatchesTorProxy(proxy))
++	return ((!MTP::GetDcIdShift(shiftedDcId) || MTP::isDownloadDcId(shiftedDcId))
++			&& MatchesTorProxy(proxy))
+ 		? TorWaitTime(timeout, stage)
+ 		: timeout;
+ }

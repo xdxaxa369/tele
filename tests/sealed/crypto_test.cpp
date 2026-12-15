@@ -272,11 +272,22 @@ void ProtocolTest() {
 	const auto copy = *alice;
 	Check(copy.privateKey.constData() != alice->privateKey.constData(),
 		"Identity copy owns a separate private-key buffer");
+	Check(!Tele::SealedFileSizeAllowed(-1) && !Tele::SealedFileSizeAllowed(0)
+			&& !Tele::SealedFileSizeAllowed(1LL << 45) && !Tele::IsSealedFileEnvelope({}),
+		"Reject empty, negative and oversized encrypted file candidates");
 	for (const auto size : { 1, 65532, 65533, 65536, 131072, Tele::kSealedFileLimit }) {
 		const auto plain = QByteArray(size, QByteArray::fromHex("a5").front());
 		const auto result = Tele::SealedEncryptFile(
 			alice->privateKey, bob->publicKey, plain, context);
 		Check(bool(result), "Encrypt allowed binary file size");
+		Check(Tele::IsSealedFileEnvelope(*result) && Tele::SealedFileSizeAllowed(result->size()),
+			"Generated file matches the in-memory transfer route");
+		Check(!Tele::SealedFileSizeAllowed(result->size() - 1)
+				&& !Tele::SealedFileSizeAllowed(result->size() + 1),
+			"Adjacent file sizes are not recognized as encrypted uploads");
+		auto invalid = *result;
+		invalid[0] = char(0);
+		Check(!Tele::IsSealedFileEnvelope(invalid), "Reject wrong file version");
 		Check(Tele::SealedDecryptFile(
 			bob->privateKey, alice->publicKey, *result, context) == plain,
 			"File payload recipient roundtrip");
