@@ -1,6 +1,20 @@
 # releases
 
-all 510 patches, newest release first. [features](features.md) groups them by settings page.
+all 511 patches, newest release first. [features](features.md) groups them by settings page.
+
+### QT (Quantum-Tele) v7.5.3.5
+
+**Outgoing messages** — Right-click Send in a private chat and choose **Translate**. Review the first translation, then send. QT remembers the language for that contact and account on this device. Use the same menu to change it or **Stop translating**. To translate just once, right-click the text instead.
+
+New messages, replies, comments on forwards and standard attachment captions translate locally before sending, even with **Offline translation** off. A failed translation leaves the draft unsent. Forwarded originals, edits, rich posts, bot commands and voice messages stay unchanged. Normal Telegram cloud drafts still sync.
+
+**Models** — In **QT → Privacy → Translation model**, keep Argos or download [M2M100 418M](https://huggingface.co/mydubber-org/m2m100-418M-ct2-int8) (496 MB) or [MADLAD-400 3B](https://huggingface.co/Zoowr/madlad400-3b-mt-ct2-int8) (2.96 GB). Select the downloaded model to use it. All use the [same setup](#qt-quantum-tele-v7534). **Back** keeps downloading while QT runs. **Cancel download** stops it. Wording and accuracy vary by model.
+
+**Images** — Turn on **Offline translation**, open a photo and choose **Translate image** from its menu. Choose **Show original** to remove the overlay. Recognition uses Windows OCR, Apple Vision or the local Tesseract library and its installed languages on Linux. Protected and disappearing media are excluded.
+
+| # | what it does | where to toggle |
+|---|---|---|
+| [487](../patches/tdesktop/0487-feat-translate-images-and-outgoing-messages-with-sel.patch) | translate images, remember a local outgoing language per contact, choose a model and download packs in the background | QT → privacy → translation, Send menu and image viewer |
 
 ### QT (Quantum-Tele) v7.5.3.4
 

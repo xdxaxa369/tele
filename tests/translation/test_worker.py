@@ -29,7 +29,7 @@ def request(target, *texts):
     return {"to": target, "texts": texts}
 
 
-def run_worker(models, requests, tail=b"", audit=False):
+def run_worker(models, requests, tail=b"", audit=False, catalog=None):
     program = script("worker.py").read_text(encoding="utf-8")
     if audit:
         program = """
@@ -42,6 +42,8 @@ def reject_network_and_writes(event, args):
 sys.addaudithook(reject_network_and_writes)
 """ + program
     command = [str(PYTHON), "-I", "-B", "-u", "-c", program, str(models)]
+    if catalog is not None:
+        command.append(json.dumps(catalog))
     if len(subprocess.list2cmdline(command)) >= 32767:
         raise AssertionError("Worker exceeds the Windows command-line limit.")
     data = b"".join(json.dumps(r, ensure_ascii=False).encode() + b"\n" for r in requests)
@@ -161,6 +163,10 @@ class WorkerTests(unittest.TestCase):
             request("zz", "Hello world!"),
             request("xx", "Привет, мир!"),
             request("ru", "Hello world! " * 70 + "This is the final sentence."),
+            request("ru", "Hi!"),
+            request("en", "Доброе утро!"),
+            request("en", "Иди на хуй!"),
+            request("ru", "What the fuck?"),
         ]
         replies = run_worker(MODELS, samples, audit=True)
         self.assertEqual(len(replies), len(samples))
@@ -173,6 +179,10 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(replies[5], {"texts": ["Hello"]})
         self.assertEqual(replies[6:8], [MISSING, MISSING])
         self.assertIn("предложен", replies[8]["texts"][0].lower())
+        self.assertRegex(replies[9]["texts"][0], "[А-Яа-я]")
+        self.assertIn("morning", replies[10]["texts"][0].lower())
+        self.assertIn("fuck", replies[11]["texts"][0].lower())
+        self.assertIn("ху", replies[12]["texts"][0].lower())
 
 
 if __name__ == "__main__":

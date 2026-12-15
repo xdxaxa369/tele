@@ -328,6 +328,7 @@ settings → tele → privacy.
 | [482](../patches/tdesktop/0482-fix-group-encryption-controls-in-privacy-and-simplif.patch) | manage keys, protected chats and forwarding together and compare fingerprints in groups | QT → privacy → encryption |
 | [483](../patches/tdesktop/0483-feat-download-offline-translation-packs-for-38-langu.patch) | search and download 38 two-way language packs for offline translation | QT → privacy → translation → language packs, with 480 |
 | [484](../patches/tdesktop/0484-fix-use-only-the-app-language-for-emoji-and-sticker-.patch) | use only the app language for emoji and sticker searches | QT → privacy → devices → reduce connection details, off |
+| [487](../patches/tdesktop/0487-feat-translate-images-and-outgoing-messages-with-sel.patch) | translate images, remember a local outgoing language per contact, choose a model and download packs in the background | QT → privacy → translation, Send menu and image viewer |
 | [1022](../patches/Telegram/ThirdParty/tgcalls/0002-feat-enforce-relay-only-ice-candidates-for-private-c.patch) | allow only relay candidates for private calls in the call library | with 469 |
 | [1024](../patches/Telegram/lib_webview/0001-feat-block-embedded-browsers-in-tor-mode.patch) | prevent embedded browsers from opening outside Tor | with 476 |
 
