@@ -1,66 +1,32 @@
-name: QT (Quantum-Tele) Windows release
+name: QT Windows
 
 on:
-  push:
-    tags:
-      - 'qt-v[0-9]+.[0-9]+.[0-9]+.[0-9]+'
-  workflow_dispatch:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+    secrets:
+      TDESKTOP_API_ID:
+        required: true
+      TDESKTOP_API_HASH:
+        required: true
+
+    outputs:
+      artifact:
+        value: ${{ jobs.build.outputs.artifact }}
 
 permissions:
   contents: read
 
-concurrency:
-  group: qt-windows-${{ github.ref }}
-  cancel-in-progress: false
-
 env:
   TBUILD: D:/TBuild
-  TAG: ${{ github.ref_name }}
+  TAG: ${{ inputs.tag }}
 
 jobs:
-  registration:
-    name: Check release configuration
-    if: github.repository == 'xdxaxa369/tele' && !github.event.deleted
-    runs-on: ubuntu-latest
-    permissions: {}
-    steps:
-      - name: Verify the release tag
-        shell: bash
-        run: |
-          set -euo pipefail
-          version='^qt-v(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.([1-9][0-9]{0,9})$'
-          if [[ "$GITHUB_REF_TYPE" != tag ]] || ! [[ "$TAG" =~ $version ]]; then
-            echo "::error::Select an existing qt-vMAJOR.MINOR.PATCH.COUNTER release tag to run this workflow."
-            exit 1
-          fi
-          base=$((BASH_REMATCH[1] * 1000000 + BASH_REMATCH[2] * 1000 + BASH_REMATCH[3]))
-          if (( base == 0 || base > 4294967295 || BASH_REMATCH[4] > 4294967295 )); then
-            echo "::error::The tag version exceeds the QT updater's supported range."
-            exit 1
-          fi
-          git init --bare --quiet
-          git fetch --quiet --no-tags --depth=1 --filter=tree:0 "https://github.com/$GITHUB_REPOSITORY.git" \
-            "refs/tags/$TAG:refs/tags/$TAG"
-          commit=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
-          if [[ "$commit" != "$GITHUB_SHA" && "$(git rev-parse "refs/tags/$TAG")" != "$GITHUB_SHA" ]]; then
-            echo "::error::The release tag moved after this workflow was triggered."
-            exit 1
-          fi
-
-      - name: Check that both build secrets are set
-        shell: bash
-        env:
-          HAS_APP_ID: ${{ secrets.TDESKTOP_API_ID != '' }}
-          HAS_APP_HASH: ${{ secrets.TDESKTOP_API_HASH != '' }}
-        run: |
-          if [[ "$HAS_APP_ID" != true || "$HAS_APP_HASH" != true ]]; then
-            echo "::error::Set the TDESKTOP_API_ID and TDESKTOP_API_HASH repository secrets."
-            exit 1
-          fi
-
   libraries:
     name: Prepare Windows libraries
-    needs: registration
+    if: github.repository == 'xdxaxa369/tele' && (github.ref == 'refs/heads/qt' || github.ref_type == 'tag')
     runs-on: windows-latest
     timeout-minutes: 360
     outputs:
@@ -98,9 +64,11 @@ jobs:
         id: cache-key
         shell: bash
         run: |
-          prepare=$(sha256sum < "$TBUILD/tdesktop/Telegram/build/prepare/prepare.py" | cut -c1-20)
-          queue=$(git -C tele rev-parse HEAD:patches)
-          echo "key=qt-win64-libs-$GITHUB_RUN_ID-$SDK-$VCVARS_VER-$prepare-$queue" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          prepare=$(git -C "$TBUILD/tdesktop" rev-parse HEAD:Telegram/build/prepare)
+          setup=$(git -C tele rev-parse HEAD:ci/msvc.cmd HEAD:UPSTREAM | sha256sum | cut -c1-20)
+          qt=$(git -C "$TBUILD/tdesktop" rev-parse HEAD:Telegram/build/qt_version.py)
+          echo "key=qt-win64-v2-${ImageOS:-${IMAGEOS:-windows-latest}}-$SDK-$VCVARS_VER-$prepare-$setup-$qt" >> "$GITHUB_OUTPUT"
 
       - name: Restore prepared libraries
         id: restore
@@ -332,12 +300,34 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Portable profile verification failed.' }
             if (Compare-Object $before (& $outsideProfile)) { throw 'The application created files outside the portable profile in the staging directory.' }
           } finally {
-            if ($process -and !$process.HasExited) {
-              $process.Kill($true)
-              $process.WaitForExit()
+            if ($process) {
+              try {
+                if (!$process.HasExited) {
+                  try { $process.Kill($true) }
+                  catch [InvalidOperationException] { if (!$process.HasExited) { throw } }
+                  if (!$process.WaitForExit(15000)) { throw 'QT did not stop after the startup check.' }
+                }
+              } finally {
+                $process.Dispose()
+              }
             }
-            if (([IO.Path]::GetDirectoryName($stage) -eq $temp) -and (Test-Path -LiteralPath $stage)) {
-              Remove-Item -LiteralPath $stage -Recurse -Force
+            $stage = [IO.Path]::GetFullPath($stage)
+            if ([IO.Path]::GetDirectoryName($stage) -ne $temp -or
+                [IO.Path]::GetFileName($stage) -notmatch '^qt-startup-[0-9a-f]{32}$') {
+              throw 'Unexpected startup directory.'
+            }
+            $cleanup = [Diagnostics.Stopwatch]::StartNew()
+            while (Test-Path -LiteralPath $stage) {
+              try {
+                Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction Stop
+                break
+              } catch [IO.IOException], [UnauthorizedAccessException] {
+                if ($cleanup.Elapsed.TotalSeconds -ge 15) {
+                  Write-Warning 'The startup folder is still locked. Leaving it for runner cleanup.'
+                  break
+                }
+                Start-Sleep -Milliseconds 500
+              }
             }
           }
           if ($stockBefore -cne (Get-StockIntegration)) { throw 'Startup changed a stock Windows link command or Start menu shortcut target.' }
@@ -346,91 +336,10 @@ jobs:
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: qt-windows-${{ github.run_attempt }}
+          name: ${{ env.TAG }}-win64-${{ github.run_attempt }}
           path: |
             dist/${{ env.TAG }}-win64.zip
             dist/${{ env.TAG }}-win64.zip.sha256
           compression-level: 0
           if-no-files-found: error
           retention-days: 14
-
-  publish:
-    name: Publish the Windows prerelease
-    needs: build
-    runs-on: ubuntu-latest
-    environment: qt-update-signing
-    permissions:
-      contents: write
-    steps:
-      - *checkout
-      - name: Download this build
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          artifact-ids: ${{ needs.build.outputs.artifact }}
-          path: dist
-          merge-multiple: true
-
-      - name: Check the release archive
-        shell: bash
-        run: |
-          set -euo pipefail
-          archive="${TAG}-win64.zip"
-          (cd dist && sha256sum "$archive" | cmp - "$archive.sha256")
-
-      - name: Prepare the update signer
-        shell: bash
-        run: |
-          set -euo pipefail
-          if ! /usr/bin/python3 -I -c 'from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey'; then
-            sudo apt-get update
-            sudo apt-get install --yes --no-install-recommends python3-cryptography
-          fi
-
-      - name: Sign the Windows update
-        shell: bash
-        env:
-          QT_UPDATE_SIGNING_KEY: ${{ secrets.QT_UPDATE_SIGNING_KEY }}
-        run: |
-          set -euo pipefail
-          remote=$(git ls-remote --exit-code "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$TAG" "refs/tags/$TAG^{}" | tail -1 | cut -f1)
-          [[ "$remote" == "$(git -C tele rev-parse HEAD)" ]]
-          /usr/bin/python3 -I tele/ci/qt_update_sign.py sign --ci-key --tag "$TAG" \
-            --archive "dist/${TAG}-win64.zip" --output dist/qt-update-win64.json
-
-      - name: Publish to the fork
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          cd dist
-          archive="${TAG}-win64.zip"
-          checksum="$archive.sha256"
-          feed=qt-update-win64.json
-          notes=../tele/docs/qt-release-notes.md
-          title="QT (Quantum-Tele) for Windows ${TAG#qt-}"
-          test -s "$notes"
-          remote=$(git ls-remote --exit-code "https://github.com/$GH_REPO.git" "refs/tags/$TAG" "refs/tags/$TAG^{}" | tail -1 | cut -f1)
-          [[ "$remote" == "$(git -C ../tele rev-parse HEAD)" ]]
-          if ! release=$(gh release view "$TAG" --json isDraft,isPrerelease,assets 2>/dev/null); then
-            gh release create "$TAG" "$archive" "$checksum" "$feed" --verify-tag --prerelease --latest=false --title "$title" --notes-file "$notes"
-            exit 0
-          fi
-          draft=$(jq -r '.isDraft' <<< "$release")
-          jq -e --arg zip "$archive" --arg sum "$checksum" --arg feed "$feed" \
-            '(.isDraft or .isPrerelease) and all(.assets[]; .name == $zip or .name == $sum or .name == $feed)' <<< "$release" >/dev/null
-          for file in "$archive" "$checksum" "$feed"; do
-            existing=$(jq -r --arg file "$file" '.assets[] | select(.name == $file) | .digest' <<< "$release")
-            if [[ -n "$existing" ]]; then
-              [[ "$existing" == "sha256:$(sha256sum < "$file" | cut -d' ' -f1)" ]]
-            elif [[ "$draft" == true ]]; then
-              gh release upload "$TAG" "$file"
-            else
-              echo "::error::The published prerelease is missing $file."
-              exit 1
-            fi
-          done
-          if [[ "$draft" == true ]]; then
-            gh release edit "$TAG" --draft=false --prerelease --latest=false --title "$title" --notes-file "$notes"
-          fi

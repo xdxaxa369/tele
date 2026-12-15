@@ -1,0 +1,79 @@
+name: QT Prerelease
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      from_run:
+        type: string
+      platforms:
+        type: string
+        default: windows
+      windows:
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: qt-prerelease-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Verify, sign and publish
+    if: github.repository == 'xdxaxa369/tele' && github.ref_type == 'tag' && github.ref_name == inputs.tag
+    runs-on: ubuntu-latest
+    environment: qt-update-signing
+    permissions:
+      contents: write
+      actions: read
+    env:
+      TAG: ${{ inputs.tag }}
+      FROM_RUN: ${{ inputs.from_run || github.run_id }}
+      PLATFORMS: ${{ inputs.platforms }}
+      WINDOWS_ID: ${{ inputs.windows }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify the source run and select immutable downloads
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ci/qt_prerelease.py select
+      - name: Download the tested packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.FROM_RUN }}
+          artifact-ids: ${{ steps.source.outputs.artifacts }}
+          merge-multiple: true
+          path: dist
+      - name: Check archive checksums and prepare the signer
+        run: |
+          set -euo pipefail
+          python3 ci/qt_prerelease.py verify
+          if ! /usr/bin/python3 -I -c 'from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey'; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends python3-cryptography
+          fi
+      - name: Sign the verified update feeds
+        env:
+          VERIFIED_PLATFORMS: ${{ steps.source.outputs.platforms }}
+          QT_UPDATE_SIGNING_KEY: ${{ secrets.QT_UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          for platform in $VERIFIED_PLATFORMS; do
+            /usr/bin/python3 -I ci/qt_update_sign.py sign --ci-key --tag "$TAG" --platform "$platform" \
+              --archive "dist/$TAG-$platform.zip" --output "dist/qt-update-$platform.json"
+          done
+      - name: Publish without replacing existing downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ci/qt_prerelease.py publish

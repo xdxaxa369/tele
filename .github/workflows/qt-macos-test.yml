@@ -1,38 +1,33 @@
-name: QT macOS test build (Apple silicon)
+name: QT macOS (Apple silicon)
 
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
       tag:
-        description: QT version to build from the qt branch
+        type: string
         required: true
-        default: qt-v7.5.3.3
       runner:
-        description: Apple silicon build host
-        type: choice
+        type: string
+        default: macos-latest
+    secrets:
+      TDESKTOP_API_ID:
         required: true
-        default: macos-26
-        options:
-          - macos-26
-          - macos-15
+      TDESKTOP_API_HASH:
+        required: true
 
 permissions:
   contents: read
 
-concurrency:
-  group: qt-macos-test
-  cancel-in-progress: false
-
 env:
   TAG: ${{ inputs.tag }}
   TELE_BUILD: 0
-  DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-  MACOS_LIBS_CHANNEL: ${{ inputs.runner == 'macos-26' && 'qt-macos-26-latest' || 'qt-macos-15-latest' }}
+  MACOS_LIBS_CHANNEL: ${{ inputs.runner == 'macos-15' && 'qt-macos-15-latest' || 'qt-macos-26-latest' }}
 
 jobs:
   libraries:
-    if: github.repository == 'xdxaxa369/tele' && github.ref == 'refs/heads/qt'
-    runs-on: ${{ inputs.runner == 'macos-26' && 'macos-26' || 'macos-15' }}
+    name: Prepare Mac libraries
+    if: github.repository == 'xdxaxa369/tele' && (github.ref == 'refs/heads/qt' || github.ref_type == 'tag')
+    runs-on: ${{ inputs.runner == 'macos-15' && 'macos-15' || inputs.runner == 'macos-26' && 'macos-26' || 'macos-latest' }}
     timeout-minutes: 360
     permissions:
       contents: read
@@ -53,6 +48,11 @@ jobs:
         name: Set up the macOS toolchain
         run: |
           [[ "$(uname -m)" == arm64 ]]
+          export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
+          if [[ ! -x "$DEVELOPER_DIR/usr/bin/xcodebuild" ]]; then
+            export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+          fi
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
           bash tele/ci/macos-setup.sh
 
       - &source
@@ -61,7 +61,11 @@ jobs:
         run: |
           base=$(tr -d '\r\n' < tele/UPSTREAM)
           [[ "$TAG" =~ ^qt-(v[0-9]+\.[0-9]+\.[0-9]+)\.([1-9][0-9]{0,9})$ && "${BASH_REMATCH[1]}" == "$base" ]]
-          git -C tele merge-base --is-ancestor "refs/tags/$TAG" HEAD
+          if [[ "$GITHUB_REF_TYPE" == tag ]] || git -C tele show-ref --verify --quiet "refs/tags/$TAG"; then
+            [[ "$(git -C tele rev-parse "refs/tags/$TAG^{commit}")" == "$(git -C tele rev-parse HEAD)" ]]
+          else
+            [[ "$GITHUB_REF" == refs/heads/qt && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$(git -C tele rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          fi
           git -c advice.detachedHead=false clone --quiet --depth 1 --recurse-submodules --shallow-submodules \
             --branch "$base" https://github.com/telegramdesktop/tdesktop.git tdesktop
           [[ "$(git -C tdesktop rev-parse HEAD)" == 2ace1e894515be4cf8c9e9c69347346404effe42 ]]
@@ -117,8 +121,9 @@ jobs:
           bash tele/ci/macos-libs.sh push "$KEY"
 
   build:
+    name: Build and test on Apple silicon
     needs: libraries
-    runs-on: ${{ inputs.runner == 'macos-26' && 'macos-26' || 'macos-15' }}
+    runs-on: ${{ inputs.runner == 'macos-15' && 'macos-15' || inputs.runner == 'macos-26' && 'macos-26' || 'macos-latest' }}
     timeout-minutes: 360
     permissions:
       contents: read
@@ -170,8 +175,7 @@ jobs:
       - name: Upload test downloads
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ${{ env.TAG }}-macos-arm64-test
+          name: ${{ env.TAG }}-macos-arm64-test-${{ github.run_attempt }}
           path: dist/
           retention-days: 14
           if-no-files-found: error
-          overwrite: true

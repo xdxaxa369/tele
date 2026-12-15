@@ -1,19 +1,19 @@
-name: QT Linux x64 test build
+name: QT Linux
 
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
       tag:
-        description: QT version to build from the qt branch
+        type: string
         required: true
-        default: qt-v7.5.3.2
+    secrets:
+      TDESKTOP_API_ID:
+        required: true
+      TDESKTOP_API_HASH:
+        required: true
 
 permissions:
   contents: read
-
-concurrency:
-  group: qt-linux-x64-test
-  cancel-in-progress: false
 
 defaults:
   run:
@@ -25,7 +25,7 @@ env:
 jobs:
   libraries:
     name: Prepare Linux libraries
-    if: github.repository == 'xdxaxa369/tele' && github.ref == 'refs/heads/qt'
+    if: github.repository == 'xdxaxa369/tele' && (github.ref == 'refs/heads/qt' || github.ref_type == 'tag')
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     permissions:
@@ -38,10 +38,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           path: tele
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - &source
         name: Prepare the patch queue
+        env:
+          QT_BRANCH_PREVIEW: ${{ github.ref == 'refs/heads/qt' && github.event_name == 'workflow_dispatch' && '1' || '0' }}
         run: bash tele/ci/qt_linux_source.sh
       - name: Find or build the matching library image
         id: image
@@ -167,10 +170,10 @@ jobs:
       - name: Upload the tested archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ${{ env.TAG }}-linux64-test
+          name: ${{ env.TAG }}-linux64-${{ github.run_attempt }}
           path: |
             dist/*.zip
             dist/*.sha256
           compression-level: 0
-          retention-days: 7
+          retention-days: 14
           if-no-files-found: error

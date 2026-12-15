@@ -2,21 +2,19 @@
 
 for maintainers. releases are built and published by github actions and need the repository's secrets, so contributors never release anything themselves. this page explains how it works, so everyone knows what a release is made of and how to check one.
 
-## QT Windows releases
+## QT builds and releases
 
-Push a tag in the form `qt-v7.5.1.4` to the QT fork. GitHub builds the Windows ZIP, tests startup and signs `qt-update-win64.json` with the `QT_UPDATE_SIGNING_KEY` secret in the `qt-update-signing` environment. The updater checks the signature with the public key in `ci/qt-update-public-key.hex`. It downloads updates from the fork's latest stable release. Promote a tested prerelease to **Latest release** to make it available in the app.
+Pushing a QT version tag starts **Actions → QT Build**. It checks the last 20 manual previews for that exact commit and version on the `qt` branch. The run summary links to matching downloads. Missing Windows x64, Linux x64 and Apple silicon packages build in parallel. Each platform uploads its tested package to **Artifacts** for 14 days. The Windows job publishes a signed prerelease as soon as its checks pass. A delayed Mac job does not block it.
+
+To test a single platform, open **Run workflow**, select the release tag and choose a platform. Leave **from_run** blank. You can also select the `qt` branch and enter a future version like `qt-v7.5.3.6`. A preview does not create a tag. To reuse its downloads, the release tag must point to the exact preview commit. Manual builds only produce test downloads. For tags created before this workflow was added, use **Re-run failed jobs** on the original run.
+
+To publish tested files, select the same release tag, choose **windows**, **linux** or **windows-linux** and enter the finished QT Build run ID in **from_run**. QT checks the source, artifact IDs, checksums and package layout. It signs each update feed using the `qt-update-signing` environment and adds missing files to the prerelease. If the tag push already published Windows, select Linux alone and use the run ID that built the Linux ZIP. QT never replaces existing assets or changes Latest. Verify the downloads before marking a release **Latest**.
+
+The Apple silicon DMG and ZIP are test downloads. The macOS updater currently accepts universal packages only.
 
 QT records the Telegram Desktop tag in `UPSTREAM`. The three fields in `TELE_UPSTREAM` record the integrated Tele release, the Git tree ID of its `patches` directory and the last reviewed commit on Tele’s main branch. Sync checks both projects, verifies patch coverage and links to all main-branch changes since that review. Advance the reviewed commit after checking those changes, including updates to build scripts and tooling. Reapply the complete queue to the target Telegram Desktop release, then build and test before tagging QT.
 
-To retry a release created with the current workflow, select its tag in **Actions → QT (Quantum-Tele) Windows release → Run workflow**. Signing is restricted to release tags.
-
 The Windows signing key is protected by the publisher's Windows account. Run `python ci/qt_update_sign.py backup --output E:/qt-update-backup.pem` on that PC to save a password-encrypted backup to your chosen offline drive. Enter the password at the local prompt. On a replacement PC, `python ci/qt_update_sign.py restore --backup E:/qt-update-backup.pem` restores the same key. `python ci/qt_update_sign.py public` prints the public key for comparison with the repository.
-
-## QT Linux and macOS test builds
-
-Run **QT Linux x64 test build** or **QT macOS desktop test build** from the fork’s `qt` branch. The run records the commit used for the 7.5.2.1 tests. After it passes, download the archive from **Artifacts** on the run page. Extract the Linux ZIP and open `QT/QT`. On macOS, open the universal DMG, drag **QT** to Applications, then launch it there. The DMG uses an ad-hoc signature for testing.
-
-Both apps check the fork’s latest stable release for their own signed feed, `qt-update-linux64.json` or `qt-update-macos.json`. Test artifacts stay in Actions. For a future stable release, sign the platform ZIP with `ci/qt_update_sign.py sign --platform linux64` or `--platform macos` using the same release key as Windows. Publish the matching ZIP and feed together.
 
 ## versions
 

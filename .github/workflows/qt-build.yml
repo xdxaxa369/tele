@@ -1,0 +1,176 @@
+name: QT Build
+run-name: QT ${{ inputs.tag || github.ref_name }} · ${{ inputs.platforms || 'all' }}${{ inputs.from_run && ' · publish' || '' }}
+
+on:
+  push:
+    tags:
+      - 'qt-v[0-9]+.[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: QT version to test on qt, or leave empty when running on a tag
+        type: string
+      platforms:
+        description: Platforms
+        type: choice
+        default: all
+        options:
+          - all
+          - windows
+          - linux
+          - macos
+          - windows-linux
+      runner:
+        description: Mac build host
+        type: choice
+        default: macos-latest
+        options:
+          - macos-latest
+          - macos-26
+          - macos-15
+      from_run:
+        description: Publish tested Windows or Linux files from a previous QT Build run ID as a prerelease
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qt-${{ inputs.from_run && 'promote' || 'build' }}-${{ inputs.tag || github.ref_name }}-${{ inputs.platforms || 'all' }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  check:
+    name: Verify QT version
+    if: github.repository == 'xdxaxa369/tele' && !github.event.deleted && (github.ref == 'refs/heads/qt' || github.ref_type == 'tag')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      windows: ${{ steps.preview.outputs.windows }}
+      linux: ${{ steps.preview.outputs.linux }}
+      macos: ${{ steps.preview.outputs.macos }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check the version and source commit
+        id: version
+        env:
+          FROM_RUN: ${{ inputs.from_run }}
+          PLATFORMS: ${{ inputs.platforms || 'all' }}
+        run: |
+          set -euo pipefail
+          version='^qt-v(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.([1-9][0-9]{0,9})$'
+          [[ "$TAG" =~ $version ]] || { echo "::error::Select a release tag or enter a new QT version for a branch preview."; exit 1; }
+          base=$((BASH_REMATCH[1] * 1000000 + BASH_REMATCH[2] * 1000 + BASH_REMATCH[3]))
+          (( base > 0 && base <= 4294967295 && BASH_REMATCH[4] <= 4294967295 ))
+          [[ "$TAG" == "qt-$(tr -d '\r\n' < UPSTREAM)."* ]]
+          [[ "$GITHUB_REF_TYPE" != tag || "$GITHUB_REF_NAME" == "$TAG" ]]
+          if [[ "$GITHUB_REF_TYPE" == tag ]] || git show-ref --verify --quiet "refs/tags/$TAG"; then
+            [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" == "$(git rev-parse HEAD)" ]]
+          else
+            [[ "$GITHUB_REF" == refs/heads/qt && "$GITHUB_EVENT_NAME" == workflow_dispatch && -z "$FROM_RUN" ]]
+          fi
+          [[ "$PLATFORMS" =~ ^(all|windows|linux|macos|windows-linux)$ ]]
+          if [[ -n "$FROM_RUN" ]]; then
+            [[ "$FROM_RUN" =~ ^[1-9][0-9]{0,18}$ && "$PLATFORMS" != macos && "$GITHUB_REF_TYPE" == tag ]] || {
+              echo "::error::Choose the original tag and Windows or Linux for a prerelease."
+              exit 1
+            }
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+      - name: Test release safeguards
+        run: python3 -B tests/updates/test_qt_prerelease.py
+      - name: Find tested downloads from this commit
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        id: preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ci/qt_prerelease.py reuse
+      - name: Check application credentials
+        if: ${{ !inputs.from_run }}
+        env:
+          HAS_APP_ID: ${{ secrets.TDESKTOP_API_ID != '' }}
+          HAS_APP_HASH: ${{ secrets.TDESKTOP_API_HASH != '' }}
+        run: |
+          [[ "$HAS_APP_ID" == true && "$HAS_APP_HASH" == true ]] || {
+            echo "::error::Set TDESKTOP_API_ID and TDESKTOP_API_HASH in the repository secrets."
+            exit 1
+          }
+
+  windows:
+    name: Windows x64
+    needs: check
+    if: ${{ !inputs.from_run && !needs.check.outputs.windows && (!inputs.platforms || inputs.platforms == 'all' || contains(inputs.platforms, 'windows')) }}
+    uses: ./.github/workflows/qt-windows.yml
+    with:
+      tag: ${{ needs.check.outputs.tag }}
+    secrets:
+      TDESKTOP_API_ID: ${{ secrets.TDESKTOP_API_ID }}
+      TDESKTOP_API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
+
+  linux:
+    name: Linux x64
+    needs: check
+    if: ${{ !inputs.from_run && !needs.check.outputs.linux && (!inputs.platforms || inputs.platforms == 'all' || contains(inputs.platforms, 'linux')) }}
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/qt-linux-test.yml
+    with:
+      tag: ${{ needs.check.outputs.tag }}
+    secrets:
+      TDESKTOP_API_ID: ${{ secrets.TDESKTOP_API_ID }}
+      TDESKTOP_API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
+
+  macos:
+    name: macOS arm64
+    needs: check
+    if: ${{ !inputs.from_run && !needs.check.outputs.macos && (!inputs.platforms || inputs.platforms == 'all' || inputs.platforms == 'macos') }}
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/qt-macos-test.yml
+    with:
+      tag: ${{ needs.check.outputs.tag }}
+      runner: ${{ inputs.runner || 'macos-latest' }}
+    secrets:
+      TDESKTOP_API_ID: ${{ secrets.TDESKTOP_API_ID }}
+      TDESKTOP_API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
+
+  prerelease:
+    name: Publish Windows prerelease
+    needs: [check, windows]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' && github.ref_type == 'tag'
+      && needs.check.result == 'success'
+      && (needs.windows.result == 'success' || (needs.windows.result == 'skipped' && needs.check.outputs.windows != '')) }}
+    uses: ./.github/workflows/qt-publish.yml
+    permissions:
+      contents: write
+      actions: read
+    with:
+      tag: ${{ needs.check.outputs.tag }}
+      windows: ${{ needs.windows.outputs.artifact }}
+      from_run: ${{ needs.check.outputs.windows }}
+
+  promote:
+    name: Publish tested downloads
+    needs: check
+    if: inputs.from_run && github.ref_type == 'tag'
+    uses: ./.github/workflows/qt-publish.yml
+    permissions:
+      contents: write
+      actions: read
+    with:
+      tag: ${{ needs.check.outputs.tag }}
+      from_run: ${{ inputs.from_run }}
+      platforms: ${{ inputs.platforms || 'all' }}
