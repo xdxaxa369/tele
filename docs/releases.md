@@ -1,6 +1,12 @@
 # releases
 
-all 514 patches, newest release first. [features](features.md) groups them by settings page.
+all 515 patches, newest release first. [features](features.md) groups them by settings page.
+
+### QT (Quantum-Tele) unreleased
+
+| # | what it does | where to toggle |
+|---|---|---|
+| [491](../patches/tdesktop/0491-fix-load-the-webrtc-smart-pointer-definition-first-o.patch) | fix a macOS build error in the WebRTC calling library | always on |
 
 ### QT (Quantum-Tele) v7.5.3.6
 
