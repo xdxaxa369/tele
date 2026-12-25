@@ -1,12 +1,19 @@
 # releases
 
-all 515 patches, newest release first. [features](features.md) groups them by settings page.
+all 518 patches, newest release first. [features](features.md) groups them by settings page.
 
 ### QT (Quantum-Tele) unreleased
+
+**Casual translations** — In **QT → Sending → Translate before sending**, turn on **Casual translations** for conversational English ↔ Russian. It applies only to outgoing translations.
+
+**TranslateGemma 4B** — Open **QT → Privacy → Translation model → TranslateGemma 4B**. Save the setup script and run it with Python 3.12 and the `--gemma` flag. Return to the model picker to download the [2.49 GB model](https://huggingface.co/Menterium/translategemma-4b-it-GGUF) and select it. The setup script downloads dependencies outside QT’s proxy. Translation runs locally on Windows x64, Linux x86-64 or Apple silicon with a compatible graphics runtime. The first translation loads the model. Check wording, numbers and names before sending important messages.
 
 | # | what it does | where to toggle |
 |---|---|---|
 | [491](../patches/tdesktop/0491-fix-load-the-webrtc-smart-pointer-definition-first-o.patch) | fix a macOS build error in the WebRTC calling library | always on |
+| [492](../patches/tdesktop/0492-fix-guard-restored-accounts-and-sign-in-windows-duri.patch) | guard account changes during sign-in and window restoration and add a [one-launch recovery option](launch-flags.md#startup-recovery) | always on |
+| [493](../patches/tdesktop/0493-feat-translate-chat-messages-locally-with-translateg.patch) | choose TranslateGemma for offline translation and use conversational English and Russian for outgoing messages | QT → sending → translate before sending → casual translations, off. QT → privacy → translation model |
+| [1025](../patches/Telegram/lib_ui/0018-fix-ignore-invalid-macos-window-drag-coordinates.patch) | ignore invalid macOS window drag coordinates | always on |
 
 ### QT (Quantum-Tele) v7.5.3.6
 

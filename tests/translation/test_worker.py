@@ -33,11 +33,12 @@ def run_worker(models, requests, tail=b"", audit=False, catalog=None):
     program = script("worker.py").read_text(encoding="utf-8")
     if audit:
         program = """
+import os
 import sys
 def reject_network_and_writes(event, args):
     if event.startswith(("socket.", "subprocess.", "os.system", "os.spawn", "os.exec")):
         raise PermissionError()
-    if event == "open" and args[2] & 3:
+    if event == "open" and args[2] & 3 and args[0] != os.devnull:
         raise PermissionError()
 sys.addaudithook(reject_network_and_writes)
 """ + program
@@ -48,7 +49,10 @@ sys.addaudithook(reject_network_and_writes)
         raise AssertionError("Worker exceeds the Windows command-line limit.")
     data = b"".join(json.dumps(r, ensure_ascii=False).encode() + b"\n" for r in requests)
     result = subprocess.run(command, input=data + tail, capture_output=True, timeout=90, check=True)
-    if result.stderr:
+    for line in result.stderr.splitlines():
+        if not line or (catalog and "gemma" in catalog and line.startswith((
+                b"ggml_vulkan:", b"llama_kv_cache_iswa:", b"ggml_metal_", b"ggml_cuda_init:"))):
+            continue
         raise AssertionError("Unexpected worker diagnostics.")
     return [json.loads(line) for line in result.stdout.splitlines()]
 
@@ -183,6 +187,50 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(same["texts"], ["Привет мир"])
         self.assertEqual(unavailable, MISSING)
         self.assertEqual(invalid, FAILED)
+
+    def test_casual_wording(self):
+        worker = runpy.run_path(str(script("worker.py")))
+        en = worker["conversational_english"]
+        self.assertEqual(en("I am sure you will like it."), "I'm sure you'll like it.")
+        self.assertEqual(en("I will not go."), "I won't go.")
+        self.assertEqual(en("Yes, I am."), "Yes, I am.")
+        choose = worker["conversational_russian"]
+        best = "Вы не придете в 7?"
+        informal = "Ты не придешь в 7?"
+        self.assertEqual(choose("Won't you come at 7?", best, [
+            "Ты придешь в 7?", "Ты не придешь в 8?", "Ты не придешь в 7, Саша?", informal]), informal)
+        for plural in ["you guys", "all of you", "you both", "everyone", "you two"]:
+            self.assertEqual(choose(plural, best, [informal]), best)
+
+    def test_casual_is_outgoing_only(self):
+        worker = runpy.run_path(str(script("worker.py")))["handle"].__globals__
+        calls = []
+
+        def render(texts, source, target, model, tone):
+            calls.append(tone)
+            return ["перевод"]
+
+        with patch.dict(worker, language=lambda _: "en", source_for=lambda *_: "en", multilingual=render):
+            for mode, flag in (("text", True), ("image", True), ("outgoing", False),
+                               ("outgoing", "yes"), ("outgoing", True)):
+                req = dict(request("ru", "Hello"), mode=mode, model="m2m100", casual=flag)
+                worker["handle"](json.dumps(req).encode())
+            worker["convert"](["Hello"], "en", "fr", "m2m100", True, True)
+            self.assertEqual(worker["convert"](["Hello"], "en", "en", "m2m100", True, True), ["Hello"])
+        self.assertEqual(calls, ["", "", "", "", "ru", ""])
+
+    def test_casual_real(self):
+        if not MODELS:
+            self.skipTest("Provide --models to run offline chat examples.")
+        replies = run_worker(MODELS, [
+            dict(request("ru", "How are you?", "123", "🚀"), mode="outgoing", casual=True),
+            dict(request("en", "Привет!", "Ты где?"), mode="outgoing", casual=True),
+            dict(request("ru", "Привет"), mode="outgoing", casual=True),
+            dict(request("ru", "wyd?"), mode="outgoing", casual=True),
+        ], audit=True)
+        self.assertEqual(replies, [
+            {"texts": ["Как дела?", "123", "🚀"]}, {"texts": ["Hey!", "Where are you?"]},
+            {"texts": ["Привет"]}, {"texts": ["Что делаешь?"]}])
 
     def test_real_english_russian(self):
         if MODELS is None:

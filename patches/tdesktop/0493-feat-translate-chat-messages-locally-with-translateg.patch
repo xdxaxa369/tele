@@ -1,0 +1,882 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 21:40:09 +0100
+Subject: [PATCH] feat: translate chat messages locally with translategemma and
+ casual wording
+
+---
+ .../tele/translate/multilingual.json          |  11 +
+ Telegram/Resources/tele/translate/setup.py    |  71 +++++-
+ Telegram/Resources/tele/translate/worker.py   | 213 ++++++++++++++++--
+ Telegram/Resources/tele/translations/ru.json  |   4 +
+ Telegram/Resources/tele/translations/uk.json  |   4 +
+ .../SourceFiles/settings/settings_tele.cpp    |  10 +-
+ .../SourceFiles/tele/tele_docked_media.cpp    |   2 +
+ Telegram/SourceFiles/tele/tele_options.cpp    |  15 +-
+ Telegram/SourceFiles/tele/tele_options.h      |   2 +
+ Telegram/SourceFiles/tele/tele_sealed.cpp     |   2 +
+ .../SourceFiles/tele/tele_settings_io.cpp     |   3 +-
+ .../tele/tele_translate_captions.cpp          |   2 +
+ .../SourceFiles/tele/tele_translate_local.cpp |   6 +-
+ .../SourceFiles/tele/tele_translate_out.cpp   |   2 +
+ .../tele/tele_translate_pack_file.cpp         |   4 +-
+ .../SourceFiles/tele/tele_translate_packs.cpp |  24 +-
+ .../SourceFiles/tele/tele_translate_test.cpp  |   5 +-
+ 17 files changed, 331 insertions(+), 49 deletions(-)
+
+diff --git a/Telegram/Resources/tele/translate/multilingual.json b/Telegram/Resources/tele/translate/multilingual.json
+index 3cb057037f5230df2c8ca7557c716db0d43010cd..07ced52264a7563806b224352c863435b8081b5a 100644
+--- a/Telegram/Resources/tele/translate/multilingual.json
++++ b/Telegram/Resources/tele/translate/multilingual.json
+@@ -50,5 +50,16 @@
+         "sha256": "ef11ac9a22c7503492f56d48dce53be20e339b63605983e9f27d2cd0e0f3922c"
+       }
+     ]
++  },
++  "gemma": {
++    "source": "https://huggingface.co/Menterium/translategemma-4b-it-GGUF/resolve/d1709f49e90452b9189e0144cc6826d199616921/",
++    "codes": "de en es fr it ja pl pt ru tr uk zh",
++    "files": [
++      {
++        "name": "translategemma-4b-it-Q4_K_M.gguf",
++        "size": 2489909312,
++        "sha256": "e7d9523174272fca61264b339f06d10c6115426267bb0f752b0124084e487b8e"
++      }
++    ]
+   }
+ }
+diff --git a/Telegram/Resources/tele/translate/setup.py b/Telegram/Resources/tele/translate/setup.py
+index 2ffaa908e7667f6f7a102909e586fc19e950a9f1..19f91216b293493be369da2d420e0d9aa6d9caff 100644
+--- a/Telegram/Resources/tele/translate/setup.py
++++ b/Telegram/Resources/tele/translate/setup.py
+@@ -1,3 +1,4 @@
++import argparse
+ import hashlib
+ import os
+ import platform
+@@ -44,6 +45,35 @@ WHEELS = {
+     ),
+ }
+ 
++GEMMA_WHEELS = {
++    "typing-extensions==4.16.0": ("481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",),
++    "diskcache==5.6.4": ("b7e1a5b62f7a3846abce2e809251c681af45e53f6b1f2ef30d354026cdafb622",),
++    "jinja2==3.1.6": ("85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67",),
++    "markupsafe==3.0.4": (
++        "0930db9bdc62d22944e10b066448bb65dc9abe9112880c7cab8da54db4284d5f",
++        "8e124f974786f831d6043728e38296969d3579db8896fe004682f5758e613581",
++        "11935df9bf455ed0c04eb87bcd720f02b1fe5e02128a9430f23aed6f93336fc7",
++    ),
++}
++
++LLAMA_WHEELS = {
++    ("win32", "amd64"): (
++        "https://github.com/abetlen/llama-cpp-python/releases/download/v0.3.38-vulkan/"
++        "llama_cpp_python-0.3.38-py3-none-win_amd64.whl",
++        "8ff57108f7d4f5fe52b5c258a845a351db497f220f8257eee75c6191f408a065",
++    ),
++    ("linux", "x86_64"): (
++        "https://github.com/abetlen/llama-cpp-python/releases/download/v0.3.38-vulkan/"
++        "llama_cpp_python-0.3.38-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
++        "0529ca02aa28116b417d54214c2c722405b8d416b8bed14348abe82e203ed899",
++    ),
++    ("darwin", "arm64"): (
++        "https://github.com/abetlen/llama-cpp-python/releases/download/v0.3.38-metal/"
++        "llama_cpp_python-0.3.38-py3-none-macosx_11_0_arm64.whl",
++        "268bc30ee8eac4f8256b2702654436d968807529225d8c64f55e63a96208e62b",
++    ),
++}
++
+ FILES = (
+     ("Language detection", "https://dl.fbaipublicfiles.com/fasttext/supervised-models/lid.176.ftz",
+      938013, "8f3472cfe8738a7b6099e8e999c3cbfae0dcd15696aac7d7738a8039db603e83"),
+@@ -99,7 +129,14 @@ def fetch(folder, title, url, size, expected):
+         partial.unlink(missing_ok=True)
+ 
+ 
+-def install_engine(folder):
++def install_engine(folder, gemma=False):
++    wheels = WHEELS
++    if gemma:
++        wheel = LLAMA_WHEELS.get((sys.platform, platform.machine().lower()))
++        if not wheel:
++            raise RuntimeError("TranslateGemma requires Windows x64, Linux x86_64 or Apple silicon.")
++        url, digest = wheel
++        wheels = WHEELS | GEMMA_WHEELS | {url: (digest,)}
+     marker = folder / ".qt-translation"
+     check_path(folder)
+     check_path(marker)
+@@ -109,12 +146,16 @@ def install_engine(folder):
+     else:
+         folder.mkdir(mode=0o700)
+         marker.write_bytes(b"QT")
++    gemma_marker = folder / ".qt-gemma"
++    if gemma:
++        check_path(gemma_marker)
++        gemma_marker.unlink(missing_ok=True)
+     print("Preparing the offline translation engine.", flush=True)
+     venv.create(folder, with_pip=True)
+     python = folder / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+     requirements = "\n".join(
+         name + "".join(f" --hash=sha256:{value}" for value in hashes)
+-        for name, hashes in WHEELS.items())
++        for name, hashes in wheels.items())
+     with tempfile.TemporaryDirectory(dir=folder) as temp:
+         pins = Path(temp) / "requirements.txt"
+         pins.write_text(requirements, encoding="ascii")
+@@ -124,13 +165,18 @@ def install_engine(folder):
+             "install", "--only-binary=:all:", "--require-hashes", "--no-deps",
+             "--index-url", "https://pypi.org/simple", "-r", str(pins),
+         ], env=dict(os.environ, PIP_CONFIG_FILE=os.devnull), check=True)
+-        subprocess.run([
+-            str(python), "-I", "-B", "-c",
+-            "import ctranslate2, fasttext, sentencepiece, yaml, numpy" + (", tesserocr" if sys.platform == "win32" else ""),
+-        ], check=True)
++        imports = "import ctranslate2, fasttext, sentencepiece, yaml, numpy"
++        if sys.platform == "win32":
++            imports += ", tesserocr"
++        if gemma:
++            imports += ", llama_cpp, typing_extensions, diskcache, jinja2, markupsafe"
++        subprocess.run([str(python), "-I", "-B", "-c", imports], check=True)
++    if gemma:
++        with gemma_marker.open("xb") as ready:
++            ready.write(b"QT")
+ 
+ 
+-def setup(home):
++def setup(home, gemma=False):
+     machine = platform.machine().lower()
+     supported = machine in ("amd64", "x86_64") or (
+         sys.platform == "darwin" and machine == "arm64")
+@@ -142,15 +188,20 @@ def setup(home):
+     for directory in (root.parent, root, models):
+         check_path(directory)
+         directory.mkdir(mode=0o700, exist_ok=True)
+-    install_engine(root / "venv")
++    install_engine(root / "venv", gemma)
+     for file in FILES:
+         fetch(models, *file)
+-    print("Ready. Download languages from QT > Privacy > Language packs.")
++    if gemma:
++        print("Ready. Select TranslateGemma in QT > Privacy > Translation model.")
++    else:
++        print("Ready. Download languages from QT > Privacy > Language packs.")
+ 
+ 
+ if __name__ == "__main__":
+     try:
+-        setup(Path.home())
++        parser = argparse.ArgumentParser(allow_abbrev=False)
++        parser.add_argument("--gemma", action="store_true", help="Install the optional TranslateGemma runtime.")
++        setup(Path.home(), parser.parse_args().gemma)
+     except KeyboardInterrupt:
+         sys.exit("\nSetup stopped. Run again to resume.")
+     except Exception as error:
+diff --git a/Telegram/Resources/tele/translate/worker.py b/Telegram/Resources/tele/translate/worker.py
+index e1a6e08847b29f43b12918647c62513cb9d8bc9b..221a48397bc62ccf892651d6dde3ef3cbea9c625 100644
+--- a/Telegram/Resources/tele/translate/worker.py
++++ b/Telegram/Resources/tele/translate/worker.py
+@@ -180,16 +180,83 @@ def split_long(tokenizer, text):
+     yield from split_long(tokenizer, text[right:])
+ 
+ 
++PLURAL = re.compile(r"\b(?:you (?:all|guys|two|both|three|folks|people)|y['’]all|everyone|everybody|"
++                    r"(?:all|both|each|any|one|none|some|many|most|two|three) of you|yourselves)\b", re.I)
++FORMAL = re.compile(r"\b(?:вы|вас|вам|вами|ваш\w*|можете|хотите|будете|скажите|пришлите|дайте)\b", re.I)
++INFORMAL = re.compile(r"\b(?:ты|теб[яе]|тобо[йю]|тво[йяиёею]\w*|можешь|хочешь|будешь|скажи|пришли|дай)\b", re.I)
++CONTRACTIONS = {
++    "i am": "I'm", "i will": "I'll", "we will": "we'll", "you will": "you'll",
++    "they will": "they'll", "it will": "it'll", "he will": "he'll", "she will": "she'll",
++    "we are": "we're", "you are": "you're", "they are": "they're", "it is": "it's",
++    "he is": "he's", "she is": "she's", "that is": "that's", "what is": "what's",
++    "do not": "don't", "does not": "doesn't", "did not": "didn't", "cannot": "can't",
++    "will not": "won't", "would not": "wouldn't", "could not": "couldn't",
++    "should not": "shouldn't", "is not": "isn't", "are not": "aren't", "was not": "wasn't",
++    "were not": "weren't", "have not": "haven't", "has not": "hasn't", "had not": "hadn't",
++}
++CONTRACT = re.compile(r"\b(" + "|".join(CONTRACTIONS) + r")\b(?= (?!and\b|or\b|but\b|too\b|also\b)\w)", re.I)
++
++
++def conversational_english(value):
++    def replace(match):
++        word = match.group()
++        if word.isupper():
++            return word
++        result = CONTRACTIONS.get(word.lower(), word)
++        return result[0].upper() + result[1:] if word[0].isupper() else result
++
++    value = re.sub(r"\bwill not\b", "won't", value)
++    return CONTRACT.sub(replace, value)
++
++
++def russian_content(value):
++    words = re.findall(r"\w+|[^\w\s]", value.lower().replace("ё", "е"))
++    return [re.sub(r"(?:ете|ите|ешь|ишь)$", "", w) for w in words
++            if w not in ("ты", "вы", "ли") and not re.fullmatch(r"вас|тебя|вам|тебе|вами|тобой", w)]
++
++
++def conversational_russian(source, best, alternatives):
++    if PLURAL.search(source) or not FORMAL.search(best) or INFORMAL.search(best):
++        return best
++    content = russian_content(best)
++    for candidate in alternatives:
++        if (INFORMAL.search(candidate) and not FORMAL.search(candidate)
++                and russian_content(candidate) == content):
++            return candidate
++    return best
++
++
++def chat_phrase(source, target):
++    text = source.lower().strip()
++    stem = text.rstrip("?.!…")
++    phrase = ({
++        "where are you": "Где ты", "how are you": "Как дела", "how are you today": "Как ты сегодня",
++        "hey, how are you": "Привет, как дела", "what's up": "Как дела", "how's it going": "Как дела",
++        "wyd": "Что делаешь", "wya": "Ты где", "i miss you": "Я скучаю по тебе",
++        "do you want to hang out": "Хочешь встретиться", "want to hang out": "Хочешь встретиться",
++        "wanna hang out": "Хочешь встретиться", "let's hang out": "Давай встретимся",
++        "are you free tonight": "У тебя есть время сегодня вечером",
++    } if target == "ru" else {
++        "ты где": "Where are you", "что делаешь": "What are you up to",
++        "как дела": "How's it going", "привет": "Hey", "я уже дома": "I'm home already",
++    }).get(stem)
++    return phrase + text[len(stem):] if phrase else None
++
++
+ def translate(texts, key):
+     return run_model(texts, *load(key), [], 2)
+ 
+ 
+-def run_model(texts, tokenizer, engine, prefix, prepended, beam, length_penalty=0.2):
++def run_model(texts, tokenizer, engine, prefix, prepended, beam, length_penalty=0.2, tone=""):
+     inputs, layout = [], []
++    informal = tone == "ru"
+     for index, text in enumerate(texts):
+         if not any(ch.isalpha() for ch in text):
+             layout.append((index, text))
+             continue
++        if tone and (phrase := chat_phrase(text, tone)):
++            layout.append((index, phrase))
++            continue
+         for pieces, gap in split(tokenizer, text):
+             if pieces is not None:
+                 require(pieces and len(inputs) < 1024)
+@@ -200,19 +267,31 @@ def run_model(texts, tokenizer, engine, prefix, prepended, beam, length_penalty=
+     results = engine.translate_batch(
+         inputs, target_prefix=[[prefix]] * len(inputs) if prefix else None,
+         max_batch_size=512, batch_type="tokens", beam_size=beam, length_penalty=length_penalty,
+-        max_input_length=0, max_decoding_length=MAX_DECODE, replace_unknowns=True)
++        num_hypotheses=beam if informal else 1, return_scores=informal,
++        max_input_length=0, max_decoding_length=MAX_DECODE, replace_unknowns=True) if inputs else []
+     require(len(results) == len(inputs))
++
++    def decode(tokens):
++        if prefix and tokens and tokens[0] == prefix:
++            tokens = tokens[1:]
++        if prepended:
++            tokens = [token for token in tokens if token not in ("</s>", "<pad>")]
++        return tokenizer.decode_pieces(tokens).strip()
++
+     output = [""] * len(texts)
+     answers = iter(results)
+     for index, value in layout:
+         if value is None:
+-            tokens = next(answers).hypotheses[0]
++            result = next(answers)
++            tokens = result.hypotheses[0]
+             require(0 < len(tokens) < MAX_DECODE)
+-            if prefix and tokens[0] == prefix:
+-                tokens = tokens[1:]
+-            if prepended:
+-                tokens = [token for token in tokens if token not in ("</s>", "<pad>")]
+-            value = tokenizer.decode_pieces(tokens).strip()
++            value = decode(tokens)
++            if informal:
++                choices = (decode(h) for h, score in zip(result.hypotheses[1:], result.scores[1:])
++                           if score >= result.scores[0] - 0.35 and 0 < len(h) < MAX_DECODE)
++                value = conversational_russian(texts[index], value, choices)
++            elif tone == "en":
++                value = conversational_english(value)
+             require(value and not any(c in value for c in "\r\n\0"))
+         output[index] += value
+     return output
+@@ -220,7 +299,7 @@ def run_model(texts, tokenizer, engine, prefix, prepended, beam, length_penalty=
+ 
+ def large_key(model):
+     spec = CATALOG.get(model)
+-    if model not in ("m2m100", "madlad") or not spec:
++    if model not in ("m2m100", "madlad", "gemma") or not spec:
+         raise Missing()
+     directory = Path(model)
+     if not directory.is_dir() or directory.is_symlink() or directory.is_junction():
+@@ -239,14 +318,24 @@ def large_key(model):
+ 
+ @lru_cache(maxsize=1)
+ def large_load(key):
+-    import ctranslate2
+-    import sentencepiece
+-
+     model, keys = key
+     for item, (path, _, _) in zip(CATALOG[model]["files"], keys, strict=True):
+         with path.open("rb") as stream:
+             if hashlib.file_digest(stream, "sha256").hexdigest() != item["sha256"]:
+                 raise Missing()
++    if model == "gemma":
++        if os.name == "nt" and "PATH" not in os.environ:
++            os.environ["PATH"] = str(Path(os.environ["SystemRoot"]) / "System32")
++        try:
++            from llama_cpp import Llama
++        except (ImportError, OSError):
++            raise Missing()
++        return Llama(str(keys[0][0]), n_ctx=2048, n_batch=512, n_gpu_layers=-1, split_mode=0,
++                     n_threads=4, verbose=False)
++
++    import ctranslate2
++    import sentencepiece
++
+     filename = "spiece.model" if model == "madlad" else "sentencepiece.bpe.model"
+     tokenizer = sentencepiece.SentencePieceProcessor(model_file=str(Path(model) / filename))
+     ctranslate2.set_log_level(logging.CRITICAL)
+@@ -255,29 +344,102 @@ def large_load(key):
+     return tokenizer, engine
+ 
+ 
+-def multilingual(texts, source, target, model):
++GEMMA_LANGS = {
++    "en": "English", "ru": "Russian", "de": "German", "es": "Spanish",
++    "fr": "French", "it": "Italian", "ja": "Japanese", "pl": "Polish",
++    "pt": "Portuguese", "tr": "Turkish", "uk": "Ukrainian", "zh": "Chinese",
++}
++
++
++CLOCK = re.compile(r"(?<![\d:])([01]?\d|2[0-3]):([0-5]\d)(?![\d:])")
++STRONG_LANGUAGE = re.compile(r"\b(?:fuck\w*|shit\w*|bullshit|бля[дт]\w*|пизд\w*|(?:на|по)?ху[йеяю]\w*|[её]ба\w*)\b", re.I)
++
++
++def preserve_clocks(text, answer):
++    clocks = list(CLOCK.finditer(text))
++    if not clocks or re.search(r"\d\s*[ap]\.?m\.?\b", text, re.I):
++        return answer
++    translated = list(re.finditer(CLOCK.pattern + r"(?:\s*[aApP]\.?[mM](?!\w))?", answer))
++    require(len(clocks) == len(translated))
++    for src, dst in reversed(list(zip(clocks, translated))):
++        require(int(src[1]) % 12 == int(dst[1]) % 12 and src[2] == dst[2])
++        answer = answer[:dst.start()] + src.group() + answer[dst.end():]
++    return answer
++
++
++def gemma_translate(engine, texts, source, target, tone):
++    style = ("Use casual chat language and singular ты for one person. "
++             "Do not add greetings or words of politeness. " if tone else "")
++    prompt = (f"<start_of_turn>user\nTranslate from {GEMMA_LANGS[source]} ({source}) "
++              f"into {GEMMA_LANGS[target]} ({target}). {style}"
++              "Preserve meaning, names, numbers and punctuation. Output only the translation.\n\n")
++    prefix = engine.tokenize(prompt.encode(), add_bos=True, special=True)
++    explicit = None
++    suffix = engine.tokenize(b"<end_of_turn>\n<start_of_turn>model\n", add_bos=False, special=True)
++
++    def translate_part(text):
++        nonlocal explicit
++        if not any(ch.isalpha() for ch in text):
++            return text
++        tokens = engine.tokenize(text.encode(), add_bos=False, special=False)
++        if len(tokens) > 512:
++            spaces = list(re.finditer(r"\s+", text.strip()))
++            require(spaces)
++            mid = min(spaces, key=lambda s: abs(s.start() - len(text) // 2))
++            start = len(text) - len(text.lstrip()) + mid.start()
++            end = start + len(mid.group())
++            return translate_part(text[:start]) + text[start:end] + translate_part(text[end:])
++        instruction = prefix
++        if tone and STRONG_LANGUAGE.search(text):
++            if explicit is None:
++                direct = prompt.replace(style, "Use casual language between friends. Use ты for one person, "
++                                        "вы for a group. Keep profanity just as strong. Never add greetings or fillers. ")
++                explicit = engine.tokenize(direct.encode(), add_bos=True, special=True)
++            instruction = explicit
++        result = engine.create_completion(
++            instruction + tokens + suffix, temperature=0, repeat_penalty=1.1,
++            max_tokens=min(1024, 4 * len(tokens) + 48), stop=["<end_of_turn>"])["choices"][0]
++        answer = result["text"].strip()
++        require(result["finish_reason"] == "stop" and answer and len(answer) <= len(text) * 6 + 64)
++        require(not any(c in answer for c in ("\r", "\n", "\0", "<start_of_turn>", "<end_of_turn>")))
++        return preserve_clocks(text, answer)
++
++    return [translate_part(text) for text in texts]
++
++
++def multilingual(texts, source, target, model, tone):
+     source = "no" if source == "nb" else source
+     target = "no" if target == "nb" else target
+     codes = CATALOG.get(model, {}).get("codes", "").split()
+-    if target not in codes or (model == "m2m100" and source not in codes):
++    if target not in codes or (model != "madlad" and source not in codes):
+         raise Missing()
++    if model == "gemma":
++        if tone == "ru":
++            texts = [re.sub(r"(?i)^wyd(?=[?!.]*$)", "What are you doing",
++                            re.sub(r"(?i)^wya(?=[?!.]*$)", "Where are you", text)) for text in texts]
++        return gemma_translate(large_load(large_key(model)), texts, source, target, tone)
++    if model == "m2m100" and tone == "ru":
++        phrase = re.compile(r"(?i)\b(want to|wanna|let['’]s|we can|we could) hang out\b"
++                            r"(?=$|[?!.]| (?:today|tonight|tomorrow|later|soon|this|next)\b)")
++        texts = [phrase.sub(r"\1 meet up", text) for text in texts]
+     tokenizer, engine = large_load(large_key(model))
+     if model == "m2m100":
+         prepended, prefix = [f"__{source}__"], f"__{target}__"
+     else:
+         prepended, prefix = tokenizer.encode(f"<2{target}>", out_type=str), ""
+-    return run_model(texts, tokenizer, engine, prefix, prepended, 4, 1.0)
++    return run_model(texts, tokenizer, engine, prefix, prepended, 4, 1.0, tone)
+ 
+ 
+-def convert(texts, source, target, model, detailed=False):
++def convert(texts, source, target, model, detailed=False, casual=False):
+     if source == target:
+         return texts
++    tone = target if casual and {source, target} == {"en", "ru"} else ""
+     if model != "argos":
+-        return multilingual(texts, source, target, model)
++        return multilingual(texts, source, target, model, tone)
+     steps = route(source, target)
+ 
+     def step(values, key):
+-        return run_model(values, *load(key), [], 4, 1.0) if detailed else translate(values, key)
++        return run_model(values, *load(key), [], 4, 1.0, tone) if detailed else translate(values, key)
+ 
+     if len(steps) == 2:
+         intermediate = step(texts, steps[0])
+@@ -322,6 +484,10 @@ def source_for(texts, family, model, target):
+             if other == "ru" and confidence < 0.8:
+                 return "ru"
+     if family == "LATIN" and source != "en" and len(sample) < 32 and sample.isascii():
++        if model == "gemma" and source not in GEMMA_LANGS:
++            raw, _ = prediction(sample, False)
++            if raw == "en":
++                return "en"
+         if source in ("ru", "uk", "bg", "ar", "fa", "he", "ko", "ja", "zh", "hi"):
+             return "en"
+         other, score = prediction(sample + ".", False)
+@@ -341,7 +507,7 @@ def source_for(texts, family, model, target):
+     return source
+ 
+ 
+-def segmented(texts, target, model, image):
++def segmented(texts, target, model, image, casual=False):
+     groups = {}
+     total = 0
+     for index, text in enumerate(texts):
+@@ -368,9 +534,11 @@ def segmented(texts, target, model, image):
+         values = [row[3] for row in rows]
+         try:
+             source = source_for(values, family, model, target)
++            if casual and target == "ru" and all(v.lower().rstrip("?!.") in ("wyd", "wya") for v in values):
++                source = "en"
+             if source == target:
+                 continue
+-            translated = convert(values, source, target, model, detailed=True)
++            translated = convert(values, source, target, model, detailed=True, casual=casual)
+         except Missing:
+             if not image:
+                 raise
+@@ -393,7 +561,7 @@ def segmented(texts, target, model, image):
+ def handle(line):
+     request = json.loads(line.decode("utf-8"))
+     model = request.get("model", "argos")
+-    require(model in ("argos", "m2m100", "madlad"))
++    require(model in ("argos", "m2m100", "madlad", "gemma"))
+     target, texts = request["to"], request["texts"]
+     require(code(target) and isinstance(texts, list) and 0 < len(texts) <= 512)
+     require(all(isinstance(t, str) and not any(c in t for c in "\r\n\0") for t in texts))
+@@ -403,7 +571,8 @@ def handle(line):
+     mode = request.get("mode", "text")
+     require(mode in ("image", "outgoing", "text"))
+     if mode != "text":
+-        return segmented(texts, canonical(target), model, mode == "image")
++        casual = mode == "outgoing" and request.get("casual") is True
++        return segmented(texts, canonical(target), model, mode == "image", casual)
+     return convert(texts, language(texts), canonical(target), model)
+ 
+ 
+diff --git a/Telegram/Resources/tele/translations/ru.json b/Telegram/Resources/tele/translations/ru.json
+index cd672b0c518fc6e67ecd4849d2636a3c2f31f069..d19d6595c38cb0bda8f0c5e0640b928c0b12e84a 100644
+--- a/Telegram/Resources/tele/translations/ru.json
++++ b/Telegram/Resources/tele/translations/ru.json
+@@ -735,6 +735,7 @@
+ 		"Cancelled after %1 of %2.": "Отменено после %1 из %2.",
+ 		"Cancelled.": "Отменено.",
+ 		"Card": "Карточка",
++		"Casual translations": "Неформальный перевод",
+ 		"Change": "Изменить",
+ 		"Change any of tele's settings, including ghost mode, link rewrites and the checkmark server, and your ignore list, local names and per-chat ghost mode.": "Менять любые настройки tele, включая режим призрака, замену ссылок и сервер галочек, а также ваш список игнорируемых, имена для меня и режим призрака в отдельных чатах.",
+ 		"Change folder": "Изменить папку",
+@@ -1897,6 +1898,7 @@
+ 		"Point": "Точка",
+ 		"Posted to a local tele chat when you open each account, gone after a restart.": "Появляется в локальном чате tele при открытии каждого аккаунта и исчезает после перезапуска.",
+ 		"Power user": "Для опытных",
++		"Prefer informal wording between English and Russian.": "Использовать разговорный стиль при переводе между английским и русским.",
+ 		"Prepare Failed": "Prepare Failed",
+ 		"Preparing the gifts…": "Подготовка подарков…",
+ 		"Presets": "Шаблоны",
+@@ -2113,6 +2115,7 @@
+ 		"Rows shrink to a single line.": "Каждый чат занимает одну строку.",
+ 		"Rows to export, up to %1": "Число рядов для экспорта, не более %1",
+ 		"Run any program on your computer, with your rights.": "Запускать любые программы на вашем компьютере с вашими правами.",
++		"Run the Python 3.12 setup script with --gemma.": "Запустите установочный скрипт Python 3.12 с параметром --gemma.",
+ 		"Run the setup script with Python 3.12.": "Запустите скрипт установки с помощью Python 3.12.",
+ 		"Running": "Работает",
+ 		"SUPER MAGA PALANTIR ICE PETER THIEL AI DATA HARVESTER 9000 remover (opened links)": "SUPER MAGA PALANTIR ICE PETER THIEL AI DATA HARVESTER 9000 удалятор (открытые ссылки)",
+@@ -2768,6 +2771,7 @@
+ 		"Translate to": "Перевести на",
+ 		"Translate to %1…": "Язык перевода: %1…",
+ 		"Translate your message to": "Переводить свои сообщения на",
++		"TranslateGemma 4B": "TranslateGemma 4B",
+ 		"Translate…": "Перевести…",
+ 		"Translating…": "Перевод…",
+ 		"Translation": "Перевод",
+diff --git a/Telegram/Resources/tele/translations/uk.json b/Telegram/Resources/tele/translations/uk.json
+index 9dea60663d1bef764991c84bb5f4ed3ea4426d49..30f1207e54aa7e7250d238a8c3245ed211894cd9 100644
+--- a/Telegram/Resources/tele/translations/uk.json
++++ b/Telegram/Resources/tele/translations/uk.json
+@@ -735,6 +735,7 @@
+ 		"Cancelled after %1 of %2.": "Скасовано після %1 з %2.",
+ 		"Cancelled.": "Скасовано.",
+ 		"Card": "Картка",
++		"Casual translations": "Неформальний переклад",
+ 		"Change": "Змінити",
+ 		"Change any of tele's settings, including ghost mode, link rewrites and the checkmark server, and your ignore list, local names and per-chat ghost mode.": "Змінювати будь-які налаштування tele, зокрема режим привида, заміну посилань і сервер галочок, а також ваш список ігнорованих, імена для мене й режим привида в окремих чатах.",
+ 		"Change folder": "Змінити папку",
+@@ -1897,6 +1898,7 @@
+ 		"Point": "Точка",
+ 		"Posted to a local tele chat when you open each account, gone after a restart.": "З'являється в локальному чаті tele, коли ви відкриваєте кожен акаунт; зникає після перезапуску.",
+ 		"Power user": "Для досвідчених",
++		"Prefer informal wording between English and Russian.": "Використовувати розмовний стиль під час перекладу між англійською та російською.",
+ 		"Prepare Failed": "Prepare Failed",
+ 		"Preparing the gifts…": "Підготовка подарунків…",
+ 		"Presets": "Шаблони",
+@@ -2113,6 +2115,7 @@
+ 		"Rows shrink to a single line.": "Рядки стискаються до одного рядка.",
+ 		"Rows to export, up to %1": "Ряди для експорту, до %1",
+ 		"Run any program on your computer, with your rights.": "Запускати будь-які програми на вашому комп'ютері з вашими правами.",
++		"Run the Python 3.12 setup script with --gemma.": "Запустіть скрипт встановлення Python 3.12 з параметром --gemma.",
+ 		"Run the setup script with Python 3.12.": "Запустіть скрипт установлення за допомогою Python 3.12.",
+ 		"Running": "Працює",
+ 		"SUPER MAGA PALANTIR ICE PETER THIEL AI DATA HARVESTER 9000 remover (opened links)": "SUPER MAGA PALANTIR ICE PETER THIEL AI DATA HARVESTER 9000 видалятор (відкриті посилання)",
+@@ -2768,6 +2771,7 @@
+ 		"Translate to": "Перекласти мовою",
+ 		"Translate to %1…": "Мова перекладу: %1…",
+ 		"Translate your message to": "Перекладати ваше повідомлення на",
++		"TranslateGemma 4B": "TranslateGemma 4B",
+ 		"Translate…": "Перекласти…",
+ 		"Translating…": "Перекладаємо…",
+ 		"Translation": "Переклад",
+diff --git a/Telegram/SourceFiles/settings/settings_tele.cpp b/Telegram/SourceFiles/settings/settings_tele.cpp
+index 2dc2bcfed88256939411e725787f729adaafe1ab..8e1b63ab07005add630971f4084c950367c1b638 100644
+--- a/Telegram/SourceFiles/settings/settings_tele.cpp
++++ b/Telegram/SourceFiles/settings/settings_tele.cpp
+@@ -3760,7 +3760,15 @@ void FillSending(SectionBuilder &builder) {
+ 	AddOptionToggle(
+ 		builder,
+ 		::Tele::kOptionTranslateOut,
+-		{ u"language"_q, u"translation"_q });
++		{ u"language"_q, u"translation"_q },
++		{},
++		[&] {
++			AddOptionToggle(
++				builder,
++				::Tele::kOptionCasualTranslation,
++				{ u"informal"_q, u"tone"_q, u"english"_q, u"russian"_q },
++				::Tele::kOptionTranslateOut);
++		});
+ 	AddOptionToggle(
+ 		builder,
+ 		::Tele::kOptionStickerCaptionsSend,
+diff --git a/Telegram/SourceFiles/tele/tele_docked_media.cpp b/Telegram/SourceFiles/tele/tele_docked_media.cpp
+index ce84e9646e12a7c03e5f22ed9f6b1ea5571a82aa..82543fbb8bbda3ecae979469349de64bf5d4cc97 100644
+--- a/Telegram/SourceFiles/tele/tele_docked_media.cpp
++++ b/Telegram/SourceFiles/tele/tele_docked_media.cpp
+@@ -3851,6 +3851,8 @@ void ComposeDocked::setupTray() {
+ 	TranslationModelValue() | rpl::on_next(cancel, _tray->lifetime());
+ 	base::options::lookup<bool>(kOptionTranslateOut).changes(
+ 	) | rpl::on_next(cancel, _tray->lifetime());
++	base::options::lookup<bool>(kOptionCasualTranslation).changes(
++	) | rpl::on_next(cancel, _tray->lifetime());
+ 	_field->changes(
+ 	) | rpl::on_next([=] {
+ 		_translating.reset();
+diff --git a/Telegram/SourceFiles/tele/tele_options.cpp b/Telegram/SourceFiles/tele/tele_options.cpp
+index ef4663b2da80f734018b1eeb3e69330163a4d279..f50026824c1e36e184fdc105ae9e3edca450fe95 100644
+--- a/Telegram/SourceFiles/tele/tele_options.cpp
++++ b/Telegram/SourceFiles/tele/tele_options.cpp
+@@ -191,6 +191,7 @@ const char kOptionOfflineTranslation[] = "tele-offline-translation";
+ const char kOptionTranslationModel[] = "tele-translation-model";
+ const char kOptionOutgoingLanguages[] = "tele-outgoing-languages";
+ const char kOptionTranslateOut[] = "tele-translate-out";
++const char kOptionCasualTranslation[] = "tele-casual-translation";
+ const char kOptionCopyEmojiId[] = "tele-copy-emoji-id";
+ const char kOptionCopyFilePath[] = "tele-copy-file-path";
+ const char kOptionRestrictMenu[] = "tele-restrict-menu";
+@@ -1441,6 +1442,12 @@ base::options::toggle TranslateOutOption({
+ 	.defaultValue = true,
+ });
+ 
++base::options::toggle CasualTranslationOption({
++	.id = kOptionCasualTranslation,
++	.name = "Casual translations",
++	.description = "Prefer informal wording between English and Russian.",
++});
++
+ base::options::toggle CopyEmojiIdOption({
+ 	.id = kOptionCopyEmojiId,
+ 	.name = "Copy custom emoji IDs",
+@@ -3708,7 +3715,9 @@ void TrackOfflineTranslation(rpl::lifetime &lifetime) {
+ 
+ QString TranslationModelId() {
+ 	const auto id = TranslationModelOption.value();
+-	return (id == u"m2m100"_q || id == u"madlad"_q) ? id : u"argos"_q;
++	return (id == u"m2m100"_q || id == u"madlad"_q || id == u"gemma"_q)
++		? id
++		: u"argos"_q;
+ }
+ 
+ void SetTranslationModelId(const QString &value) {
+@@ -3733,6 +3742,10 @@ bool TranslateOut() {
+ 	return TranslateOutOption.value();
+ }
+ 
++bool CasualTranslation() {
++	return CasualTranslationOption.value();
++}
++
+ bool CopyEmojiId() {
+ 	return CopyEmojiIdOption.value();
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_options.h b/Telegram/SourceFiles/tele/tele_options.h
+index c0e40c8cec6915b32b4693432eeaa0f48780147f..95cc6aa68050aeea87b7c8d75194a0f6a8b8d0fa 100644
+--- a/Telegram/SourceFiles/tele/tele_options.h
++++ b/Telegram/SourceFiles/tele/tele_options.h
+@@ -184,6 +184,7 @@ extern const char kOptionOfflineTranslation[];
+ extern const char kOptionTranslationModel[];
+ extern const char kOptionOutgoingLanguages[];
+ extern const char kOptionTranslateOut[];
++extern const char kOptionCasualTranslation[];
+ extern const char kOptionCopyEmojiId[];
+ extern const char kOptionCopyFilePath[];
+ extern const char kOptionRestrictMenu[];
+@@ -598,6 +599,7 @@ void SetTranslationModelId(const QString &value);
+ void SetOutgoingLanguages(const QString &value);
+ void TrackOfflineTranslation(rpl::lifetime &lifetime);
+ [[nodiscard]] bool TranslateOut();
++[[nodiscard]] bool CasualTranslation();
+ [[nodiscard]] bool CopyEmojiId();
+ [[nodiscard]] bool CopyFilePath();
+ [[nodiscard]] bool RestrictMenu();
+diff --git a/Telegram/SourceFiles/tele/tele_sealed.cpp b/Telegram/SourceFiles/tele/tele_sealed.cpp
+index fe0034badff5b3771f1a11329ff408835af02602..0e97b7fa81a0e3d50e1b45f5b82dd834760aab16 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed.cpp
+@@ -345,6 +345,8 @@ void ComposeBox(
+ 	TranslationModelValue() | rpl::on_next(cancel, box->lifetime());
+ 	base::options::lookup<bool>(kOptionTranslateOut).changes(
+ 	) | rpl::on_next(cancel, box->lifetime());
++	base::options::lookup<bool>(kOptionCasualTranslation).changes(
++	) | rpl::on_next(cancel, box->lifetime());
+ 	const auto send = box->addButton(rpl::single(Lower(u"Send"_q)), [=] {
+ 		field->setFocusFast();
+ 		if (state->busy || !Ready(session)) return;
+diff --git a/Telegram/SourceFiles/tele/tele_settings_io.cpp b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+index 4b9adeda29581c7f209a12cf78b8c9996fff1117..b0cb06a3ff6d3a220e791e73a94c4861d882e953 100644
+--- a/Telegram/SourceFiles/tele/tele_settings_io.cpp
++++ b/Telegram/SourceFiles/tele/tele_settings_io.cpp
+@@ -303,9 +303,10 @@ struct Spec {
+ 		Toggle(kOptionCalcmulaPreview),
+ 		Toggle(kOptionCalcmulaInline),
+ 		Toggle(kOptionOfflineTranslation),
+-		Choice(kOptionTranslationModel, { u"argos"_q, u"m2m100"_q, u"madlad"_q }),
++		Choice(kOptionTranslationModel, { u"argos"_q, u"m2m100"_q, u"madlad"_q, u"gemma"_q }),
+ 		Internal(kOptionOutgoingLanguages),
+ 		Toggle(kOptionTranslateOut),
++		Toggle(kOptionCasualTranslation),
+ 		Toggle(kOptionCopyEmojiId),
+ 		Toggle(kOptionCopyFilePath),
+ 		Toggle(kOptionRestrictMenu),
+diff --git a/Telegram/SourceFiles/tele/tele_translate_captions.cpp b/Telegram/SourceFiles/tele/tele_translate_captions.cpp
+index c7af133ea969c44db8e60da8a97e03d8536b8093..e3df1f1091e190b619131a34c336a2f4e4a71e07 100644
+--- a/Telegram/SourceFiles/tele/tele_translate_captions.cpp
++++ b/Telegram/SourceFiles/tele/tele_translate_captions.cpp
+@@ -67,6 +67,8 @@ struct SendFilesCaptionJob final : QObject {
+ 		Core::App().passcodeLockChanges() | rpl::on_next(stop, watch);
+ 		base::options::lookup<bool>(kOptionTranslateOut).changes(
+ 		) | rpl::on_next(stop, watch);
++		base::options::lookup<bool>(kOptionCasualTranslation).changes(
++		) | rpl::on_next(stop, watch);
+ 		base::options::lookup<QString>(kOptionTranslationModel).changes(
+ 		) | rpl::on_next(stop, watch);
+ 		base::options::lookup<QString>(kOptionOutgoingLanguages).changes(
+diff --git a/Telegram/SourceFiles/tele/tele_translate_local.cpp b/Telegram/SourceFiles/tele/tele_translate_local.cpp
+index 70b8800aea2556727e53e9a3e6e2272575151e70..dc65ae63bb500816c737d2d10f071077c6514678 100644
+--- a/Telegram/SourceFiles/tele/tele_translate_local.cpp
++++ b/Telegram/SourceFiles/tele/tele_translate_local.cpp
+@@ -142,14 +142,15 @@ private:
+ 		connect(process, &QProcess::readyReadStandardOutput, this, [=] { receive(); });
+ 		process->start(Python(), { u"-I"_q, u"-B"_q, u"-u"_q, u"-c"_q,
+ 			QString::fromUtf8(code), TranslationRoot() + u"/models"_q,
+-			QString::fromUtf8(Resource(u"multilingual.json"_q)) });
++			QString::fromUtf8(QJsonDocument::fromJson(Resource(u"multilingual.json"_q))
++				.toJson(QJsonDocument::Compact)) });
+ 		return (_process != nullptr);
+ 	}
+ 
+ 	void next() {
+ 		while (!_jobs.empty() && !_jobs.front().owner) _jobs.pop_front();
+ 		if (_jobs.empty()) {
+-			_timer.start(60000);
++			_timer.start(TranslationModelId() == u"gemma"_q ? 180000 : 60000);
+ 			return;
+ 		}
+ 		if (!(_jobs.front().outgoing ? TranslateOut() : OfflineTranslation())
+@@ -292,6 +293,7 @@ void TranslateOnDevice(
+ 		{ u"to"_q, (to.language() == QLocale::Filipino ? u"tl"_q : to.twoLetterCode()) },
+ 		{ u"mode"_q, image ? u"image"_q : outgoing ? u"outgoing"_q : u"text"_q },
+ 		{ u"model"_q, TranslationModelId() },
++		{ u"casual"_q, outgoing && CasualTranslation() },
+ 		{ u"texts"_q, QJsonArray::fromStringList(plan->segments()) },
+ 	}).toJson(QJsonDocument::Compact) + '\n';
+ 	if (job.line.size() > 256 * 1024) {
+diff --git a/Telegram/SourceFiles/tele/tele_translate_out.cpp b/Telegram/SourceFiles/tele/tele_translate_out.cpp
+index bda2910b61fbfe2e7091a9eeec8d0ee76c3c8651..e35d77da939ec5bce6445dc6bac6b0bf9cc51f2a 100644
+--- a/Telegram/SourceFiles/tele/tele_translate_out.cpp
++++ b/Telegram/SourceFiles/tele/tele_translate_out.cpp
+@@ -130,6 +130,8 @@ Translator::Translator(
+ 	TranslationModelValue() | rpl::on_next([=] { invalidate(); }, _lifetime);
+ 	base::options::lookup<bool>(kOptionTranslateOut).changes(
+ 	) | rpl::on_next([=] { invalidate(); }, _lifetime);
++	base::options::lookup<bool>(kOptionCasualTranslation).changes(
++	) | rpl::on_next([=] { invalidate(); }, _lifetime);
+ 	base::options::lookup<QString>(kOptionOutgoingLanguages).changes(
+ 	) | rpl::on_next([=] {
+ 		if ((_busy || _preview) && _preference != target()) invalidate();
+diff --git a/Telegram/SourceFiles/tele/tele_translate_pack_file.cpp b/Telegram/SourceFiles/tele/tele_translate_pack_file.cpp
+index 88cb86709674a2696500b47f95dcea5b599d7dbe..8cc6a8644d74d55b2625b282d13ee045c4e937ee 100644
+--- a/Telegram/SourceFiles/tele/tele_translate_pack_file.cpp
++++ b/Telegram/SourceFiles/tele/tele_translate_pack_file.cpp
+@@ -9,7 +9,9 @@ namespace Tele {
+ bool TranslationModel::valid() const {
+ 	if (multilingual) {
+ 		if (size <= 0 || digest.size() != 32) return false;
+-		if (name == u"model.bin"_q) return size <= 4LL * 1024 * 1024 * 1024;
++		if (name == u"model.bin"_q || name == u"translategemma-4b-it-Q4_K_M.gguf"_q) {
++			return size <= 4LL * 1024 * 1024 * 1024;
++		}
+ 		return size <= 16 * 1024 * 1024
+ 			&& (name == u"config.json"_q || name == u"shared_vocabulary.json"_q
+ 				|| name == u"sentencepiece.bpe.model"_q || name == u"spiece.model"_q);
+diff --git a/Telegram/SourceFiles/tele/tele_translate_packs.cpp b/Telegram/SourceFiles/tele/tele_translate_packs.cpp
+index d659a144b1ade8b33bd610ff698d35063aa03592..24e5f7c4f80ff6aec9cf104b2046ed5c94846895 100644
+--- a/Telegram/SourceFiles/tele/tele_translate_packs.cpp
++++ b/Telegram/SourceFiles/tele/tele_translate_packs.cpp
+@@ -121,7 +121,7 @@ Pack MultilingualPack(const QString &id) {
+ 		if (!model.valid()) return {};
+ 		pack.models.push_back(model);
+ 	}
+-	return (pack.models.size() == 4) ? pack : Pack();
++	return (pack.models.size() == (id == u"gemma"_q ? 1U : 4U)) ? pack : Pack();
+ }
+ 
+ std::vector<Pack> Targets() {
+@@ -195,7 +195,9 @@ bool PrepareDirectory(const Pack &pack) {
+ 	const auto models = QFileInfo(Models());
+ 	if (!models.isDir() || models.isSymLink() || models.isJunction()) return false;
+ 	if (pack.directory.isEmpty()) return true;
+-	if (pack.directory != u"m2m100"_q && pack.directory != u"madlad"_q) return false;
++	if (pack.directory != u"m2m100"_q
++		&& pack.directory != u"gemma"_q
++		&& pack.directory != u"madlad"_q) return false;
+ 	auto folder = QFileInfo(Directory(pack));
+ 	if (!folder.exists() && !QDir(Models()).mkdir(pack.directory)) return false;
+ 	folder.refresh();
+@@ -428,10 +430,12 @@ bool NeedsSetup() {
+ #endif
+ }
+ 
+-void SetupBox(not_null<Ui::GenericBox*> box) {
++void SetupBox(not_null<Ui::GenericBox*> box, bool gemma) {
+ 	box->setTitle(rpl::single(Lower(u"Offline translation"_q)));
+ 	box->addRow(object_ptr<Ui::FlatLabel>(box,
+-		Lower(u"Run the setup script with Python 3.12."_q) + u"\n"_q
++		(gemma
++			? Lower(u"Run the Python 3.12 setup script with --gemma."_q)
++			: Lower(u"Run the setup script with Python 3.12."_q)) + u"\n"_q
+ #ifdef Q_OS_WIN
+ 			+ Lower(u"Includes English and Russian image recognition."_q) + u"\n"_q
+ #endif
+@@ -527,7 +531,7 @@ void LanguageList(
+ 			} else if (job->active()) {
+ 				box->uiShow()->showBox(Box(DownloadBox, pack));
+ 			} else if (!TranslationEngineInstalled()) {
+-				box->uiShow()->showBox(Box(SetupBox));
++				box->uiShow()->showBox(Box(SetupBox, false));
+ 			} else if (!Remaining(pack)) {
+ 				refresh();
+ 				box->uiShow()->showToast(Lower(u"Installed"_q));
+@@ -554,7 +558,7 @@ void LanguageList(
+ 		});
+ 	} else if (manage && NeedsSetup()) {
+ 		box->addLeftButton(rpl::single(Lower(u"Set up"_q)), [=] {
+-			box->uiShow()->showBox(Box(SetupBox));
++			box->uiShow()->showBox(Box(SetupBox, false));
+ 		});
+ 	} else if (!manage) {
+ 		box->addLeftButton(rpl::single(Lower(u"Language packs"_q)), [=] {
+@@ -572,6 +576,7 @@ bool ImageRecognitionSetupNeeded() {
+ 
+ QString TranslationModelTitle(const QString &id) {
+ 	return (id == u"madlad"_q) ? Lower(u"MADLAD-400 3B"_q)
++		: (id == u"gemma"_q) ? Lower(u"TranslateGemma 4B"_q)
+ 		: (id == u"m2m100"_q) ? Lower(u"M2M100 418M"_q)
+ 		: Lower(u"Argos"_q);
+ }
+@@ -579,7 +584,7 @@ QString TranslationModelTitle(const QString &id) {
+ void TranslationModelsBox(not_null<Ui::GenericBox*> box) {
+ 	box->setTitle(rpl::single(Lower(u"Translation model"_q)));
+ 	const auto list = box->verticalLayout();
+-	for (const auto &id : { u"argos"_q, u"m2m100"_q, u"madlad"_q }) {
++	for (const auto &id : { u"argos"_q, u"m2m100"_q, u"madlad"_q, u"gemma"_q }) {
+ 		const auto argos = id == u"argos"_q;
+ 		const auto pack = argos ? Pack() : MultilingualPack(id);
+ 		if (!argos && pack.models.empty()) continue;
+@@ -608,8 +613,9 @@ void TranslationModelsBox(not_null<Ui::GenericBox*> box) {
+ 			if (argos) {
+ 				SetTranslationModelId(id);
+ 				box->uiShow()->showBox(Box(TranslationPacksBox));
+-			} else if (!TranslationEngineInstalled()) {
+-				box->uiShow()->showBox(Box(SetupBox));
++			} else if (!TranslationEngineInstalled() || (id == u"gemma"_q
++				&& !QFileInfo(TranslationRoot() + u"/venv/.qt-gemma"_q).isFile())) {
++				box->uiShow()->showBox(Box(SetupBox, id == u"gemma"_q));
+ 			} else if (job->active() || Remaining(pack)) {
+ 				if (!job->active() && !Route()) {
+ 					box->uiShow()->showToast(Lower(u"Downloads unavailable on this connection."_q));
+diff --git a/Telegram/SourceFiles/tele/tele_translate_test.cpp b/Telegram/SourceFiles/tele/tele_translate_test.cpp
+index f7ea61bd55a1275f60d463e286fc75bd8a1bd3e1..49edb82afff83b3bd3f1d79bb2767512abec6134 100644
+--- a/Telegram/SourceFiles/tele/tele_translate_test.cpp
++++ b/Telegram/SourceFiles/tele/tele_translate_test.cpp
+@@ -54,7 +54,8 @@ QString TestOfflineTranslation() {
+ 	if (large.valid()) return QStringLiteral("oversized model accepted");
+ 	large.size = bytes.size();
+ 	for (const auto &name : { QStringLiteral("../model.bin"), QStringLiteral("settings.json"),
+-			QStringLiteral("sub/config.json"), QStringLiteral("model.bin.exe") }) {
++			QStringLiteral("sub/config.json"), QStringLiteral("model.bin.exe"),
++			QStringLiteral("../translategemma-4b-it-Q4_K_M.gguf"), QStringLiteral("other.gguf") }) {
+ 		large.name = name;
+ 		if (large.valid() || TranslationPackFile(dir.path(), large).open()) {
+ 			return QStringLiteral("invalid multilingual filename accepted");
+@@ -62,7 +63,7 @@ QString TestOfflineTranslation() {
+ 	}
+ 	for (const auto &name : { QStringLiteral("config.json"), QStringLiteral("model.bin"),
+ 			QStringLiteral("spiece.model"), QStringLiteral("sentencepiece.bpe.model"),
+-			QStringLiteral("shared_vocabulary.json") }) {
++			QStringLiteral("shared_vocabulary.json"), QStringLiteral("translategemma-4b-it-Q4_K_M.gguf") }) {
+ 		large.name = name;
+ 		auto file = TranslationPackFile(dir.path(), large);
+ 		if (!file.open() || !file.append(bytes) || !file.finish() || !large.installed(dir.path())) {

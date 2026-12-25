@@ -230,6 +230,7 @@ settings → tele → sending.
 | [396](../patches/tdesktop/0396-fix-files-saved-as-a-draft-in-a-topic-stay-in-that-t.patch) | files saved as a draft in a topic stay in that topic instead of going to the general one | with 97 |
 | [431](../patches/tdesktop/0431-fix-bot-commands-picked-with-docked-media-keep-the-m.patch) | bot commands picked from the list keep the media attached above the field | with 105 |
 | [439](../patches/tdesktop/0439-feat-calculate-math-units-and-telegram-stars-on-devi.patch) | calculate expressions, units and Telegram Stars locally at 1,000 Stars per 15 USD | QT → sending → calculate with calcmula.app → calculate on this device first, off |
+| [493](../patches/tdesktop/0493-feat-translate-chat-messages-locally-with-translateg.patch) | choose TranslateGemma for offline translation and use conversational English and Russian for outgoing messages | QT → sending → translate before sending → casual translations, off. QT → privacy → translation model |
 
 ## notifications
 
@@ -603,6 +604,7 @@ always on, or without a switch of their own.
 | [477](../patches/tdesktop/0477-fix-keep-the-current-profile-and-privacy-flags-on-ma.patch) | keep the selected profile and network privacy flags when QT restarts on macOS | always on |
 | [479](../patches/tdesktop/0479-fix-reopen-the-same-visible-window-and-profile-after.patch) | reopen the same profile in a visible window after restarting QT on Windows | always on |
 | [491](../patches/tdesktop/0491-fix-load-the-webrtc-smart-pointer-definition-first-o.patch) | fix a macOS build error in the WebRTC calling library | always on |
+| [492](../patches/tdesktop/0492-fix-guard-restored-accounts-and-sign-in-windows-duri.patch) | guard account changes during sign-in and window restoration and add a [one-launch recovery option](launch-flags.md#startup-recovery) | always on |
 | [1001](../patches/Telegram/lib_ui/0001-fix-unbreakable-characters-no-longer-scroll-text-fie.patch) | a text field with a long run of characters that can't wrap no longer scrolls sideways and hides everything else | always on |
 | [1005](../patches/Telegram/lib_ui/0005-fix-the-maximize-button-follows-the-real-window-stat.patch) | the maximize button of a window shows and does the right thing after resizing or moving the window drops its maximized or full screen state | always on |
 | [1008](../patches/Telegram/lib_rpl/0001-fix-topic-tabs-no-longer-crash-after-you-move-them.patch) | topic and direct message tabs no longer crash after you move them to the top, bottom or side and then scroll them. the cause was in the library that passes events around, so anything else that lost updates the same way is fixed too | always on |
@@ -613,6 +615,7 @@ always on, or without a switch of their own.
 | [1019](../patches/Telegram/lib_ui/0016-fix-checkboxes-and-radios-keep-their-hover-state.patch) | checkboxes and radio buttons with formatted labels highlight on hover again | always on |
 | [1021](../patches/Telegram/ThirdParty/tgcalls/0001-fix-keep-private-and-group-call-diagnostics-out-of-t.patch) | silence private and group call diagnostics in the call library | with 461 |
 | [1023](../patches/Telegram/ThirdParty/tgcalls/0003-fix-skip-call-network-histories-when-statistics-are-.patch) | skip network history in the call library when statistics are disabled | with 461 |
+| [1025](../patches/Telegram/lib_ui/0018-fix-ignore-invalid-macos-window-drag-coordinates.patch) | ignore invalid macOS window drag coordinates | always on |
 
 ## other
 

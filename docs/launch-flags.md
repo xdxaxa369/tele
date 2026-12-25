@@ -26,6 +26,12 @@ Telegram still receives the account identity, app version and language, and can 
 
 The flags persist across an app-initiated restart. Add them after `QT.exe` in a Windows shortcut, or run `./QT/QT -teleoffline` on Linux.
 
+## Startup recovery
+
+Quit QT first. On macOS, run `open -na /Applications/QT.app --args -qtrecovery` in Terminal. On Windows or Linux, add `-qtrecovery` to the launch command.
+
+For this launch, QT skips scripts, tray account entries and saved window layouts. It keeps the profile and leaves the saved layout untouched. Restart normally to exit recovery.
+
 ## Local data
 
 QT disables its diagnostic logs, crash reports and freeze dumps. It keeps account sessions, cached chats and media, and any edit or deletion history you choose to save. Older records are left in place. Your operating system, external apps, scripts and websites can keep their own records.
