@@ -11,7 +11,7 @@ Subject: [PATCH] fix: closing the rich editor keeps drafts on this device
  4 files changed, 19 insertions(+), 3 deletions(-)
 
 diff --git a/Telegram/SourceFiles/apiwrap.cpp b/Telegram/SourceFiles/apiwrap.cpp
-index f69f61766b93516495da240cc0833e8b5774aad0..e162eafe4eea8eb538392bd1a22402fe48e49dbd 100644
+index d6ae20b555493f188a70dee96cf504873a52c836..90ac068731b09323579630735d74089c624980f9 100644
 --- a/Telegram/SourceFiles/apiwrap.cpp
 +++ b/Telegram/SourceFiles/apiwrap.cpp
 @@ -126,6 +126,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
@@ -22,7 +22,7 @@ index f69f61766b93516495da240cc0833e8b5774aad0..e162eafe4eea8eb538392bd1a22402fe
  #include "tele/tele_deleted_reply.h"
  #include "tele/tele_username_aliases.h"
  #include "tele/tele_options.h"
-@@ -2572,9 +2573,7 @@ mtpRequestId ApiWrap::savePreparedDraftToCloud(
+@@ -2639,9 +2640,7 @@ mtpRequestId ApiWrap::savePreparedDraftToCloud(
  		bool clearOnFail,
  		Fn<void()> done,
  		Fn<void(const MTP::Error &)> fail) {
@@ -34,10 +34,10 @@ index f69f61766b93516495da240cc0833e8b5774aad0..e162eafe4eea8eb538392bd1a22402fe
  	}
  	const auto weak = base::make_weak(thread);
 diff --git a/Telegram/SourceFiles/iv/editor/iv_editor_session.cpp b/Telegram/SourceFiles/iv/editor/iv_editor_session.cpp
-index e8c37e74d9047a9b91759f6d00e21e703d75afb3..c6dda387b693f06fe28f65b370ba9b7f4fc445f7 100644
+index 822d0c7e86c3dc0b9572f8888cacd2bd711119d1..ecb9dfd0f23a13a6363699c9ff20c3631dbfa1ee 100644
 --- a/Telegram/SourceFiles/iv/editor/iv_editor_session.cpp
 +++ b/Telegram/SourceFiles/iv/editor/iv_editor_session.cpp
-@@ -72,6 +72,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+@@ -76,6 +76,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
  #include "storage/storage_account.h"
  #include "storage/storage_media_prepare.h"
  #include "tele/tele_drafts_compose.h"
@@ -45,17 +45,17 @@ index e8c37e74d9047a9b91759f6d00e21e703d75afb3..c6dda387b693f06fe28f65b370ba9b7f
  #include "tele/tele_options.h"
  #include "ui/boxes/confirm_box.h"
  #include "ui/chat/attach/attach_prepare.h"
-@@ -4502,6 +4503,9 @@ void ArticleSession::saveRichDraftNow() {
- 		&*prepared);
+@@ -4651,6 +4652,9 @@ void ArticleSession::saveRichDraftNow(bool withInlineField) {
  	if (!cloudDraft) {
+ 		_richDraftAutosaveRetryPending = true;
  		return;
 +	} else if (::Tele::KeepsDraftsLocally(thread)) {
 +		_richDraftAutosaveRetryPending = false;
 +		return;
  	}
- 	_richDraftAutosaveRetryPending = (_session->api().saveDraftToCloud(
- 		not_null{ thread },
-@@ -4558,6 +4562,9 @@ void ArticleSession::saveRichDraftForClose(uint64 generation) {
+ 	const auto submission = ++_richDraftSubmission;
+ 	_richDraftAutosaveRetryPending = !_session->api().saveDraftToCloud(
+@@ -4719,6 +4723,9 @@ void ArticleSession::saveRichDraftForClose(uint64 generation) {
  	if (!cloudDraft) {
  		closeWithDraftSaveFailed(generation);
  		return;

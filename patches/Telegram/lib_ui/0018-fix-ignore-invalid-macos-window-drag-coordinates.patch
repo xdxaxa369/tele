@@ -4,11 +4,11 @@ Date: Fri, 25 Dec 2026 21:16:17 +0100
 Subject: [PATCH] fix: ignore invalid macos window drag coordinates
 
 ---
- ui/platform/mac/ui_window_mac.mm | 13 +++++++++++++
- 1 file changed, 13 insertions(+)
+ ui/platform/mac/ui_window_mac.mm | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
 
 diff --git a/ui/platform/mac/ui_window_mac.mm b/ui/platform/mac/ui_window_mac.mm
-index 77f4f1d15abbbfc30f3f822f5eeff150fd16be77..87bf855b4da9c6016cd9c5a54b4536aa026e9736 100644
+index 055c95261e237f5f60e00082dbc0efdcb16dea2a..e3588b774a3afed17ae8e11a853687381576abf7 100644
 --- a/ui/platform/mac/ui_window_mac.mm
 +++ b/ui/platform/mac/ui_window_mac.mm
 @@ -22,6 +22,7 @@
@@ -16,53 +16,16 @@ index 77f4f1d15abbbfc30f3f822f5eeff150fd16be77..87bf855b4da9c6016cd9c5a54b4536aa
  #include <Cocoa/Cocoa.h>
  
 +#include <climits>
- #include <optional>
+ #include <cmath>
  
  using FullScreenEvent = Ui::Platform::FullScreenEvent;
-@@ -69,6 +70,11 @@ using FullScreenEvent = Ui::Platform::FullScreenEvent;
- namespace Ui::Platform {
+@@ -70,7 +71,8 @@ namespace Ui::Platform {
  namespace {
  
-+bool ValidMousePoint(NSPoint point) {
-+	return qIsFinite(point.x) && qIsFinite(point.y)
-+		&& qAbs(point.x) < INT_MAX && qAbs(point.y) < INT_MAX;
-+}
-+
- bool UseManualWindowDrag() {
- 	// https://github.com/warpdotdev/warp/issues/16508
- 	static const auto enabled = [] {
-@@ -189,6 +195,10 @@ private:
- 		}
- 		const auto offset = [_press.get() locationInWindow];
- 		const auto mouse = [NSEvent mouseLocation];
-+		if (!ValidMousePoint(offset) || !ValidMousePoint(mouse)) {
-+			_press.reset();
-+			return false;
-+		}
- 		if (!std::exchange(_manualDragStarted, true)) {
- 			[window makeKeyAndOrderFront:window];
- 		}
-@@ -297,6 +307,7 @@ bool WindowHelper::Private::checkNativeMove(void *nswindow) const {
- 		return false;
- 	}
- 	const auto cgReal = [NSEvent mouseLocation];
-+	if (!ValidMousePoint(cgReal)) return false;
- 	const auto real = QPointF(cgReal.x, cgReal.y);
- 	const auto cgFrame = [_nativeWindow frame];
- 	const auto frame = QRectF(
-@@ -323,6 +334,7 @@ std::optional<QPoint> WindowHelper::Private::dragStartPoint(
- 		return std::nullopt;
- 	}
- 	const auto location = [event locationInWindow];
-+	if (!ValidMousePoint(location)) return std::nullopt;
- 	const auto frame = [_nativeWindow frame];
- 	const auto border = QMarginsF{ 3., 3., 3., 3. };
- 	const auto bounds = QRectF(0., 0., frame.size.width, frame.size.height);
-@@ -331,6 +343,7 @@ std::optional<QPoint> WindowHelper::Private::dragStartPoint(
- 		return std::nullopt;
- 	}
- 	const auto point = [_nativeView convertPoint:location fromView:nil];
-+	if (!ValidMousePoint(point)) return std::nullopt;
- 	return QPointF(point.x, point.y).toPoint();
+ [[nodiscard]] bool IsFinitePoint(NSPoint point) {
+-	return std::isfinite(point.x) && std::isfinite(point.y);
++	return std::isfinite(point.x) && std::isfinite(point.y)
++		&& std::abs(point.x) < INT_MAX && std::abs(point.y) < INT_MAX;
  }
  
+ class LayerCreationChecker : public QObject {

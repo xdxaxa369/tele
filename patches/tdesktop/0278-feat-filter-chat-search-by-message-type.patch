@@ -26,10 +26,10 @@ Subject: [PATCH] feat: filter chat search by message type
  create mode 100644 Telegram/SourceFiles/tele/tele_search_types.h
 
 diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
-index a0d5ee1b4cd55db106dee9e17a7e9264877a9ce1..bcff4a331154dfb4d3f94d998ddae91fdcf40c31 100644
+index 07c2a09b283014258b4d6e08d5d56b9b13bfc00d..2854ca0fbfe284bbe1c39a0b7bf250cb9d3845ba 100644
 --- a/Telegram/CMakeLists.txt
 +++ b/Telegram/CMakeLists.txt
-@@ -3283,6 +3283,8 @@ PRIVATE
+@@ -3308,6 +3308,8 @@ PRIVATE
      tele/tele_rmb_beside_bubble.h
      tele/tele_screen_capture.cpp
      tele/tele_screen_capture.h
@@ -39,7 +39,7 @@ index a0d5ee1b4cd55db106dee9e17a7e9264877a9ce1..bcff4a331154dfb4d3f94d998ddae91f
      tele/tele_secret_media.h
      tele/tele_select_many.cpp
 diff --git a/Telegram/SourceFiles/api/api_messages_search.cpp b/Telegram/SourceFiles/api/api_messages_search.cpp
-index ac348199bc358ee9e8d203fb95c5d0c4fdc30354..ad8194266df6a192d54982cce99f171259f9759a 100644
+index 725d281d0dcd390a7071af3f29c0383df02a1d6d..036a91ae8a6cf501c045a9b94caf4f574291c6eb 100644
 --- a/Telegram/SourceFiles/api/api_messages_search.cpp
 +++ b/Telegram/SourceFiles/api/api_messages_search.cpp
 @@ -16,6 +16,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
@@ -66,8 +66,8 @@ index ac348199bc358ee9e8d203fb95c5d0c4fdc30354..ad8194266df6a192d54982cce99f1712
  	}
  	return MTP_inputMessagesFilterEmpty();
  }
-@@ -89,19 +92,56 @@ MessagesSearch::~MessagesSearch() {
- void MessagesSearch::searchMessages(Request request) {
+@@ -91,19 +94,56 @@ void MessagesSearch::searchMessages(Request request) {
+ 		base::take(_searchInHistoryRequest));
  	_request = std::move(request);
  	_offsetId = {};
 +	_combo = nullptr;
@@ -124,7 +124,7 @@ index ac348199bc358ee9e8d203fb95c5d0c4fdc30354..ad8194266df6a192d54982cce99f1712
  		const auto it = _cacheOfStartByToken.find(nextToken);
  		if (it != end(_cacheOfStartByToken)) {
  			_requestId = 0;
-@@ -112,7 +152,10 @@ void MessagesSearch::searchRequest() {
+@@ -114,7 +154,10 @@ void MessagesSearch::searchRequest() {
  	auto callback = [=](Fn<void()> finish) {
  		using Flag = MTPmessages_Search::Flag;
  		const auto from = _request.from;
@@ -136,7 +136,7 @@ index ac348199bc358ee9e8d203fb95c5d0c4fdc30354..ad8194266df6a192d54982cce99f1712
  		const auto savedPeer = _history->peer->isSelf() ? from : nullptr;
  		_requestId = _history->session().api().request(MTPmessages_Search(
  			MTP_flags((fromPeer ? Flag::f_from_id : Flag())
-@@ -127,12 +170,12 @@ void MessagesSearch::searchRequest() {
+@@ -129,12 +172,12 @@ void MessagesSearch::searchRequest() {
  				Data::ReactionToMTP
  			)),
  			MTP_int(_request.topMsgId), // top_msg_id
@@ -151,7 +151,7 @@ index ac348199bc358ee9e8d203fb95c5d0c4fdc30354..ad8194266df6a192d54982cce99f1712
  			MTP_int(0), // max_id
  			MTP_int(0), // min_id
  			MTP_long(0) // hash
-@@ -143,10 +186,26 @@ void MessagesSearch::searchRequest() {
+@@ -145,10 +188,26 @@ void MessagesSearch::searchRequest() {
  		}).fail([=](const MTP::Error &error, mtpRequestId id) {
  			_searchInHistoryRequest = 0;
  
@@ -180,7 +180,7 @@ index ac348199bc358ee9e8d203fb95c5d0c4fdc30354..ad8194266df6a192d54982cce99f1712
  				_messagesFounds.fire({ 0, MessageIdsList(), nextToken });
  			}
  
-@@ -166,9 +225,13 @@ void MessagesSearch::searchReceived(
+@@ -168,9 +227,13 @@ void MessagesSearch::searchReceived(
  		const QString &nextToken) {
  	if (requestId != _requestId) {
  		return;
@@ -194,7 +194,7 @@ index ac348199bc358ee9e8d203fb95c5d0c4fdc30354..ad8194266df6a192d54982cce99f1712
  		if (_requestId != 0) {
  			// Don't apply cached data!
  			owner.processUsers(data.vusers());
-@@ -206,7 +269,8 @@ void MessagesSearch::searchReceived(
+@@ -208,7 +271,8 @@ void MessagesSearch::searchReceived(
  		auto items = HistoryItemsFromTL(&owner, data.vmessages().v);
  		const auto total = int(data.vcount().v);
  		return FoundMessages{ total, std::move(items), nextToken };
@@ -204,7 +204,7 @@ index ac348199bc358ee9e8d203fb95c5d0c4fdc30354..ad8194266df6a192d54982cce99f1712
  		return FoundMessages{};
  	});
  	if (!_offsetId) {
-@@ -216,6 +280,26 @@ void MessagesSearch::searchReceived(
+@@ -218,6 +282,26 @@ void MessagesSearch::searchReceived(
  	_offsetId = found.messages.empty()
  		? MsgId()
  		: found.messages.back().msg;
@@ -404,10 +404,10 @@ index 1a949c6ed4d0b6fea7b530aad2a56d416e879871..8fbaf459b74621b7090e1169e8ab8253
  	rpl::event_stream<> _newFounds;
  	rpl::event_stream<> _nextFounds;
 diff --git a/Telegram/SourceFiles/dialogs/dialogs_inner_widget.cpp b/Telegram/SourceFiles/dialogs/dialogs_inner_widget.cpp
-index 2310f3f960c462428e0fff39f307d0d0076a1c09..e5b2487c0cc8009271710ef849723f054f8ad9dd 100644
+index 6b51d559b1eab4bf083d5bdeab324e423cea36b1..41bfcd57756c85b5076ea46679cf9408cf6b908f 100644
 --- a/Telegram/SourceFiles/dialogs/dialogs_inner_widget.cpp
 +++ b/Telegram/SourceFiles/dialogs/dialogs_inner_widget.cpp
-@@ -105,6 +105,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+@@ -109,6 +109,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
  #include "tele/tele_list_previews.h"
  #include "tele/tele_local_pins.h"
  #include "tele/tele_options.h"
@@ -415,7 +415,7 @@ index 2310f3f960c462428e0fff39f307d0d0076a1c09..e5b2487c0cc8009271710ef849723f05
  #include "tele/tele_unsorted_folder.h"
  #include "tele/tele_username_aliases.h"
  
-@@ -191,6 +192,7 @@ constexpr auto kPreviewPostsLimit = 3;
+@@ -195,6 +196,7 @@ constexpr auto kPreviewPostsLimit = 3;
  [[nodiscard]] object_ptr<SearchEmpty> MakeSearchEmpty(
  		QWidget *parent,
  		SearchState state,
@@ -423,7 +423,7 @@ index 2310f3f960c462428e0fff39f307d0d0076a1c09..e5b2487c0cc8009271710ef849723f05
  		Fn<void()> resetSearchFilters) {
  	const auto query = state.query.trimmed();
  	const auto hashtag = !query.isEmpty() && (query[0] == '#');
-@@ -206,7 +208,8 @@ constexpr auto kPreviewPostsLimit = 3;
+@@ -210,7 +212,8 @@ constexpr auto kPreviewPostsLimit = 3;
  		: state.fromPeer;
  	const auto waiting = trimmed.isEmpty()
  		&& state.tags.empty()
@@ -433,7 +433,7 @@ index 2310f3f960c462428e0fff39f307d0d0076a1c09..e5b2487c0cc8009271710ef849723f05
  	const auto suggestAllChats = !waiting
  		&& state.tab == ChatSearchTab::MyMessages
  		&& (state.filter != ChatTypeFilter::All || !state.fromArchive);
-@@ -5497,13 +5500,16 @@ void InnerWidget::refreshEmpty() {
+@@ -5710,13 +5713,16 @@ void InnerWidget::refreshEmpty() {
  			&& _searchResults.empty()
  			&& _peerSearchResults.empty()
  			&& _hashtagResults.empty();
@@ -453,10 +453,10 @@ index 2310f3f960c462428e0fff39f307d0d0076a1c09..e5b2487c0cc8009271710ef849723f05
  			});
  			if (_controller->session().data().chatsListLoaded()) {
 diff --git a/Telegram/SourceFiles/dialogs/dialogs_inner_widget.h b/Telegram/SourceFiles/dialogs/dialogs_inner_widget.h
-index 9e3cf797323e511359c807a4aaea74aa00eeecd4..855457a0aec680123a2d9c7cc361668f138ce0fc 100644
+index 36180ab4046a4670bf7450b7f0766c6b69d4d93d..d2b758ba4f74ba7bc2844e99c611e2344df46b4c 100644
 --- a/Telegram/SourceFiles/dialogs/dialogs_inner_widget.h
 +++ b/Telegram/SourceFiles/dialogs/dialogs_inner_widget.h
-@@ -758,6 +758,7 @@ private:
+@@ -783,6 +783,7 @@ private:
  	object_ptr<Ui::RpWidget> _loadingAnimation = { nullptr };
  	object_ptr<SearchEmpty> _searchEmpty = { nullptr };
  	SearchState _searchEmptyState;
@@ -465,10 +465,10 @@ index 9e3cf797323e511359c807a4aaea74aa00eeecd4..855457a0aec680123a2d9c7cc361668f
  	object_ptr<Ui::VerticalLayout> _emptyList = { nullptr };
  	object_ptr<Ui::RoundButton> _emptyButton = { nullptr };
 diff --git a/Telegram/SourceFiles/dialogs/dialogs_widget.cpp b/Telegram/SourceFiles/dialogs/dialogs_widget.cpp
-index 5b9ffe77bfb192c91d49ea8018b0f08550b45ab9..1093873978bfa53216683bc0528fefd99b61c933 100644
+index ac32dddc9d597af528a7a7a875d8c7cb915de804..c4b942894a556105deb4fbed9489a8b10daf8111 100644
 --- a/Telegram/SourceFiles/dialogs/dialogs_widget.cpp
 +++ b/Telegram/SourceFiles/dialogs/dialogs_widget.cpp
-@@ -103,6 +103,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+@@ -104,6 +104,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
  #include "tele/tele_communities.h"
  #include "tele/tele_folders.h"
  #include "tele/tele_regex_search.h"
@@ -476,7 +476,7 @@ index 5b9ffe77bfb192c91d49ea8018b0f08550b45ab9..1093873978bfa53216683bc0528fefd9
  #include "tele/tele_updater.h"
  
  #include "styles/style_chat.h"
-@@ -531,11 +532,35 @@ Widget::Widget(
+@@ -542,11 +543,35 @@ Widget::Widget(
  	_chooseFromUser->entity()->setClickedCallback([=] { showSearchFrom(); });
  	_chooseFromUser->entity()->setAccessibleName(
  		tr::lng_search_messages_from(tr::now));
@@ -512,7 +512,7 @@ index 5b9ffe77bfb192c91d49ea8018b0f08550b45ab9..1093873978bfa53216683bc0528fefd9
  		.apply = [=](std::vector<not_null<HistoryItem*>> items, int count) {
  			cancelSearchRequest();
  			_inner->searchReceived(
-@@ -3187,7 +3212,10 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
+@@ -3226,7 +3251,10 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
  		.start = true,
  		.peer = (inPeer != nullptr),
  	};
@@ -524,7 +524,7 @@ index 5b9ffe77bfb192c91d49ea8018b0f08550b45ab9..1093873978bfa53216683bc0528fefd9
  		cancelSearchRequest();
  
  		// Otherwise inside first searchApplyEmpty we call searchMode(),
-@@ -3220,7 +3248,8 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
+@@ -3259,7 +3287,8 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
  		}
  		const auto process = currentSearchProcess();
  		const auto i = process->cache.find(query);
@@ -534,7 +534,7 @@ index 5b9ffe77bfb192c91d49ea8018b0f08550b45ab9..1093873978bfa53216683bc0528fefd9
  			_searchQuery = query;
  			_searchQueryFrom = fromPeer;
  			_searchQueryTags = inTags;
-@@ -3228,6 +3257,7 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
+@@ -3267,6 +3296,7 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
  			_searchQueryCommunity = community;
  			_searchQueryFilter = filter;
  			_searchQueryFromArchive = fromArchive;
@@ -542,7 +542,7 @@ index 5b9ffe77bfb192c91d49ea8018b0f08550b45ab9..1093873978bfa53216683bc0528fefd9
  			process->nextRate = 0;
  			process->full = false;
  			_migratedProcess.full = false;
-@@ -3241,7 +3271,8 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
+@@ -3281,7 +3311,8 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
  		|| _searchQueryTab != tab
  		|| _searchQueryCommunity != community
  		|| _searchQueryFilter != filter
@@ -552,7 +552,7 @@ index 5b9ffe77bfb192c91d49ea8018b0f08550b45ab9..1093873978bfa53216683bc0528fefd9
  		const auto process = currentSearchProcess();
  		_searchQuery = query;
  		_searchQueryFrom = fromPeer;
-@@ -3250,6 +3281,14 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
+@@ -3290,6 +3321,14 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
  		_searchQueryCommunity = community;
  		_searchQueryFilter = filter;
  		_searchQueryFromArchive = fromArchive;
@@ -567,7 +567,7 @@ index 5b9ffe77bfb192c91d49ea8018b0f08550b45ab9..1093873978bfa53216683bc0528fefd9
  		process->nextRate = 0;
  		process->full = false;
  		_migratedProcess.full = false;
-@@ -3262,7 +3301,10 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
+@@ -3303,7 +3342,10 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
  			const auto sublist = _openedForum
  				? nullptr
  				: _searchState.inChat.sublist();
@@ -579,7 +579,7 @@ index 5b9ffe77bfb192c91d49ea8018b0f08550b45ab9..1093873978bfa53216683bc0528fefd9
  			const auto savedPeer = sublist
  				? sublist->sublistPeer().get()
  				: nullptr;
-@@ -3290,12 +3332,12 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
+@@ -3331,12 +3373,12 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
  								Data::ReactionToMTP
  							)),
  						MTP_int(topic ? topic->rootId() : 0),
@@ -594,7 +594,7 @@ index 5b9ffe77bfb192c91d49ea8018b0f08550b45ab9..1093873978bfa53216683bc0528fefd9
  						MTP_int(0), // max_id
  						MTP_int(0), // min_id
  						MTP_long(0)) // hash
-@@ -3311,6 +3353,13 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
+@@ -3352,6 +3394,13 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
  				process->queries.emplace(process->requestId, _searchQuery);
  				return process->requestId;
  			});
@@ -608,7 +608,7 @@ index 5b9ffe77bfb192c91d49ea8018b0f08550b45ab9..1093873978bfa53216683bc0528fefd9
  		} else if (_searchState.tab == ChatSearchTab::PublicPosts) {
  			requestPublicPosts(true);
  		} else {
-@@ -3483,6 +3532,13 @@ void Widget::searchMore() {
+@@ -3524,6 +3573,13 @@ void Widget::searchMore() {
  		return;
  	} else if (!process->full) {
  		if (const auto peer = searchInPeer()) {
@@ -622,7 +622,7 @@ index 5b9ffe77bfb192c91d49ea8018b0f08550b45ab9..1093873978bfa53216683bc0528fefd9
  			auto &histories = session().data().histories();
  			const auto topic = searchInTopic();
  			const auto type = Data::Histories::RequestType::History;
-@@ -3490,7 +3546,10 @@ void Widget::searchMore() {
+@@ -3531,7 +3587,10 @@ void Widget::searchMore() {
  			const auto sublist = _openedForum
  				? nullptr
  				: _searchState.inChat.sublist();
@@ -634,7 +634,7 @@ index 5b9ffe77bfb192c91d49ea8018b0f08550b45ab9..1093873978bfa53216683bc0528fefd9
  			const auto savedPeer = sublist
  				? sublist->sublistPeer().get()
  				: nullptr;
-@@ -3520,12 +3579,12 @@ void Widget::searchMore() {
+@@ -3561,12 +3620,12 @@ void Widget::searchMore() {
  								Data::ReactionToMTP
  							)),
  						MTP_int(topic ? topic->rootId() : 0),
@@ -649,7 +649,7 @@ index 5b9ffe77bfb192c91d49ea8018b0f08550b45ab9..1093873978bfa53216683bc0528fefd9
  						MTP_int(0), // max_id
  						MTP_int(0), // min_id
  						MTP_long(0)) // hash
-@@ -3555,6 +3614,16 @@ void Widget::searchMore() {
+@@ -3597,6 +3656,16 @@ void Widget::searchMore() {
  			requestMessages(false);
  		}
  	} else if (_searchInMigrated && !_migratedProcess.full) {
@@ -666,7 +666,7 @@ index 5b9ffe77bfb192c91d49ea8018b0f08550b45ab9..1093873978bfa53216683bc0528fefd9
  		auto &histories = session().data().histories();
  		const auto type = Data::Histories::RequestType::History;
  		const auto history = _searchInMigrated;
-@@ -3564,7 +3633,7 @@ void Widget::searchMore() {
+@@ -3606,7 +3675,7 @@ void Widget::searchMore() {
  				.migrated = true,
  				.start = !_migratedProcess.lastId,
  			};
@@ -675,7 +675,7 @@ index 5b9ffe77bfb192c91d49ea8018b0f08550b45ab9..1093873978bfa53216683bc0528fefd9
  				? MTP_flags(MTPmessages_Search::Flag::f_from_id)
  				: MTP_flags(0);
  			_migratedProcess.requestId = session().api().request(
-@@ -3572,18 +3641,16 @@ void Widget::searchMore() {
+@@ -3614,18 +3683,16 @@ void Widget::searchMore() {
  					flags,
  					_searchInMigrated->peer->input(),
  					MTP_string(_searchQuery),
@@ -697,7 +697,7 @@ index 5b9ffe77bfb192c91d49ea8018b0f08550b45ab9..1093873978bfa53216683bc0528fefd9
  					MTP_int(0), // max_id
  					MTP_int(0), // min_id
  					MTP_long(0)) // hash
-@@ -3711,6 +3778,11 @@ void Widget::searchReceived(
+@@ -3754,6 +3821,11 @@ void Widget::searchReceived(
  		const MTPmessages_Messages &result,
  		not_null<SearchProcessState*> process,
  		bool cacheResults) {
@@ -709,7 +709,7 @@ index 5b9ffe77bfb192c91d49ea8018b0f08550b45ab9..1093873978bfa53216683bc0528fefd9
  	const auto state = _inner->state();
  	if (!cacheResults
  		&& (state == WidgetState::Filtered)
-@@ -3737,7 +3809,7 @@ void Widget::searchReceived(
+@@ -3780,7 +3852,7 @@ void Widget::searchReceived(
  			return;
  		}
  	}
@@ -718,7 +718,7 @@ index 5b9ffe77bfb192c91d49ea8018b0f08550b45ab9..1093873978bfa53216683bc0528fefd9
  		? *_singleMessageSearch.lookup(_searchQuery)
  		: nullptr;
  	if (type.start) {
-@@ -3802,11 +3874,28 @@ void Widget::searchReceived(
+@@ -3845,11 +3917,28 @@ void Widget::searchReceived(
  		process->full = true;
  		return std::vector<not_null<HistoryItem*>>();
  	});
@@ -748,7 +748,7 @@ index 5b9ffe77bfb192c91d49ea8018b0f08550b45ab9..1093873978bfa53216683bc0528fefd9
  }
  
  void Widget::peerSearchReceived(Api::PeerSearchResult result) {
-@@ -3833,7 +3922,14 @@ void Widget::searchFailed(
+@@ -3876,7 +3965,14 @@ void Widget::searchFailed(
  		SearchRequestType type,
  		const MTP::Error &error,
  		not_null<SearchProcessState*> process) {
@@ -764,7 +764,7 @@ index 5b9ffe77bfb192c91d49ea8018b0f08550b45ab9..1093873978bfa53216683bc0528fefd9
  		searchApplyEmpty(type, process);
  	} else {
  		process->requestId = 0;
-@@ -4432,7 +4528,8 @@ bool Widget::applySearchState(SearchState state) {
+@@ -4476,7 +4572,8 @@ bool Widget::applySearchState(SearchState state) {
  
  	const auto searchCleared = state.query.isEmpty()
  		&& !state.fromPeer
@@ -774,7 +774,7 @@ index 5b9ffe77bfb192c91d49ea8018b0f08550b45ab9..1093873978bfa53216683bc0528fefd9
  	if (searchCleared
  		|| inChatChanged
  		|| communityChanged
-@@ -4510,6 +4607,7 @@ void Widget::clearSearchCache(bool clearPosts) {
+@@ -4554,6 +4651,7 @@ void Widget::clearSearchCache(bool clearPosts) {
  	_searchQuery = QString();
  	_searchQueryFrom = nullptr;
  	_searchQueryTags.clear();
@@ -782,7 +782,7 @@ index 5b9ffe77bfb192c91d49ea8018b0f08550b45ab9..1093873978bfa53216683bc0528fefd9
  	if (clearPosts) {
  		_postsProcess.cache.clear();
  		const auto queries = base::take(_postsProcess.queries);
-@@ -4726,6 +4824,7 @@ void Widget::updateSearchFromVisibility(bool fast) {
+@@ -4770,6 +4868,7 @@ void Widget::updateSearchFromVisibility(bool fast) {
  		}
  		_search->setAdditionalMargins(additional);
  	}
@@ -790,7 +790,7 @@ index 5b9ffe77bfb192c91d49ea8018b0f08550b45ab9..1093873978bfa53216683bc0528fefd9
  	Tele::DialogsRegexState(this, _searchState);
  }
  
-@@ -5144,6 +5243,7 @@ void Widget::cancelSearchRequest() {
+@@ -5198,6 +5297,7 @@ void Widget::cancelSearchRequest() {
  	session().api().request(base::take(_postsProcess.requestId)).cancel();
  	session().data().histories().cancelRequest(
  		base::take(_historiesRequest));
@@ -798,7 +798,7 @@ index 5b9ffe77bfb192c91d49ea8018b0f08550b45ab9..1093873978bfa53216683bc0528fefd9
  }
  
  PeerData *Widget::searchInPeer() const {
-@@ -5232,6 +5332,7 @@ bool Widget::cancelSearch(CancelSearchOptions options) {
+@@ -5286,6 +5386,7 @@ bool Widget::cancelSearch(CancelSearchOptions options) {
  		}
  	}
  	cancelSearchRequest();

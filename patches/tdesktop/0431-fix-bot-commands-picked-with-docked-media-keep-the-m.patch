@@ -15,7 +15,7 @@ Subject: [PATCH] fix: bot commands picked with docked media keep the media
  8 files changed, 70 insertions(+)
 
 diff --git a/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp b/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp
-index 3d6ec902ac38dc7a87878819dc3c59163fe96547..14f399ca997010239d75c05c354247a2aa976fa8 100644
+index addfed7465cc04784a7a8a277c1fdc5b01edec58..f520ff374603c938fb87e5cdbc01c0434005001e 100644
 --- a/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp
 +++ b/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp
 @@ -2159,6 +2159,7 @@ void InitFieldAutocomplete(
@@ -33,11 +33,11 @@ index 3d6ec902ac38dc7a87878819dc3c59163fe96547..14f399ca997010239d75c05c354247a2
 +			if (sendComposedCommand && sendComposedCommand(data.command)) {
 +				return;
 +			}
- 			sendCommand(data.command);
- 			setText(
- 				field->getTextWithTagsPart(field->textCursor().position()));
+ 			if (!sendCommand(data.command)) {
+ 				return;
+ 			}
 diff --git a/Telegram/SourceFiles/chat_helpers/field_autocomplete.h b/Telegram/SourceFiles/chat_helpers/field_autocomplete.h
-index f4ffff0d1f55a0afa254a24d4719df63a1f6463e..378640728b8f5186c398c5ce7b882baa083b3a85 100644
+index 278c6ff2e6c800b355f521c9254c0c23c94b27de..e38e63714779a8b872fca54b9966c39d177843b9 100644
 --- a/Telegram/SourceFiles/chat_helpers/field_autocomplete.h
 +++ b/Telegram/SourceFiles/chat_helpers/field_autocomplete.h
 @@ -220,6 +220,7 @@ struct FieldAutocompleteDescriptor {
@@ -45,14 +45,14 @@ index f4ffff0d1f55a0afa254a24d4719df63a1f6463e..378640728b8f5186c398c5ce7b882baa
  	Fn<void(FileChosen&&)> stickerChosen;
  	Fn<void(TextWithTags)> setText;
 +	Fn<bool(QString)> sendComposedCommand;
- 	Fn<void(QString)> sendBotCommand;
+ 	Fn<bool(QString)> sendBotCommand;
  	Fn<void(QString)> processShortcut;
  	Fn<bool(int)> moderateKeyActivateCallback;
 diff --git a/Telegram/SourceFiles/history/history_widget.cpp b/Telegram/SourceFiles/history/history_widget.cpp
-index fb58b419df8167e6e3e531f4d5d79ed38df657e9..c43f0b4b7d0f54f8cc45ccffbe9beb5f0a0aa0ff 100644
+index 1116ce7bba5bf17d287663d469db5b80a0091d6a..b34a788f90cb3f7732b24fc3778c950d8df10651 100644
 --- a/Telegram/SourceFiles/history/history_widget.cpp
 +++ b/Telegram/SourceFiles/history/history_widget.cpp
-@@ -2411,6 +2411,12 @@ void HistoryWidget::initFieldAutocomplete() {
+@@ -2431,6 +2431,12 @@ void HistoryWidget::initFieldAutocomplete() {
  			fileChosen(std::move(data));
  		},
  		.setText = [=](TextWithTags text) { if (_peer) setFieldText(text); },
@@ -66,10 +66,10 @@ index fb58b419df8167e6e3e531f4d5d79ed38df657e9..c43f0b4b7d0f54f8cc45ccffbe9beb5f
  			if (_peer) {
  				sendBotCommand({ _peer, command, FullMsgId(), replyTo() });
 diff --git a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
-index 7425152e865525a01eb4ae9a6ed4863612bd9261..e8354cb022fde3c2cf419d306af445aea8395c8e 100644
+index 8e789264104adefb1f038a24ea9451fc8d003f35..1738a1a71155acab1a85a8fd1685b1b23f306b4a 100644
 --- a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
 +++ b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
-@@ -3756,6 +3756,12 @@ void ComposeControls::initFieldAutocomplete() {
+@@ -3805,6 +3805,12 @@ void ComposeControls::initFieldAutocomplete() {
  			_fileChosen.fire(std::move(data));
  		},
  		.setText = [=](TextWithTags text) { setText(text); },
@@ -80,8 +80,8 @@ index 7425152e865525a01eb4ae9a6ed4863612bd9261..e8354cb022fde3c2cf419d306af445ae
 +				[=] { _sendCustomRequests.fire({}); });
 +		},
  		.sendBotCommand = [=](QString command) {
- 			_sendCommandRequests.fire_copy(command);
- 		},
+ 			if (showEphemeralScheduleError(command)) {
+ 				return false;
 diff --git a/Telegram/SourceFiles/tele/tele_docked_media.cpp b/Telegram/SourceFiles/tele/tele_docked_media.cpp
 index b3a1f0542682f36d2699cf3562c0ca3e57fff52a..86b33486cded81c7b851ecb1706c916062e1d204 100644
 --- a/Telegram/SourceFiles/tele/tele_docked_media.cpp

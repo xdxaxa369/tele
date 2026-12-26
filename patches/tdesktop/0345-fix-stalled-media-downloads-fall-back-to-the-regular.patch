@@ -10,18 +10,18 @@ Subject: [PATCH] fix: stalled media downloads fall back to the regular
  2 files changed, 21 insertions(+), 1 deletion(-)
 
 diff --git a/Telegram/SourceFiles/mtproto/session_private.cpp b/Telegram/SourceFiles/mtproto/session_private.cpp
-index 2345689080b07254c04acb31dc87b62804236fdf..871733f80bb01c7c7265601420002de5b13d8f6b 100644
+index 12e8d848214b547bf28a7b3fa5357601b83dba7c..9d2d470086cf3188b97170f0bb95708d9dfb4875 100644
 --- a/Telegram/SourceFiles/mtproto/session_private.cpp
 +++ b/Telegram/SourceFiles/mtproto/session_private.cpp
-@@ -34,6 +34,7 @@ constexpr auto kIntSize = static_cast<int>(sizeof(mtpPrime));
- constexpr auto kWaitForBetterTimeout = crl::time(2000);
- constexpr auto kMinConnectedTimeout = crl::time(1000);
+@@ -37,6 +37,7 @@ constexpr auto kMinConnectedTimeout = crl::time(1000);
  constexpr auto kMaxConnectedTimeout = crl::time(8000);
+ constexpr auto kOutageRetryInterval = crl::time(4000);
+ constexpr auto kCheckConnectionTimeout = crl::time(1000);
 +constexpr auto kMediaConnectTimeoutsBeforeFallback = 2;
  constexpr auto kMinReceiveTimeout = crl::time(4000);
  constexpr auto kMaxReceiveTimeout = crl::time(64000);
  constexpr auto kMarkConnectionOldTimeout = crl::time(192000);
-@@ -468,7 +469,11 @@ uint32 SessionPrivate::nextRequestSeqNumber(bool needAck) {
+@@ -492,7 +493,11 @@ uint32 SessionPrivate::nextRequestSeqNumber(bool needAck) {
  }
  
  bool SessionPrivate::realDcTypeChanged() {
@@ -34,7 +34,7 @@ index 2345689080b07254c04acb31dc87b62804236fdf..871733f80bb01c7c7265601420002de5
  	if (_realDcType == now) {
  		return false;
  	}
-@@ -1296,6 +1301,17 @@ void SessionPrivate::waitConnectedFailed() {
+@@ -1370,6 +1375,17 @@ void SessionPrivate::waitConnectedFailed() {
  	}
  
  	connectingTimedOut();
@@ -52,21 +52,21 @@ index 2345689080b07254c04acb31dc87b62804236fdf..871733f80bb01c7c7265601420002de5
  
  	DEBUG_LOG(("MTP Info: immediate restart!"));
  	InvokeQueued(this, [=] { connectToServer(); });
-@@ -2475,6 +2491,9 @@ void SessionPrivate::onConnected(
+@@ -2563,6 +2579,9 @@ void SessionPrivate::onConnected(
  		return restart();
  	}
  
 +	if (_currentDcType == DcType::MediaCluster) {
 +		_mediaConnectTimeouts = 0;
 +	}
- 	_waitForConnected = kMinConnectedTimeout;
- 	_waitForConnectedTimer.cancel();
- 
+ 	auto learned = crl::time(0);
+ 	if (const auto started = base::take(_attemptStartedAt)) {
+ 		const auto ms = crl::now() - started;
 diff --git a/Telegram/SourceFiles/mtproto/session_private.h b/Telegram/SourceFiles/mtproto/session_private.h
-index 7be8efe3d3c0f4227d5a60e1aeb39c5230825b9a..8e690fbf2f626074a67d0af8ef914b378eff41f2 100644
+index d4395bebdaf42c62d1c16abfe5e0593d7dfc0938..85e3e47fa1e63b3ef2e7e63416ea1a92964dae45 100644
 --- a/Telegram/SourceFiles/mtproto/session_private.h
 +++ b/Telegram/SourceFiles/mtproto/session_private.h
-@@ -194,6 +194,7 @@ private:
+@@ -197,6 +197,7 @@ private:
  	const ShiftedDcId _shiftedDcId = 0;
  	DcType _realDcType = DcType();
  	DcType _currentDcType = DcType();

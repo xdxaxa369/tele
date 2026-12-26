@@ -1,12 +1,11 @@
-QT 7.5.3.6
+QT 7.5.4.1
 
-Based on Telegram Desktop 7.5.3 and Tele 33.
+Based on Telegram Desktop 7.5.4 and Tele 33.
 
-- **Outgoing translation** — Right-click Send and choose **Translate**. QT remembers the language for that chat and account. Forwarded messages stay unchanged. Choose **Stop translating** to switch it off.
-- **Images** — **Translate image** uses your default language and reads Russian screenshots more reliably.
-- **Encrypted files** — Open attachments in memory and save them only when you choose.
-- **Tor** — Media downloads have more time to connect.
+- Select chats with Telegram’s new controls or keep using Alt+click with **Select several chats** enabled.
+- Docked attachments keep their reply, and rich messages sent from drafts and shortcuts include a preview.
+- Local folders no longer count toward the server limit when moving selected chats.
 
-On Windows, run **QT → Privacy → Language packs → Set up** again with Python 3.12 for English and Russian image recognition. Setup downloads files outside QT’s proxy. Your existing language packs stay installed.
+To update, open **Settings → QT → Updates → Check for updates**.
 
-Extract the Windows ZIP and open **QT.exe**. QT signs its update manifest. Windows may show an unknown publisher because the executable has no Authenticode signature.
+On Windows, extract the ZIP and open `QT.exe`. QT signs its update manifest. Windows may show an unknown publisher because the executable has no Authenticode signature.

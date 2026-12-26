@@ -13,13 +13,12 @@ Subject: [PATCH] fix: keep passive chat activity private in ghost mode
  Telegram/SourceFiles/data/data_replies_list.h |  2 +
  .../SourceFiles/data/data_saved_sublist.cpp   |  6 ++-
  .../SourceFiles/data/data_saved_sublist.h     |  1 +
- Telegram/SourceFiles/data/data_stories.cpp    | 21 +++++++--
- Telegram/SourceFiles/data/data_stories.h      |  2 +-
+ Telegram/SourceFiles/data/data_stories.cpp    | 17 ++++++-
  .../history_view_read_metrics_tracker.cpp     | 11 ++++-
  .../tele/secret/secret_manager.cpp            |  8 ++--
  Telegram/SourceFiles/tele/tele_ghost.cpp      | 47 ++++++++++++++++++-
  Telegram/SourceFiles/tele/tele_ghost.h        |  9 +++-
- 15 files changed, 157 insertions(+), 27 deletions(-)
+ 14 files changed, 154 insertions(+), 24 deletions(-)
 
 diff --git a/Telegram/SourceFiles/api/api_read_metrics.cpp b/Telegram/SourceFiles/api/api_read_metrics.cpp
 index eb8b05ac0260c4fdadea853246615ef9a47a7c6c..cb6ec14b60f935f099fe2d414e432829cb6dcbb3 100644
@@ -212,7 +211,7 @@ index 6adfafba7f93026dfaa87d6eee8fd947fed77224..49e2254f6f4b5825b60a92704b6e06b9
  	}
  	const auto tillId = state.sentReadTill = base::take(state.willReadTill);
 diff --git a/Telegram/SourceFiles/data/data_replies_list.cpp b/Telegram/SourceFiles/data/data_replies_list.cpp
-index 781e9192dc6da5884f9c7c88d091f735eb2ecc21..01fd12f97783be45f8721a0de0852ab6abbf9cc1 100644
+index edfdf3f65bd3f58400eb5e15687fb0cfc15dd8c1..1046424a4f9f411aea1475533bd04f583c6dbafe 100644
 --- a/Telegram/SourceFiles/data/data_replies_list.cpp
 +++ b/Telegram/SourceFiles/data/data_replies_list.cpp
 @@ -74,6 +74,10 @@ RepliesList::RepliesList(
@@ -280,10 +279,10 @@ index 781e9192dc6da5884f9c7c88d091f735eb2ecc21..01fd12f97783be45f8721a0de0852ab6
  		requestUnreadCount();
  	}
 diff --git a/Telegram/SourceFiles/data/data_replies_list.h b/Telegram/SourceFiles/data/data_replies_list.h
-index d0f2d4c68111695f89d77029768d735289bee46c..63ab63aaf3805e4ae903b494b6080590470f06cd 100644
+index e961fcd6270ea822994398cb8ac3f638dad40a70..c38beab84e2a0899e76997eec6f547bb79c8a6fe 100644
 --- a/Telegram/SourceFiles/data/data_replies_list.h
 +++ b/Telegram/SourceFiles/data/data_replies_list.h
-@@ -120,6 +120,8 @@ private:
+@@ -121,6 +121,8 @@ private:
  	std::optional<MsgId> _loadingAround;
  	rpl::variable<std::optional<int>> _unreadCount;
  	MsgId _inboxReadTillId = 0;
@@ -332,10 +331,10 @@ index fa95cd86dcf26b8260fd4caebfd0879def14f96a..7441904f152dbc99ae6ac2e4b8f994eb
  	Flags _flags;
  
 diff --git a/Telegram/SourceFiles/data/data_stories.cpp b/Telegram/SourceFiles/data/data_stories.cpp
-index cc904a6420bc7a07e705dd3d55f89411d69ab6ed..4ef64dbf248cef4d026670330a9106985fd180b6 100644
+index 594cbff405d825a704253e6d0017dc4745ffafbb..43e34b4ae5f061da1604086e7d26263cbd079d04 100644
 --- a/Telegram/SourceFiles/data/data_stories.cpp
 +++ b/Telegram/SourceFiles/data/data_stories.cpp
-@@ -1280,6 +1280,8 @@ void Stories::markAsRead(FullStoryId id, bool viewed) {
+@@ -1296,6 +1296,8 @@ void Stories::markAsRead(FullStoryId id, bool viewed) {
  		}
  	}
  	if (invisible) {
@@ -343,23 +342,21 @@ index cc904a6420bc7a07e705dd3d55f89411d69ab6ed..4ef64dbf248cef4d026670330a910698
 +		_incrementViewsPending.remove(id.peer);
  		Tele::RememberStoryRead(&_owner->session(), id);
  	}
- 	if (!bumpReadTill(id.peer, id.story) || invisible) {
-@@ -1288,7 +1290,8 @@ void Stories::markAsRead(FullStoryId id, bool viewed) {
+ 	if (!bumpReadTill(id.peer, id.story)
+@@ -1306,7 +1308,8 @@ void Stories::markAsRead(FullStoryId id, bool viewed) {
  	if (!_markReadPending.contains(id.peer)) {
  		sendMarkAsReadRequests();
  	}
--	_markReadPending.emplace(id.peer);
+-	_markReadPending[id.peer] = id.story;
 +	auto &till = _markReadPending[id.peer];
 +	till = std::max(till, id.story);
  	_markReadTimer.callOnce(kMarkAsReadDelay);
  }
  
-@@ -1478,14 +1481,18 @@ void Stories::checkQuitPreventFinished() {
- void Stories::sendMarkAsReadRequests() {
+@@ -1500,6 +1503,10 @@ void Stories::sendMarkAsReadRequests() {
  	_markReadTimer.cancel();
  	for (auto i = begin(_markReadPending); i != end(_markReadPending);) {
--		const auto peerId = *i;
-+		const auto peerId = i->first;
+ 		const auto [peerId, tillId] = *i;
 +		if (Tele::InvisibleStories(_owner->peer(peerId))) {
 +			i = _markReadPending.erase(i);
 +			continue;
@@ -367,15 +364,7 @@ index cc904a6420bc7a07e705dd3d55f89411d69ab6ed..4ef64dbf248cef4d026670330a910698
  		if (_markReadRequests.contains(peerId)) {
  			++i;
  			continue;
- 		}
- 		const auto j = _all.find(peerId);
- 		if (j != end(_all)) {
--			sendMarkAsReadRequest(j->second.peer, j->second.readTill);
-+			sendMarkAsReadRequest(j->second.peer, i->second);
- 		}
- 		i = _markReadPending.erase(i);
- 	}
-@@ -1500,7 +1507,13 @@ void Stories::sendIncrementViewsRequests() {
+@@ -1518,7 +1525,13 @@ void Stories::sendIncrementViewsRequests() {
  		QVector<MTPint> ids;
  	};
  	auto prepared = std::vector<Prepared>();
@@ -390,19 +379,6 @@ index cc904a6420bc7a07e705dd3d55f89411d69ab6ed..4ef64dbf248cef4d026670330a910698
  		if (_incrementViewsRequests.contains(peer)) {
  			continue;
  		}
-diff --git a/Telegram/SourceFiles/data/data_stories.h b/Telegram/SourceFiles/data/data_stories.h
-index e9f1aafd15bbe2fcef7d974b666898c6cdd00c59..82cf5778206a7c99633f66a73ab8f755767da48d 100644
---- a/Telegram/SourceFiles/data/data_stories.h
-+++ b/Telegram/SourceFiles/data/data_stories.h
-@@ -452,7 +452,7 @@ private:
- 	std::unordered_map<PeerId, Albums> _albums;
- 	rpl::event_stream<StoryAlbumIdsKey> _albumIdsChanged;
- 
--	base::flat_set<PeerId> _markReadPending;
-+	base::flat_map<PeerId, StoryId> _markReadPending;
- 	base::Timer _markReadTimer;
- 	base::flat_set<PeerId> _markReadRequests;
- 	base::flat_map<
 diff --git a/Telegram/SourceFiles/history/view/history_view_read_metrics_tracker.cpp b/Telegram/SourceFiles/history/view/history_view_read_metrics_tracker.cpp
 index 4c035ad1ce3d7badc37d834700de43b8a228b0c5..fea4acf0824c0b3c0ab0c0422282cb2fecd63e14 100644
 --- a/Telegram/SourceFiles/history/view/history_view_read_metrics_tracker.cpp

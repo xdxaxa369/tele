@@ -6,8 +6,8 @@ Subject: [PATCH] fix: guard restored accounts and sign in windows during
 
 ---
  Telegram/SourceFiles/core/launcher.cpp        |  1 +
- .../suggestion_unreviewed_auth.cpp            |  8 ++++++-
- Telegram/SourceFiles/intro/intro_qr.cpp       | 14 ++++++++---
+ .../suggestion_unreviewed_auth.cpp            |  1 +
+ Telegram/SourceFiles/intro/intro_qr.cpp       |  5 ++++
  Telegram/SourceFiles/main/main_domain.cpp     | 23 ++++++++++---------
  Telegram/SourceFiles/menu/menu_dock.cpp       |  5 ++--
  .../tele/scripting/tele_script_hooks.cpp      |  2 ++
@@ -18,14 +18,14 @@ Subject: [PATCH] fix: guard restored accounts and sign in windows during
  Telegram/SourceFiles/tele/tele_tray_menu.h    |  5 ++++
  Telegram/SourceFiles/tray_accounts_menu.cpp   |  3 ++-
  Telegram/SourceFiles/window/main_window.cpp   |  2 +-
- .../window/window_saved_windows.cpp           |  9 ++++++++
- 14 files changed, 78 insertions(+), 22 deletions(-)
+ .../window/window_saved_windows.cpp           |  5 +++-
+ 14 files changed, 61 insertions(+), 19 deletions(-)
 
 diff --git a/Telegram/SourceFiles/core/launcher.cpp b/Telegram/SourceFiles/core/launcher.cpp
-index e9946af96413f05fdd8e6d598006d825d177515f..2e31874d538ddc32bb9f20fff8be1c664fed065e 100644
+index fc5c8e4876e27a4bbacfe4c7117e3a44bdf67e86..47623f33495eebbf65986c4a79b3e6053fdc3bbd 100644
 --- a/Telegram/SourceFiles/core/launcher.cpp
 +++ b/Telegram/SourceFiles/core/launcher.cpp
-@@ -614,6 +614,7 @@ void Launcher::processArguments() {
+@@ -618,6 +618,7 @@ void Launcher::processArguments() {
  		{ "-noteleserver"   , KeyFormat::NoValues },
  		{ "-noteleupdate"   , KeyFormat::NoValues },
  		{ "-teleoffline"    , KeyFormat::NoValues },
@@ -34,7 +34,7 @@ index e9946af96413f05fdd8e6d598006d825d177515f..2e31874d538ddc32bb9f20fff8be1c66
  		{ "-startintray"    , KeyFormat::NoValues },
  		{ "-quit"           , KeyFormat::NoValues },
 diff --git a/Telegram/SourceFiles/dialogs/suggestions/suggestion_unreviewed_auth.cpp b/Telegram/SourceFiles/dialogs/suggestions/suggestion_unreviewed_auth.cpp
-index 177e27ac98198f69d0a6a36b2f931df612b216af..76b5fc77252a3909f9a38833245586e928f1ff95 100644
+index 6c8f7414c3e9824300f136e315afa753dd545f66..ac294930c88eec5d6540423666a8c9f312226f9f 100644
 --- a/Telegram/SourceFiles/dialogs/suggestions/suggestion_unreviewed_auth.cpp
 +++ b/Telegram/SourceFiles/dialogs/suggestions/suggestion_unreviewed_auth.cpp
 @@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
@@ -45,25 +45,8 @@ index 177e27ac98198f69d0a6a36b2f931df612b216af..76b5fc77252a3909f9a38833245586e9
  #include "boxes/unconfirmed_auth_denied_box.h"
  #include "core/click_handler_types.h"
  #include "data/business/data_business_chatbots.h"
-@@ -105,10 +106,15 @@ void ShowAuthToast(
- 			text.append(u"\n\n"_q).append(
- 				tr::lng_unconfirmed_auth_review_failed(tr::now));
- 		}
-+		const auto weak = base::make_weak(findController());
- 		auto filter = [=](
- 				ClickHandlerPtr handler,
- 				Qt::MouseButton button) {
--			return OpenAuthSettings(session, findController, handler);
-+			const auto controller = weak.get();
-+			if (!controller || &controller->session() != session) return false;
-+			return OpenAuthSettings(session, [=] {
-+				return not_null{ controller };
-+			}, handler);
- 		};
- 		Ui::Toast::Show(parent->window(), Ui::Toast::Config{
- 			.title = ((bot || mixed) && list.size() > 1)
 diff --git a/Telegram/SourceFiles/intro/intro_qr.cpp b/Telegram/SourceFiles/intro/intro_qr.cpp
-index 124086feca2e72cce2cf6db00f099d03d8852cd0..5170bf6d12d2c63c56c244b2b9464726a15f1658 100644
+index 1dc808059ede4e9765bb008503ea6d780125555c..5170bf6d12d2c63c56c244b2b9464726a15f1658 100644
 --- a/Telegram/SourceFiles/intro/intro_qr.cpp
 +++ b/Telegram/SourceFiles/intro/intro_qr.cpp
 @@ -29,6 +29,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
@@ -75,24 +58,15 @@ index 124086feca2e72cce2cf6db00f099d03d8852cd0..5170bf6d12d2c63c56c244b2b9464726
  #include "styles/style_intro.h"
  
  namespace Intro {
-@@ -218,9 +220,13 @@ QrWidget::QrWidget(
- 	}, lifetime());
- 
- 	setupControls();
--	account->mtp().mainDcIdValue(
--	) | rpl::on_next([=] {
--		api().request(base::take(_requestId)).cancel();
-+	account->mtpMainSessionValue(
-+	) | rpl::on_next([=](not_null<MTP::Instance*> instance) {
-+		cancelled();
-+		if (&api().instance() != instance) {
-+			apiClear();
+@@ -223,6 +225,7 @@ QrWidget::QrWidget(
+ 		cancelled();
+ 		if (&api().instance() != instance) {
+ 			apiClear();
 +			_passkeyLoginData = std::nullopt;
-+		}
+ 		}
  		refreshCode();
  	}, lifetime());
- 
-@@ -395,8 +401,10 @@ void QrWidget::setupPasskeyLink() {
+@@ -398,8 +401,10 @@ void QrWidget::setupPasskeyLink() {
  		const auto attempt = [=](
  				const ::Data::Passkey::LoginData &loginData) {
  			const auto initialDc = _passkeyLoginDc;
@@ -104,10 +78,10 @@ index 124086feca2e72cce2cf6db00f099d03d8852cd0..5170bf6d12d2c63c56c244b2b9464726
  					using Error = Platform::WebAuthn::Error;
  					if (result.error == Error::UnsignedBuild) {
 diff --git a/Telegram/SourceFiles/main/main_domain.cpp b/Telegram/SourceFiles/main/main_domain.cpp
-index 800e6b37da4dca7b02a144ad80c096cd4b247780..73d7fc92c42ecabd1e00e8d7a51b6331337748aa 100644
+index 77d76a2e5dbf85697324e2086e9be4003c99cea2..a59c5b4591bc560463fb85401bd78616bb148860 100644
 --- a/Telegram/SourceFiles/main/main_domain.cpp
 +++ b/Telegram/SourceFiles/main/main_domain.cpp
-@@ -78,7 +78,7 @@ Wallet::VaultRuntime &Domain::walletKeyring() {
+@@ -79,7 +79,7 @@ Wallet::VaultRuntime &Domain::walletKeyring() {
  }
  
  bool Domain::started() const {
@@ -116,7 +90,7 @@ index 800e6b37da4dca7b02a144ad80c096cd4b247780..73d7fc92c42ecabd1e00e8d7a51b6331
  }
  
  Storage::StartResult Domain::start(const QByteArray &passcode) {
-@@ -87,7 +87,7 @@ Storage::StartResult Domain::start(const QByteArray &passcode) {
+@@ -88,7 +88,7 @@ Storage::StartResult Domain::start(const QByteArray &passcode) {
  
  Storage::StartResult Domain::startWith(
  		Storage::PasscodeDerivation derived) {
@@ -125,7 +99,7 @@ index 800e6b37da4dca7b02a144ad80c096cd4b247780..73d7fc92c42ecabd1e00e8d7a51b6331
  
  	const auto result = _local->start(std::move(derived));
  	if (result == Storage::StartResult::Success) {
-@@ -95,7 +95,7 @@ Storage::StartResult Domain::startWith(
+@@ -96,7 +96,7 @@ Storage::StartResult Domain::startWith(
  		Wallet::DropUnusedPasscode();
  		crl::on_main(&Core::App(), [=] { suggestExportIfNeeded(); });
  	} else {
@@ -134,7 +108,7 @@ index 800e6b37da4dca7b02a144ad80c096cd4b247780..73d7fc92c42ecabd1e00e8d7a51b6331
  	}
  	return result;
  }
-@@ -136,7 +136,7 @@ void Domain::finish() {
+@@ -137,7 +137,7 @@ void Domain::finish() {
  }
  
  void Domain::suggestExportIfNeeded() {
@@ -143,7 +117,7 @@ index 800e6b37da4dca7b02a144ad80c096cd4b247780..73d7fc92c42ecabd1e00e8d7a51b6331
  
  	for (const auto &[index, account] : _accounts) {
  		if (const auto session = account->maybeSession()) {
-@@ -189,7 +189,7 @@ bool Domain::finishPasscodeClearAfterReset() {
+@@ -190,7 +190,7 @@ bool Domain::finishPasscodeClearAfterReset() {
  }
  
  void Domain::activateAfterStarting() {
@@ -152,7 +126,7 @@ index 800e6b37da4dca7b02a144ad80c096cd4b247780..73d7fc92c42ecabd1e00e8d7a51b6331
  
  	auto toActivate = _accounts.front().account.get();
  	for (const auto &[index, account] : _accounts) {
-@@ -294,9 +294,8 @@ rpl::producer<Session*> Domain::activeSessionChanges() const {
+@@ -295,9 +295,8 @@ rpl::producer<Session*> Domain::activeSessionChanges() const {
  }
  
  rpl::producer<Session*> Domain::activeSessionValue() const {
@@ -164,7 +138,7 @@ index 800e6b37da4dca7b02a144ad80c096cd4b247780..73d7fc92c42ecabd1e00e8d7a51b6331
  	return rpl::single(current) | rpl::then(_activeSessions.events());
  }
  
-@@ -493,6 +492,7 @@ bool Domain::removePasscodeIfEmpty() {
+@@ -497,6 +496,7 @@ bool Domain::removePasscodeIfEmpty() {
  
  bool Domain::passcodeRemovalAuthorized() const {
  	return (_accounts.size() == 1)
@@ -172,7 +146,7 @@ index 800e6b37da4dca7b02a144ad80c096cd4b247780..73d7fc92c42ecabd1e00e8d7a51b6331
  		&& !_active.current()->sessionExists()
  		&& _local->hasPasscode();
  }
-@@ -523,7 +523,7 @@ void Domain::reportFailedPasscodeClear() {
+@@ -527,7 +527,7 @@ void Domain::reportFailedPasscodeClear() {
  }
  
  void Domain::removeRedundantAccounts() {
@@ -181,7 +155,7 @@ index 800e6b37da4dca7b02a144ad80c096cd4b247780..73d7fc92c42ecabd1e00e8d7a51b6331
  
  	for (const auto &one : _accounts) {
  		if (one.account->destroyingSession()) {
-@@ -540,7 +540,8 @@ void Domain::removeRedundantAccounts() {
+@@ -544,7 +544,8 @@ void Domain::removeRedundantAccounts() {
  
  	const auto was = _accounts.size();
  	for (auto i = _accounts.begin(); i != _accounts.end();) {
@@ -191,7 +165,7 @@ index 800e6b37da4dca7b02a144ad80c096cd4b247780..73d7fc92c42ecabd1e00e8d7a51b6331
  			|| i->account->sessionExists()) {
  			++i;
  			continue;
-@@ -630,7 +631,7 @@ void Domain::scheduleWriteAccounts() {
+@@ -634,7 +635,7 @@ void Domain::scheduleWriteAccounts() {
  	_writeAccountsScheduled = true;
  	crl::on_main(&Core::App(), [=] {
  		_writeAccountsScheduled = false;
@@ -224,7 +198,7 @@ index 9bdf68bf731a29775b5b88081f96e133643b430f..9aac0e1246d6f461cd39a7125cfe7963
  		}
  		menu->addSeparator();
 diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_hooks.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_hooks.cpp
-index 02d1a2fc35313e4069bd5814dc8dbb6d73795cd7..dd76dbc0b4de8229732c16cc0f69d7d548d65a80 100644
+index d44b1d8985f52a45eb1c4fba465581f018a919ea..000e7720cad1f0cd0c6622183ca925de6a94b646 100644
 --- a/Telegram/SourceFiles/tele/scripting/tele_script_hooks.cpp
 +++ b/Telegram/SourceFiles/tele/scripting/tele_script_hooks.cpp
 @@ -3403,12 +3403,14 @@ std::optional<ScriptPageView> ScriptSettingsView(
@@ -379,10 +353,10 @@ index 0fa101d7255b2ecd37aa63d252618e7020f4f7c9..a9c9391a3a2deee935ecd47d1d1f2e05
  	}
  	auto accounts = std::vector<not_null<Main::Account*>>();
 diff --git a/Telegram/SourceFiles/window/main_window.cpp b/Telegram/SourceFiles/window/main_window.cpp
-index 7b62fdab5e805815c5677598ecef455c8449012f..86ec42d91f993bf90c71a711e0d39e5b75cbd1e1 100644
+index 35d690760a616bd376e09c266f068624c3ab66ca..6c5992a17fd1da8758579401073ed122d834c328 100644
 --- a/Telegram/SourceFiles/window/main_window.cpp
 +++ b/Telegram/SourceFiles/window/main_window.cpp
-@@ -998,7 +998,7 @@ void MainWindow::updateTitle() {
+@@ -1000,7 +1000,7 @@ void MainWindow::updateTitle() {
  		return;
  	}
  	if (const auto custom = Tele::WindowTitleText(&controller())) {
@@ -392,7 +366,7 @@ index 7b62fdab5e805815c5677598ecef455c8449012f..86ec42d91f993bf90c71a711e0d39e5b
  	}
  
 diff --git a/Telegram/SourceFiles/window/window_saved_windows.cpp b/Telegram/SourceFiles/window/window_saved_windows.cpp
-index 3fad13ea1745595d402530175d20990fe2992e01..cb21c8d14dc9264254952b42dfae45f914a3fb81 100644
+index bcbbcf9c72b34c647c791bf131f6e9190cd5eb63..f637bd5e2e4212d2ff78f9455af13335fb743d55 100644
 --- a/Telegram/SourceFiles/window/window_saved_windows.cpp
 +++ b/Telegram/SourceFiles/window/window_saved_windows.cpp
 @@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
@@ -403,7 +377,7 @@ index 3fad13ea1745595d402530175d20990fe2992e01..cb21c8d14dc9264254952b42dfae45f9
  
  #include "apiwrap.h"
  #include "base/call_delayed.h"
-@@ -525,6 +526,7 @@ struct SavedWindows::BatchResolve {
+@@ -526,6 +527,7 @@ struct SavedWindows::BatchResolve {
  SavedWindows::SavedWindows(not_null<Core::Application*> app)
  : _app(app)
  , _saveTimer([=] { save(); }) {
@@ -411,7 +385,7 @@ index 3fad13ea1745595d402530175d20990fe2992e01..cb21c8d14dc9264254952b42dfae45f9
  	const auto asked = app->settings().readPref<bool>(kAskedKey, false);
  	if (!asked || app->settings().readPref<bool>(kRestoreKey, false)) {
  		_toRestore = Deserialize(
-@@ -592,6 +594,7 @@ void SavedWindows::writeNow() {
+@@ -593,6 +595,7 @@ void SavedWindows::writeNow() {
  }
  
  void SavedWindows::save() {
@@ -419,23 +393,12 @@ index 3fad13ea1745595d402530175d20990fe2992e01..cb21c8d14dc9264254952b42dfae45f9
  	_app->settings().writePref<QByteArray>(kPrefKey, collect());
  }
  
-@@ -1233,6 +1236,7 @@ void SavedWindows::markUnavailable(std::unique_ptr<Step> step) {
- 	if (Core::Quitting()) {
- 		return;
+@@ -1280,7 +1283,7 @@ void SavedWindows::markUnavailable(std::unique_ptr<Step> step) {
  	}
-+	const auto weak = base::make_weak(step->session);
- 	auto shell = step->shell
- 		? std::move(step->shell)
- 		: std::make_unique<RestoreShell>(
-@@ -1253,6 +1257,11 @@ void SavedWindows::markUnavailable(std::unique_ptr<Step> step) {
- 			}
- 		});
+ 	session->account().sessionChanges(
+ 	) | rpl::on_next([=] {
+-		if (Core::App().domain().started()) {
++		if (!Core::Quitting() && Core::App().domain().started()) {
+ 			raw->close();
+ 		}
  	}, raw->lifetime());
-+	const auto session = weak.get();
-+	if (!session || session->account().maybeSession() != session) return;
-+	session->account().sessionChanges() | rpl::on_next([=] {
-+		if (!Core::Quitting()) raw->close();
-+	}, raw->lifetime());
- 	_deadShells.push_back(std::move(shell));
- }
- 

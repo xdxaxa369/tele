@@ -2,7 +2,15 @@
 
 all 518 patches, newest release first. [features](features.md) groups them by settings page.
 
-### QT (Quantum-Tele) unreleased
+### QT (Quantum-Tele) v7.5.4.1
+
+Based on Telegram Desktop 7.5.4 and Tele 33. Telegram Desktop now includes the export test updates previously carried in patch 449.
+
+| # | what it does | where to toggle |
+|---|---|---|
+| [449](../patches/tdesktop/0449-fix-preserve-replies-on-docked-files-and-local-folde.patch) | preserve replies on docked attachments, rich message summaries and local folder limits when selecting chats | always on |
+
+### QT (Quantum-Tele) v7.5.3.8
 
 **Casual translations** — In **QT → Sending → Translate before sending**, turn on **Casual translations** for conversational English ↔ Russian. It applies only to outgoing translations.
 
@@ -125,7 +133,6 @@ Telegram Desktop 7.5.2 now includes Tele’s fix for wrapped text in tables.
 | [445](../patches/tdesktop/0445-fix-support-mentions-replies-and-forwarding-in-encry.patch) | open mentions, read decrypted reply previews, send stickers and choose how to forward into an encrypted chat | with 435 |
 | [446](../patches/tdesktop/0446-fix-retry-file-parts-on-active-upload-sessions.patch) | retry interrupted file parts using an active upload connection | always on |
 | [448](../patches/tdesktop/0448-fix-keep-disappearing-round-videos-protected-from-sc.patch) | preserve screen protection for disappearing round videos | always on |
-| [449](../patches/tdesktop/0449-fix-adapt-export-test-fixtures-to-telegram-desktop-7.patch) | check message export against the current Telegram message types | always on |
 | [450](../patches/tdesktop/0450-fix-link-native-export-settings-and-editor-tests.patch) | check export and editor behavior with the QT settings used in the desktop client | always on |
 | [451](../patches/tdesktop/0451-fix-preserve-reply-quotes-alongside-native-message-s.patch) | keep reply quotes consistent when showing a message summary | with 345 |
 | [452](../patches/tdesktop/0452-fix-test-bot-invitations-and-branded-export-notices.patch) | check message export against the current Telegram message types | always on |

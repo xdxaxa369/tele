@@ -18,10 +18,10 @@ Subject: [PATCH] feat: regex search in loaded history
  create mode 100644 Telegram/SourceFiles/tele/tele_regex_search.h
 
 diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
-index 77dec581a2a957eb766ca1fbd93a691f92ce35af..d0d225de46e3fd2ccde9c6c7eabb487f8028a3cc 100644
+index 3c5c2a23376caeeab4724fe292a38232823af249..44c4227e1c440cf6f6260386f3d020edcf64dac7 100644
 --- a/Telegram/CMakeLists.txt
 +++ b/Telegram/CMakeLists.txt
-@@ -3146,6 +3146,8 @@ PRIVATE
+@@ -3171,6 +3171,8 @@ PRIVATE
      tele/tele_recent_emoji.h
      tele/tele_reduce_motion.cpp
      tele/tele_reduce_motion.h
@@ -31,10 +31,10 @@ index 77dec581a2a957eb766ca1fbd93a691f92ce35af..d0d225de46e3fd2ccde9c6c7eabb487f
      tele/tele_rich_timestamps.h
      tele/tele_rmb_beside_bubble.cpp
 diff --git a/Telegram/SourceFiles/dialogs/dialogs_widget.cpp b/Telegram/SourceFiles/dialogs/dialogs_widget.cpp
-index 0d30b75d28536785ce20c5d00a1e590129739d06..5b9ffe77bfb192c91d49ea8018b0f08550b45ab9 100644
+index b1877451ecf3e18e4fb5b4a23ed7fe7c64ea0c68..ac32dddc9d597af528a7a7a875d8c7cb915de804 100644
 --- a/Telegram/SourceFiles/dialogs/dialogs_widget.cpp
 +++ b/Telegram/SourceFiles/dialogs/dialogs_widget.cpp
-@@ -102,6 +102,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+@@ -103,6 +103,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
  #include "tele/tele_chats_selection.h"
  #include "tele/tele_communities.h"
  #include "tele/tele_folders.h"
@@ -42,7 +42,7 @@ index 0d30b75d28536785ce20c5d00a1e590129739d06..5b9ffe77bfb192c91d49ea8018b0f085
  #include "tele/tele_updater.h"
  
  #include "styles/style_chat.h"
-@@ -530,6 +531,27 @@ Widget::Widget(
+@@ -541,6 +542,27 @@ Widget::Widget(
  	_chooseFromUser->entity()->setClickedCallback([=] { showSearchFrom(); });
  	_chooseFromUser->entity()->setAccessibleName(
  		tr::lng_search_messages_from(tr::now));
@@ -70,7 +70,7 @@ index 0d30b75d28536785ce20c5d00a1e590129739d06..5b9ffe77bfb192c91d49ea8018b0f085
  	rpl::single(rpl::empty) | rpl::then(
  		session().domain().local().localPasscodeChanged()
  	) | rpl::on_next([=] {
-@@ -931,7 +953,10 @@ void Widget::chosenRow(const ChosenRow &row) {
+@@ -942,7 +964,10 @@ void Widget::chosenRow(const ChosenRow &row) {
  	} else if (const auto topic = row.key.topic()) {
  		auto params = Window::SectionShow(
  			Window::SectionShow::Way::ClearStack);
@@ -82,7 +82,7 @@ index 0d30b75d28536785ce20c5d00a1e590129739d06..5b9ffe77bfb192c91d49ea8018b0f085
  		if (row.newWindow) {
  			controller()->showInNewWindow(
  				Window::SeparateId(topic),
-@@ -1023,7 +1048,10 @@ void Widget::chosenRow(const ChosenRow &row) {
+@@ -1035,7 +1060,10 @@ void Widget::chosenRow(const ChosenRow &row) {
  		) ? ShowAtUnreadMsgId : row.message.fullId.msg;
  		auto params = Window::SectionShow(
  			Window::SectionShow::Way::ClearStack);
@@ -92,9 +92,9 @@ index 0d30b75d28536785ce20c5d00a1e590129739d06..5b9ffe77bfb192c91d49ea8018b0f085
 +			row.message.fullId,
 +			_searchState.query));
  		if (row.newWindow) {
- 			controller()->showInNewWindow(peer, showAtMsgId);
+ 			controller()->showInNewWindow(peer, showAtMsgId, params.highlight);
  			closeSuggestions();
-@@ -3130,6 +3158,9 @@ void Widget::loadMoreBlockedByDate() {
+@@ -3169,6 +3197,9 @@ void Widget::loadMoreBlockedByDate() {
  }
  
  bool Widget::search(bool inCache, SearchRequestDelay delay) {
@@ -104,7 +104,7 @@ index 0d30b75d28536785ce20c5d00a1e590129739d06..5b9ffe77bfb192c91d49ea8018b0f085
  	_processingSearch = true;
  	const auto guard = gsl::finally([&] {
  		_processingSearch = false;
-@@ -3442,6 +3473,9 @@ void Widget::searchTopics() {
+@@ -3483,6 +3514,9 @@ void Widget::searchTopics() {
  }
  
  void Widget::searchMore() {
@@ -114,7 +114,7 @@ index 0d30b75d28536785ce20c5d00a1e590129739d06..5b9ffe77bfb192c91d49ea8018b0f085
  	const auto process = currentSearchProcess();
  	if (process->requestId
  		|| _historiesRequest
-@@ -4692,6 +4726,7 @@ void Widget::updateSearchFromVisibility(bool fast) {
+@@ -4736,6 +4770,7 @@ void Widget::updateSearchFromVisibility(bool fast) {
  		}
  		_search->setAdditionalMargins(additional);
  	}
@@ -122,7 +122,7 @@ index 0d30b75d28536785ce20c5d00a1e590129739d06..5b9ffe77bfb192c91d49ea8018b0f085
  }
  
  void Widget::updateControlsGeometry() {
-@@ -4807,6 +4842,8 @@ void Widget::updateControlsGeometry() {
+@@ -4851,6 +4886,8 @@ void Widget::updateControlsGeometry() {
  	putBottomButton(_updateTelegram);
  	putBottomButton(_downloadBar);
  	putBottomButton(_loadMoreChats);

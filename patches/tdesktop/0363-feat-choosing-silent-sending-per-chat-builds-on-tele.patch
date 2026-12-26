@@ -26,19 +26,19 @@ Subject: [PATCH] feat: choosing silent sending per chat builds on telegram's
  18 files changed, 62 insertions(+), 94 deletions(-)
 
 diff --git a/Telegram/SourceFiles/api/api_common.h b/Telegram/SourceFiles/api/api_common.h
-index 0ac83f9df057cf93c628b4669131bc93659c9ad7..e1a10fb978e12766a714989f977ba0e8bcddfc70 100644
+index 4c53072ecf58bbc0c0901edae0978bdfd1aceb3f..5e6a25f238240fcf96c5095eece6224b84c0feb3 100644
 --- a/Telegram/SourceFiles/api/api_common.h
 +++ b/Telegram/SourceFiles/api/api_common.h
-@@ -39,7 +39,6 @@ struct SendOptions {
- 	bool mediaSpoiler = false;
- 	bool welcomeTemplate = false;
- 	bool fromStickerSet = false;
+@@ -43,7 +43,6 @@ struct SendOptions {
+ 	bool skipAiRewrite = false;
+ 	bool groupEphemeralFileReply = false;
+ 	std::optional<bool> groupEphemeralFileCommand;
 -	bool teleWithSound = false;
  	bool teleMerge = false;
  	bool teleNoMerge = false;
  	crl::time ttlSeconds = 0;
 diff --git a/Telegram/SourceFiles/boxes/music_attach_box.cpp b/Telegram/SourceFiles/boxes/music_attach_box.cpp
-index 078b868d8c71bb773a1d0df77c54784d17bf9023..285f938ca185a9a34f7477c31af0a6f828078ef7 100644
+index e7025fd79aef26b115df225de2b909a47447ad14..aed9bdc76e6a5490242205e115de3b63c995f7f5 100644
 --- a/Telegram/SourceFiles/boxes/music_attach_box.cpp
 +++ b/Telegram/SourceFiles/boxes/music_attach_box.cpp
 @@ -1397,9 +1397,6 @@ void ApplySendOptions(
@@ -52,10 +52,10 @@ index 078b868d8c71bb773a1d0df77c54784d17bf9023..285f938ca185a9a34f7477c31af0a6f8
  		base.handleSupportSwitch = options.handleSupportSwitch;
  	}
 diff --git a/Telegram/SourceFiles/core/application.cpp b/Telegram/SourceFiles/core/application.cpp
-index 70e3134eaec0393c72ef07bfe5f4120f618bae22..4f664ed2549312acef6c2f9895494a880b5ae114 100644
+index a905bd2a024be02f3b444761cc827d2eba274603..204016839d128bcf1c50cdb2b804025687677f87 100644
 --- a/Telegram/SourceFiles/core/application.cpp
 +++ b/Telegram/SourceFiles/core/application.cpp
-@@ -122,6 +122,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+@@ -124,6 +124,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
  #include "tele/tele_options.h"
  #include "tele/tele_smooth_scroll.h"
  #include "tele/tele_start_menu.h"
@@ -63,7 +63,7 @@ index 70e3134eaec0393c72ef07bfe5f4120f618bae22..4f664ed2549312acef6c2f9895494a88
  
  #include <QtCore/QStandardPaths>
  #include <QtCore/QMimeDatabase>
-@@ -389,6 +390,7 @@ void Application::run() {
+@@ -399,6 +400,7 @@ void Application::run() {
  	Tele::StartMtpConsole();
  	Tele::StartFreezeWatchdog();
  	Tele::StartStartMenuShortcut();
@@ -110,10 +110,10 @@ index da3a87f3cefef0a4065bd0d5bdc6b7fa69f5b21d..3cb3b8d576b8fb90cba5b684844aa7fd
  	rpl::variable<Ui::InputSubmitSettings> _sendSubmitWay
  		= Ui::InputSubmitSettings();
 diff --git a/Telegram/SourceFiles/history/history_item_helpers.cpp b/Telegram/SourceFiles/history/history_item_helpers.cpp
-index 2300cd4c74b983416d522e3b041976c2c8e01938..9b149b184ee3e9a2f5b09c50f7112d73fc867206 100644
+index c5cb22b78c9f581bbe24f3ac129334b080b84229..c53730950a78165736531fbed7d82a901d09a0aa 100644
 --- a/Telegram/SourceFiles/history/history_item_helpers.cpp
 +++ b/Telegram/SourceFiles/history/history_item_helpers.cpp
-@@ -637,10 +637,7 @@ QString NewMessagePostAuthor(const Api::SendAction &action) {
+@@ -774,10 +774,7 @@ QString NewMessagePostAuthor(const Api::SendAction &action) {
  bool ShouldSendSilent(
  		not_null<PeerData*> peer,
  		const Api::SendOptions &options) {
@@ -126,10 +126,10 @@ index 2300cd4c74b983416d522e3b041976c2c8e01938..9b149b184ee3e9a2f5b09c50f7112d73
  			&& peer->owner().notifySettings().silentPosts(peer))
  		|| (peer->session().supportMode()
 diff --git a/Telegram/SourceFiles/history/history_widget.cpp b/Telegram/SourceFiles/history/history_widget.cpp
-index 2c8a7c3916ec9aecade9a24a14b812f6ca54c9b2..aa06fb985cd05f15a300dad19dfbd69724036674 100644
+index dc3a8eff030e925ee595e342d5483c91b5ccc30c..eeac019a26930065ed56f3761f04001cacf59a04 100644
 --- a/Telegram/SourceFiles/history/history_widget.cpp
 +++ b/Telegram/SourceFiles/history/history_widget.cpp
-@@ -6651,7 +6651,9 @@ SendMenu::Details HistoryWidget::sendMenuDetails() const {
+@@ -6851,7 +6851,9 @@ SendMenu::Details HistoryWidget::sendMenuDetails() const {
  		.type = type,
  		.barePeerId = _peer ? _peer->id.value : 0,
  		.effectAllowed = effectAllowed,
@@ -141,10 +141,10 @@ index 2c8a7c3916ec9aecade9a24a14b812f6ca54c9b2..aa06fb985cd05f15a300dad19dfbd697
  }
  
 diff --git a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp b/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
-index af1574c868e48e0b70bd1cb4bd8fcd0885b6da66..776b1a5e7cca2eed940a4d49619925263cf61eca 100644
+index 8732a9e1aeb553e41d32340a17ec7d9f80cc5b8c..944793e420389ec7123df14851c4dcce590a095a 100644
 --- a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
 +++ b/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
-@@ -3618,7 +3618,7 @@ SendMenu::Details ChatWidget::sendMenuDetails() const {
+@@ -3747,7 +3747,7 @@ SendMenu::Details ChatWidget::sendMenuDetails() const {
  			: _history)->peer->id.value,
  		.bareTopicRootId = _topic ? _topic->rootId().bare : 0,
  		.effectAllowed = _peer->isUser(),
@@ -189,10 +189,10 @@ index 5e5e0f01bad6198ff31a21731dd7ac988e6a4fe8..a44c92b5e2f1f5cffc4864879411997d
  			options.effectId = action.options.effectId;
  		}
 diff --git a/Telegram/SourceFiles/history/view/history_view_scheduled_section.cpp b/Telegram/SourceFiles/history/view/history_view_scheduled_section.cpp
-index f7927693a116f5e291212334b2a3a8112751c68c..445b33bf272f71d52b4df7c5c88d717dcc76dea8 100644
+index 5f9163793350063dfd784cf1e0280558d5d33464..d108c4cdd408f5d131a69ff664df4ad5b8251faf 100644
 --- a/Telegram/SourceFiles/history/view/history_view_scheduled_section.cpp
 +++ b/Telegram/SourceFiles/history/view/history_view_scheduled_section.cpp
-@@ -1059,7 +1059,7 @@ SendMenu::Details ScheduledWidget::sendMenuDetails() const {
+@@ -1081,7 +1081,7 @@ SendMenu::Details ScheduledWidget::sendMenuDetails() const {
  		.barePeerId = _history->peer->id.value,
  		.bareTopicRootId = _forumTopic ? _forumTopic->rootId().bare : 0,
  		.effectAllowed = effectAllowed,
@@ -202,7 +202,7 @@ index f7927693a116f5e291212334b2a3a8112751c68c..445b33bf272f71d52b4df7c5c88d717d
  }
  
 diff --git a/Telegram/SourceFiles/menu/menu_send.cpp b/Telegram/SourceFiles/menu/menu_send.cpp
-index 88ccd84b903551d5450741a213588dabff6ed245..a069c9c1e1120be121c34d5072a716648a4e7e95 100644
+index 54d80c5971676b401b4eb766e5f7f1b212be5705..ab35b983d567a6ec93d2af3f7fc931331506f305 100644
 --- a/Telegram/SourceFiles/menu/menu_send.cpp
 +++ b/Telegram/SourceFiles/menu/menu_send.cpp
 @@ -53,7 +53,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
@@ -237,7 +237,7 @@ index 88ccd84b903551d5450741a213588dabff6ed245..a069c9c1e1120be121c34d5072a71664
  	}
  	if (sending && type != Type::SilentOnly) {
  		menu->addAction(
-@@ -954,7 +946,7 @@ void SetupMenuAndShortcuts(
+@@ -965,7 +957,7 @@ void SetupMenuAndShortcuts(
  		((now != Type::Reminder)
  			&& request->check(Command::SendSilentMessage)
  			&& request->handle([=] {

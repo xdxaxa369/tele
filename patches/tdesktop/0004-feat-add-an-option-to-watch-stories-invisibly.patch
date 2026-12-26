@@ -4,39 +4,39 @@ Date: Sat, 26 Sep 2026 18:42:36 +0300
 Subject: [PATCH] feat: add an option to watch stories invisibly
 
 ---
- Telegram/SourceFiles/data/data_stories.cpp         |  5 +++--
+ Telegram/SourceFiles/data/data_stories.cpp         |  4 +++-
  .../media/view/media_view_overlay_widget.cpp       |  8 ++++++++
  Telegram/SourceFiles/settings/settings_tele.cpp    |  1 +
  Telegram/SourceFiles/tele/tele_options.cpp         | 14 ++++++++++++++
  Telegram/SourceFiles/tele/tele_options.h           |  2 ++
- 5 files changed, 28 insertions(+), 2 deletions(-)
+ 5 files changed, 28 insertions(+), 1 deletion(-)
 
 diff --git a/Telegram/SourceFiles/data/data_stories.cpp b/Telegram/SourceFiles/data/data_stories.cpp
-index 99cccfca7d7a49e8495133f24678c205f7612622..c406ea2e90a81680ee541a6c884c570d8453d8b6 100644
+index ea7be8a1a43f4076222241b66f2fb7451bffa63b..ef7229590d2887dbf6d8d817de02797a3221a2f7 100644
 --- a/Telegram/SourceFiles/data/data_stories.cpp
 +++ b/Telegram/SourceFiles/data/data_stories.cpp
-@@ -1268,13 +1268,14 @@ void Stories::markAsRead(FullStoryId id, bool viewed) {
- 		return;
+@@ -1284,13 +1284,15 @@ void Stories::markAsRead(FullStoryId id, bool viewed) {
  	}
  	const auto story = *maybeStory;
--	if (story->expired() && story->inProfile()) {
+ 	const auto expired = story->expired();
+-	if (expired && story->inProfile()) {
 +	const auto invisible = Tele::InvisibleStories();
-+	if (!invisible && story->expired() && story->inProfile()) {
++	if (!invisible && expired && story->inProfile()) {
  		_incrementViewsPending[id.peer].emplace(id.story);
  		if (!_incrementViewsTimer.isActive()) {
  			_incrementViewsTimer.callOnce(kIncrementViewsDelay);
  		}
  	}
--	if (!bumpReadTill(id.peer, id.story)) {
-+	if (!bumpReadTill(id.peer, id.story) || invisible) {
+ 	if (!bumpReadTill(id.peer, id.story)
++		|| invisible
+ 		|| (expired && !_all.contains(id.peer))) {
  		return;
  	}
- 	if (!_markReadPending.contains(id.peer)) {
 diff --git a/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp b/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
-index 1788645d560b7036cdff30f23652456a9a5c40aa..2fe383050d87f11cc6f740d7983dd1b387fb6339 100644
+index 90f5afd8b25079fb20269683f4a2f211e2af9d3e..194ec3523635a9041233ff678a49b5504541b208 100644
 --- a/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
 +++ b/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
-@@ -4808,6 +4808,9 @@ void OverlayWidget::show(OpenRequest request) {
+@@ -4811,6 +4811,9 @@ void OverlayWidget::show(OpenRequest request) {
  	const auto story = request.story();
  	if (story && Tele::HideStories()) {
  		return;
@@ -46,7 +46,7 @@ index 1788645d560b7036cdff30f23652456a9a5c40aa..2fe383050d87f11cc6f740d7983dd1b3
  	}
  	const auto document = story ? story->document() : request.document();
  	const auto photo = story ? story->photo() : request.photo();
-@@ -5216,6 +5219,11 @@ void OverlayWidget::displayDocument(
+@@ -5219,6 +5222,11 @@ void OverlayWidget::displayDocument(
  void OverlayWidget::displayVideoStream(
  		const std::shared_ptr<Data::GroupCall> &call,
  		anim::activation activation) {

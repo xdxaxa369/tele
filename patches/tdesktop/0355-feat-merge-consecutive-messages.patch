@@ -26,10 +26,10 @@ Subject: [PATCH] feat: merge consecutive messages
  create mode 100644 Telegram/SourceFiles/tele/tele_merge_messages.h
 
 diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
-index f6c1f08c9b0e8b4c1a91aa7d43661e0e3e566f26..a85b5b0f6788d2dab86974d90247bb49bc77f137 100644
+index 4d0c9114d9fa298de5ecc124b70222e4e635e990..9d7e18e357c210e4af2431f4d972b278cba1247d 100644
 --- a/Telegram/CMakeLists.txt
 +++ b/Telegram/CMakeLists.txt
-@@ -3314,6 +3314,8 @@ PRIVATE
+@@ -3339,6 +3339,8 @@ PRIVATE
      tele/tele_menu_layout.h
      tele/tele_menu_registry.cpp
      tele/tele_menu_registry.h
@@ -231,12 +231,12 @@ index d41202922e508189b21d901045831e897002d409..b7cb70b4f98adb20d54ee86a0d9c8506
  		"no \"tgs\": 1 key": "немає ключа \"tgs\": 1",
  		"no %1 encoder": "no %1 encoder",
 diff --git a/Telegram/SourceFiles/api/api_common.h b/Telegram/SourceFiles/api/api_common.h
-index 80eac7abbe74f478ea6ec1075f38ed91c221f050..0ac83f9df057cf93c628b4669131bc93659c9ad7 100644
+index 09ea309e2f699d1a02430f027124f1c255c533d3..4c53072ecf58bbc0c0901edae0978bdfd1aceb3f 100644
 --- a/Telegram/SourceFiles/api/api_common.h
 +++ b/Telegram/SourceFiles/api/api_common.h
-@@ -40,6 +40,8 @@ struct SendOptions {
- 	bool welcomeTemplate = false;
- 	bool fromStickerSet = false;
+@@ -44,6 +44,8 @@ struct SendOptions {
+ 	bool groupEphemeralFileReply = false;
+ 	std::optional<bool> groupEphemeralFileCommand;
  	bool teleWithSound = false;
 +	bool teleMerge = false;
 +	bool teleNoMerge = false;
@@ -244,7 +244,7 @@ index 80eac7abbe74f478ea6ec1075f38ed91c221f050..0ac83f9df057cf93c628b4669131bc93
  	SuggestOptions suggest;
  
 diff --git a/Telegram/SourceFiles/apiwrap.cpp b/Telegram/SourceFiles/apiwrap.cpp
-index 179ba966c69389f0529c9300db5ad56a30617312..0891e356de40574178239098d550715a3c4538b3 100644
+index 856c47a3023d2e3305d9f0f4c7725436ee7a39a2..a14120bb3501563429307043761977362153fc63 100644
 --- a/Telegram/SourceFiles/apiwrap.cpp
 +++ b/Telegram/SourceFiles/apiwrap.cpp
 @@ -125,6 +125,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
@@ -255,7 +255,7 @@ index 179ba966c69389f0529c9300db5ad56a30617312..0891e356de40574178239098d550715a
  #include "tele/tele_changelog_chat.h"
  #include "tele/tele_links.h"
  #include "tele/tele_local_drafts.h"
-@@ -5071,6 +5072,8 @@ void ApiWrap::sendMessage(
+@@ -5189,6 +5190,8 @@ void ApiWrap::sendMessage(
  			finished(true);
  		}
  		return;
@@ -264,7 +264,7 @@ index 179ba966c69389f0529c9300db5ad56a30617312..0891e356de40574178239098d550715a
  	} else if (Tele::Scripting::InterceptSendMessage(
  			_session,
  			message,
-@@ -5084,6 +5087,11 @@ void ApiWrap::sendMessage(
+@@ -5202,6 +5205,11 @@ void ApiWrap::sendMessage(
  			finished(true);
  		}
  		return;
@@ -277,10 +277,10 @@ index 179ba966c69389f0529c9300db5ad56a30617312..0891e356de40574178239098d550715a
  	Tele::CountSentEmoji(message.action.history, message.textWithTags);
  	Tele::QuoteDeletedReply(message);
 diff --git a/Telegram/SourceFiles/history/history_widget.cpp b/Telegram/SourceFiles/history/history_widget.cpp
-index 3c670f0c191a72659411a9fd16f2745ef4b76db7..3e50cd50a6dd715f6cf597c552503d76143e7eab 100644
+index c397d5b19d97b9cd54766e374da00dfe8a91b6dc..d1e825da691ffec77eccde476c34b8fd0af83e25 100644
 --- a/Telegram/SourceFiles/history/history_widget.cpp
 +++ b/Telegram/SourceFiles/history/history_widget.cpp
-@@ -186,6 +186,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+@@ -188,6 +188,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
  #include "tele/tele_link_previews.h"
  #include "tele/tele_live_markdown.h"
  #include "tele/tele_translate_out.h"
@@ -288,15 +288,15 @@ index 3c670f0c191a72659411a9fd16f2745ef4b76db7..3e50cd50a6dd715f6cf597c552503d76
  #include "tele/tele_calls.h"
  #include "tele/tele_start_param.h"
  #include "tele/tele_confirm_send.h"
-@@ -6491,6 +6492,7 @@ void HistoryWidget::sendTextWithTags(
+@@ -6678,6 +6679,7 @@ void HistoryWidget::sendTextWithTags(
  	}
  
  	auto message = Api::MessageToSend(prepareSendAction(options));
 +	message.action.options.teleMerge = true;
  	message.textWithTags = textWithTags;
  	if (useWebPageDraft && _preview) {
- 		message.webPage = _preview->draft();
-@@ -6520,7 +6522,9 @@ void HistoryWidget::sendTextWithTags(
+ 		message.webPage = _preview->draftForSend();
+@@ -6720,7 +6722,9 @@ void HistoryWidget::sendTextWithTags(
  	const auto hasText = !message.textWithTags.text.trimmed().isEmpty();
  
  	auto wasScrollBottom = std::optional<int>();
@@ -307,7 +307,7 @@ index 3c670f0c191a72659411a9fd16f2745ef4b76db7..3e50cd50a6dd715f6cf597c552503d76
  		auto from = Ui::PrepareTextSending(
  			_field,
  			textWithTags,
-@@ -6698,6 +6702,7 @@ SendMenu::Details HistoryWidget::sendButtonMenuDetails() const {
+@@ -6898,6 +6902,7 @@ SendMenu::Details HistoryWidget::sendButtonMenuDetails() const {
  	Tele::ComposeDockedMenu(_teleDocked.get(), result);
  	Tele::CalcmulaMenu(_field.data(), result);
  	Tele::TranslateOutMenu(_field.data(), result);
@@ -316,10 +316,10 @@ index 3c670f0c191a72659411a9fd16f2745ef4b76db7..3e50cd50a6dd715f6cf597c552503d76
  }
  
 diff --git a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
-index 1b8b1dbddae5513b3f7957b18838c28277ea57fd..30a997d513382e879cbcaec22c163c76749a7eb7 100644
+index 3b112c8a2938a934e6bef30e21e4f1cc0d62306f..fc6b24403b420a940aa572f9e414c91e538ede10 100644
 --- a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
 +++ b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
-@@ -122,6 +122,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+@@ -123,6 +123,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
  #include "tele/tele_link_previews.h"
  #include "tele/tele_live_markdown.h"
  #include "tele/tele_translate_out.h"
@@ -327,7 +327,7 @@ index 1b8b1dbddae5513b3f7957b18838c28277ea57fd..30a997d513382e879cbcaec22c163c76
  #include "tele/tele_deleted_reply.h"
  #include "tele/tele_rich_quote.h"
  #include "tele/tele_confirm_send.h"
-@@ -5504,6 +5505,10 @@ SendMenu::Details ComposeControls::sendButtonMenuDetails() const {
+@@ -5670,6 +5671,10 @@ SendMenu::Details ComposeControls::sendButtonMenuDetails() const {
  	Tele::ComposeDockedMenu(_teleDocked.get(), result);
  	Tele::CalcmulaMenu(_field, result);
  	Tele::TranslateOutMenu(_field, result);
@@ -339,7 +339,7 @@ index 1b8b1dbddae5513b3f7957b18838c28277ea57fd..30a997d513382e879cbcaec22c163c76
  }
  
 diff --git a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp b/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
-index 67f5d7dfb149ab1b75704c2aeb1231275e3bfa4c..af1574c868e48e0b70bd1cb4bd8fcd0885b6da66 100644
+index 2d6d901998a87477160039b0ea14e32709ccf7b0..8732a9e1aeb553e41d32340a17ec7d9f80cc5b8c 100644
 --- a/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
 +++ b/Telegram/SourceFiles/history/view/history_view_chat_section.cpp
 @@ -136,6 +136,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
@@ -350,7 +350,7 @@ index 67f5d7dfb149ab1b75704c2aeb1231275e3bfa4c..af1574c868e48e0b70bd1cb4bd8fcd08
  #include "tele/tele_silent.h"
  #include "tele/tele_sticker_captions.h"
  #include "tele/tele_options.h"
-@@ -2821,6 +2822,7 @@ void ChatWidget::sendTextWithTags(
+@@ -2907,6 +2908,7 @@ void ChatWidget::sendTextWithTags(
  	}
  
  	auto message = Api::MessageToSend(prepareSendAction(options));
@@ -358,7 +358,7 @@ index 67f5d7dfb149ab1b75704c2aeb1231275e3bfa4c..af1574c868e48e0b70bd1cb4bd8fcd08
  	message.textWithTags = textWithTags;
  	if (useCurrentWebPageDraft) {
  		message.webPage = _composeControls->webPageDraft();
-@@ -2871,7 +2873,10 @@ void ChatWidget::sendTextWithTags(
+@@ -2966,7 +2968,10 @@ void ChatWidget::sendTextWithTags(
  
  	const auto field = _composeControls->fieldForMention();
  	auto wasScrollBottom = std::optional<int>();
@@ -371,7 +371,7 @@ index 67f5d7dfb149ab1b75704c2aeb1231275e3bfa4c..af1574c868e48e0b70bd1cb4bd8fcd08
  			field,
  			textWithTags,
 diff --git a/Telegram/SourceFiles/menu/menu_send.cpp b/Telegram/SourceFiles/menu/menu_send.cpp
-index 7cac5e260aa6785f88b543710e9d04fa8df46eaa..88ccd84b903551d5450741a213588dabff6ed245 100644
+index 9c9a613d8bce7cbf47bbc0bba965c40c037ddbe7..54d80c5971676b401b4eb766e5f7f1b212be5705 100644
 --- a/Telegram/SourceFiles/menu/menu_send.cpp
 +++ b/Telegram/SourceFiles/menu/menu_send.cpp
 @@ -52,6 +52,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL

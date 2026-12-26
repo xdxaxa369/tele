@@ -14,7 +14,7 @@ Subject: [PATCH] feat: find people across cyrillic and latin spellings
  .../chat_helpers/field_autocomplete.cpp       |  25 +-
  .../SourceFiles/data/data_forum_topic.cpp     |  12 +-
  Telegram/SourceFiles/data/data_peer.cpp       |  14 +-
- .../dialogs/dialogs_indexed_list.cpp          |  47 ++-
+ .../dialogs/dialogs_indexed_list.cpp          |  32 +-
  .../dialogs/ui/dialogs_suggestions.cpp        |  10 +-
  .../SourceFiles/settings/settings_tele.cpp    |   4 +
  Telegram/SourceFiles/tele/tele_options.cpp    |  11 +
@@ -22,15 +22,15 @@ Subject: [PATCH] feat: find people across cyrillic and latin spellings
  .../SourceFiles/tele/tele_search_translit.cpp | 363 ++++++++++++++++++
  .../SourceFiles/tele/tele_search_translit.h   |  23 ++
  .../SourceFiles/tele/tele_settings_io.cpp     |   1 +
- 18 files changed, 562 insertions(+), 108 deletions(-)
+ 18 files changed, 563 insertions(+), 92 deletions(-)
  create mode 100644 Telegram/SourceFiles/tele/tele_search_translit.cpp
  create mode 100644 Telegram/SourceFiles/tele/tele_search_translit.h
 
 diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
-index 61657689722f9fcfed1721ecbfb29521ab6e41ec..2189317a538eaec00531bcda07610af9155b5a46 100644
+index f6490da9f804040df90f0f00cbeb73a2598f32ec..9310e95919551fddbda715fecefb2cab8820933f 100644
 --- a/Telegram/CMakeLists.txt
 +++ b/Telegram/CMakeLists.txt
-@@ -3286,6 +3286,8 @@ PRIVATE
+@@ -3311,6 +3311,8 @@ PRIVATE
      tele/tele_ghost.h
      tele/tele_min_peers.cpp
      tele/tele_min_peers.h
@@ -194,7 +194,7 @@ index d7ec5b73f45aa4c407e7bea13d03748483354d9c..edcb397f05c4f24213b2ccc1bad6d5a9
  
  };
 diff --git a/Telegram/SourceFiles/boxes/peer_list_box.cpp b/Telegram/SourceFiles/boxes/peer_list_box.cpp
-index 302debf555d8c407d8f0b0ece370f5c55d5c0214..5a40320ebdcb8ff66c41e0cdb18b73f4341bd911 100644
+index 23d283df21acb9e2b58e976e08136e8d366d05c4..326b5799ea8df13545e0c35ec0d0e9d463912539 100644
 --- a/Telegram/SourceFiles/boxes/peer_list_box.cpp
 +++ b/Telegram/SourceFiles/boxes/peer_list_box.cpp
 @@ -24,6 +24,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
@@ -363,7 +363,7 @@ index 612de92a93a02b67763254c5614b15360807d277..1654a386f36df2290dd3d26943fd2c20
  				return nullptr;
  			}
 diff --git a/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp b/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp
-index e0ac2dd6d74cb1d4335519b7dba3e0449b050fc6..3d6ec902ac38dc7a87878819dc3c59163fe96547 100644
+index 669a3c1278c49083eea7081ac1257e82a06d01f4..addfed7465cc04784a7a8a277c1fdc5b01edec58 100644
 --- a/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp
 +++ b/Telegram/SourceFiles/chat_helpers/field_autocomplete.cpp
 @@ -44,6 +44,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
@@ -452,10 +452,10 @@ index 6f2233d8a4b68e3a983c445f6c45d3d11f250578..74594f7d7e94901279d250e14d47594a
  	const auto namesList = TextUtilities::PrepareSearchWords(toIndex);
  	for (const auto &name : namesList) {
 diff --git a/Telegram/SourceFiles/data/data_peer.cpp b/Telegram/SourceFiles/data/data_peer.cpp
-index 2526a61819daac38a4f726a9fe7bdcb53ace7154..a42c30b46ba84c88323d8863035f1f1b9db116d8 100644
+index 79be29e66cf9c86e84922d09e2975e9cf3264077..7a1bc1ec175002c4c2b88c5583f003d0fdf9bd99 100644
 --- a/Telegram/SourceFiles/data/data_peer.cpp
 +++ b/Telegram/SourceFiles/data/data_peer.cpp
-@@ -56,6 +56,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+@@ -58,6 +58,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
  #include "tele/tele_changelog_chat.h"
  #include "tele/tele_invisible.h"
  #include "tele/tele_local_names.h"
@@ -463,7 +463,7 @@ index 2526a61819daac38a4f726a9fe7bdcb53ace7154..a42c30b46ba84c88323d8863035f1f1b
  #include "tele/tele_shot_sharp.h"
  
  #include <QtGui/QPainter>
-@@ -1142,18 +1143,15 @@ void PeerData::fillNames() {
+@@ -1189,18 +1190,15 @@ void PeerData::fillNames() {
  	_nameWords.clear();
  	_nameFirstLetters.clear();
  	auto toIndexList = QStringList();
@@ -484,7 +484,7 @@ index 2526a61819daac38a4f726a9fe7bdcb53ace7154..a42c30b46ba84c88323d8863035f1f1b
  	if (const auto user = asUser()) {
  		if (user->nameOrPhone != name()) {
  			appendToIndex(user->nameOrPhone);
-@@ -1185,8 +1183,14 @@ void PeerData::fillNames() {
+@@ -1232,8 +1230,14 @@ void PeerData::fillNames() {
  	} else if (const auto channel = asChannel()) {
  		appendToIndex(channel->username());
  	}
@@ -500,7 +500,7 @@ index 2526a61819daac38a4f726a9fe7bdcb53ace7154..a42c30b46ba84c88323d8863035f1f1b
  	const auto namesList = TextUtilities::PrepareSearchWords(toIndex);
  	for (const auto &name : namesList) {
 diff --git a/Telegram/SourceFiles/dialogs/dialogs_indexed_list.cpp b/Telegram/SourceFiles/dialogs/dialogs_indexed_list.cpp
-index 11bc6bad4912ba518df6486f8b499a641744dc45..a98b6157e0bdded919b6f4e5d8140d98a5cf2dd8 100644
+index bf3bbc637c276d6d0f761256e286b4f2bca24d18..0b2e901c080a5cdee026c0a2c3061b435ae5810a 100644
 --- a/Telegram/SourceFiles/dialogs/dialogs_indexed_list.cpp
 +++ b/Telegram/SourceFiles/dialogs/dialogs_indexed_list.cpp
 @@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
@@ -511,7 +511,7 @@ index 11bc6bad4912ba518df6486f8b499a641744dc45..a98b6157e0bdded919b6f4e5d8140d98
  
  namespace Dialogs {
  
-@@ -242,20 +243,32 @@ const List *IndexedList::filtered(QChar ch) const {
+@@ -251,20 +252,32 @@ const List *IndexedList::filtered(QChar ch) const {
  
  std::vector<not_null<Row*>> IndexedList::filtered(
  		const QStringList &words) const {
@@ -551,40 +551,24 @@ index 11bc6bad4912ba518df6486f8b499a641744dc45..a98b6157e0bdded919b6f4e5d8140d98
  			}
  		}
  		return result;
-@@ -264,26 +277,10 @@ std::vector<not_null<Row*>> IndexedList::filtered(
+@@ -273,9 +286,10 @@ std::vector<not_null<Row*>> IndexedList::filtered(
  	if (!minimal || minimal->empty()) {
  		return result;
  	}
 -	result.reserve(minimal->size());
 +	result.reserve(several ? 16 : minimal->size());
  	for (const auto &row : *minimal) {
- 		const auto &nameWords = row->entry()->chatListNameWords();
--		const auto found = [&](const QString &word) {
--			for (const auto &name : nameWords) {
--				if (name.startsWith(word)) {
--					return true;
--				}
--			}
--			return false;
--		};
--		const auto allFound = [&] {
--			for (const auto &word : words) {
--				if (!found(word)) {
--					return false;
--				}
--			}
--			return true;
--		}();
--		if (allFound) {
+-		if (MatchesNameWords(row->entry(), words)) {
++		const auto &nameWords = row->entry()->chatListNameWords();
 +		if (Tele::MatchesSearchQuery(nameWords, query)) {
  			result.push_back(row);
  		}
  	}
 diff --git a/Telegram/SourceFiles/dialogs/ui/dialogs_suggestions.cpp b/Telegram/SourceFiles/dialogs/ui/dialogs_suggestions.cpp
-index 62e23e3bce281c7f9fae67994732ea101ca7f46c..b83eec78cce659cd8d6900bf60d572de952dc9ab 100644
+index 4e5cab2906221699a3082f637d0b2c6d5d626f8c..136abcb773e16d008a25a414d0bd2e8ff459247b 100644
 --- a/Telegram/SourceFiles/dialogs/ui/dialogs_suggestions.cpp
 +++ b/Telegram/SourceFiles/dialogs/ui/dialogs_suggestions.cpp
-@@ -48,6 +48,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+@@ -49,6 +49,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
  #include "settings/settings_common.h"
  #include "settings/settings_credits_graphics.h"
  #include "tele/tele_communities.h"
@@ -592,7 +576,7 @@ index 62e23e3bce281c7f9fae67994732ea101ca7f46c..b83eec78cce659cd8d6900bf60d572de
  #include "ui/boxes/confirm_box.h"
  #include "ui/controls/swipe_handler.h"
  #include "ui/effects/ripple_animation.h"
-@@ -99,12 +100,9 @@ constexpr auto kQueryPreviewLimit = 32;
+@@ -100,12 +101,9 @@ constexpr auto kQueryPreviewLimit = 32;
  [[nodiscard]] bool MatchesSearchWords(
  		not_null<PeerData*> peer,
  		const QStringList &words) {

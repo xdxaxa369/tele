@@ -5,7 +5,7 @@ Subject: [PATCH] feat: select several chats in the list
 
 ---
  Telegram/CMakeLists.txt                       |   2 +
- .../dialogs/dialogs_inner_widget.cpp          |  18 +-
+ .../dialogs/dialogs_inner_widget.cpp          |  23 +-
  .../SourceFiles/dialogs/dialogs_widget.cpp    |   2 +
  .../SourceFiles/settings/settings_tele.cpp    |   4 +
  .../SourceFiles/tele/tele_chats_selection.cpp | 652 ++++++++++++++++++
@@ -13,15 +13,15 @@ Subject: [PATCH] feat: select several chats in the list
  Telegram/SourceFiles/tele/tele_options.cpp    |  20 +
  Telegram/SourceFiles/tele/tele_options.h      |   3 +
  .../SourceFiles/tele/tele_settings_io.cpp     |   1 +
- 9 files changed, 735 insertions(+), 1 deletion(-)
+ 9 files changed, 739 insertions(+), 2 deletions(-)
  create mode 100644 Telegram/SourceFiles/tele/tele_chats_selection.cpp
  create mode 100644 Telegram/SourceFiles/tele/tele_chats_selection.h
 
 diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
-index 5b4fa3daf2e998bf3f5baf68f36d4188c0add686..61ba34e101ae108817aa9e5b3798dd163a7fa0c3 100644
+index 382bc6fbf090d7a6bbf30ff77c58a62341c9b967..49d88794d7abc5071a949d3569d845a1943c0994 100644
 --- a/Telegram/CMakeLists.txt
 +++ b/Telegram/CMakeLists.txt
-@@ -3010,6 +3010,8 @@ PRIVATE
+@@ -3035,6 +3035,8 @@ PRIVATE
      tele/tele_changelog_section.h
      tele/tele_chat_backgrounds.cpp
      tele/tele_chat_backgrounds.h
@@ -31,10 +31,10 @@ index 5b4fa3daf2e998bf3f5baf68f36d4188c0add686..61ba34e101ae108817aa9e5b3798dd16
      tele/tele_code_lines.h
      tele/tele_collectible_price.cpp
 diff --git a/Telegram/SourceFiles/dialogs/dialogs_inner_widget.cpp b/Telegram/SourceFiles/dialogs/dialogs_inner_widget.cpp
-index 38d77cc98c1891db294ea7f0fa1b3bc134ab0244..68d6dd6e2b8d693facb2a582753dbcb4ca49ad50 100644
+index 3737c4dd7deeadd6a0941e46a6de5bdca7cbf241..b559b63934405b07f6c55f7412ed654a6faf0e13 100644
 --- a/Telegram/SourceFiles/dialogs/dialogs_inner_widget.cpp
 +++ b/Telegram/SourceFiles/dialogs/dialogs_inner_widget.cpp
-@@ -98,6 +98,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+@@ -102,6 +102,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
  #include "window/window_controller.h"
  #include "window/window_peer_menu.h"
  #include "window/window_session_controller.h"
@@ -42,7 +42,7 @@ index 38d77cc98c1891db294ea7f0fa1b3bc134ab0244..68d6dd6e2b8d693facb2a582753dbcb4
  #include "tele/tele_communities.h"
  #include "tele/tele_corner_buttons.h"
  #include "tele/tele_list_previews.h"
-@@ -1255,7 +1256,10 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
+@@ -1310,7 +1311,10 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
  			bool selected,
  			bool mayBeActive) {
  		const auto &key = row->key();
@@ -54,11 +54,25 @@ index 38d77cc98c1891db294ea7f0fa1b3bc134ab0244..68d6dd6e2b8d693facb2a582753dbcb4
  		const auto history = key.history();
  		const auto forum = history && history->peer->displayAsForum();
  		const auto monoforum = history && history->amMonoforumAdmin();
-@@ -2736,6 +2740,14 @@ void InnerWidget::mousePressEvent(QMouseEvent *e) {
+@@ -2859,7 +2863,12 @@ void InnerWidget::setupSelection(
+ 			}
+ 			return false;
+ 		},
+-		std::move(modeChanged));
++		[=] {
++			if (selecting()) {
++				::Tele::ClearChatsSelection(this);
++			}
++			modeChanged();
++		});
+ 	const auto scrollBy = [=](int delta) {
+ 		if (canDragSelect()) {
+ 			_mustScrollTo.fire({ std::max(_visibleTop + delta, 0), -1 });
+@@ -2898,6 +2907,14 @@ void InnerWidget::mousePressEvent(QMouseEvent *e) {
  		clearPressed();
  	}
  	selectByMouse(e->globalPos());
-+	if (::Tele::ChatsSelectionClick(
++	if (!selecting() && ::Tele::ChatsSelectionClick(
 +			this,
 +			_shownList,
 +			(_state == WidgetState::Default) ? _selected : nullptr,
@@ -67,31 +81,29 @@ index 38d77cc98c1891db294ea7f0fa1b3bc134ab0244..68d6dd6e2b8d693facb2a582753dbcb4
 +		return;
 +	}
  
- 	_pressButton = e->button();
- 	setPressed(_selected, _selectedTopicJump, _selectedRightButton);
-@@ -4162,6 +4174,7 @@ void InnerWidget::refreshShownList() {
- 		: session().data().chatsList(_openedFolder)->indexed();
- 	if (_shownList != list) {
+ 	_selectionPress = selecting()
+ 		|| ((e->modifiers() & Qt::ShiftModifier)
+@@ -4371,6 +4388,7 @@ void InnerWidget::refreshShownList() {
+ 			_selection->clear(anim::type::instant);
+ 		}
  		clearPressed();
 +		::Tele::ClearChatsSelection(this);
  		_shownList->unfreeze();
  		_shownList = list;
  		_shownList->updateHeights(_narrowRatio);
-@@ -5891,6 +5904,9 @@ void InnerWidget::clearFilter() {
- }
- 
+@@ -6096,6 +6114,7 @@ void InnerWidget::clearFilter() {
  void InnerWidget::setState(WidgetState state) {
-+	if (state != WidgetState::Default) {
+ 	if (state != WidgetState::Default) {
+ 		clearChatSelection();
 +		::Tele::ClearChatsSelection(this);
-+	}
+ 	}
  	_state = state;
  	updateCommunityRequestableGeometry();
- 	refreshListViews();
 diff --git a/Telegram/SourceFiles/dialogs/dialogs_widget.cpp b/Telegram/SourceFiles/dialogs/dialogs_widget.cpp
-index 9ddf12da5b616f46b21280ccd41dd709d7cd05bc..0d30b75d28536785ce20c5d00a1e590129739d06 100644
+index d693d3fa237855d212d01fb3ed70b7ad22551222..b1877451ecf3e18e4fb5b4a23ed7fe7c64ea0c68 100644
 --- a/Telegram/SourceFiles/dialogs/dialogs_widget.cpp
 +++ b/Telegram/SourceFiles/dialogs/dialogs_widget.cpp
-@@ -99,6 +99,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+@@ -100,6 +100,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
  #include "window/window_session_controller.h"
  #include "window/window_slide_animation.h"
  #include "tele/tele_calls.h"
@@ -99,10 +111,10 @@ index 9ddf12da5b616f46b21280ccd41dd709d7cd05bc..0d30b75d28536785ce20c5d00a1e5901
  #include "tele/tele_communities.h"
  #include "tele/tele_folders.h"
  #include "tele/tele_updater.h"
-@@ -284,6 +285,7 @@ Widget::Widget(
- 			_childListPeerId.value(),
- 			_childListShown.value(),
- 			makeChildListShown)));
+@@ -295,6 +296,7 @@ Widget::Widget(
+ 			}
+ 			updateForceDisplayWide();
+ 		});
 +	Tele::SetupChatsSelection(controller, _inner, _searchControls.data());
  	controller->activeChatsFilter(
  	) | rpl::on_next([=](FilterId id) {

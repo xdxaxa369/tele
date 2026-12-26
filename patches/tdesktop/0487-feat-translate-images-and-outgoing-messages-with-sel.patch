@@ -11,7 +11,7 @@ Subject: [PATCH] feat: translate images and outgoing messages with selectable
  Telegram/Resources/tele/translate/worker.py   |  80 +++-
  Telegram/Resources/tele/translations/ru.json  |  21 +
  Telegram/Resources/tele/translations/uk.json  |  21 +
- Telegram/SourceFiles/boxes/send_files_box.cpp |   9 +-
+ Telegram/SourceFiles/boxes/send_files_box.cpp |   7 +-
  Telegram/SourceFiles/boxes/send_files_box.h   |   2 +
  .../SourceFiles/history/history_widget.cpp    |  15 +-
  .../history_view_compose_controls.cpp         |   1 +
@@ -46,7 +46,7 @@ Subject: [PATCH] feat: translate images and outgoing messages with selectable
  .../SourceFiles/tele/tele_translate_packs.cpp | 435 ++++++++++++++----
  .../SourceFiles/tele/tele_translate_packs.h   |   4 +
  .../SourceFiles/tele/tele_translate_test.cpp  |  23 +
- 41 files changed, 2045 insertions(+), 256 deletions(-)
+ 41 files changed, 2044 insertions(+), 255 deletions(-)
  create mode 100644 Telegram/Resources/tele/translate/multilingual.json
  create mode 100644 Telegram/SourceFiles/tele/tele_image_ocr.cpp
  create mode 100644 Telegram/SourceFiles/tele/tele_image_ocr.h
@@ -59,10 +59,10 @@ Subject: [PATCH] feat: translate images and outgoing messages with selectable
  create mode 100644 Telegram/SourceFiles/tele/tele_translate_captions.h
 
 diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
-index 1bdc37078b9c83852d8418ab615549ce888f4382..cabbb63d5e658963234233466ccf1717881b9b0f 100644
+index 1c36e9052c1b16b0c9d11a521e5180101754c6a7..287e7debc1ccedd9761c18ebcde66222f29dd8a2 100644
 --- a/Telegram/CMakeLists.txt
 +++ b/Telegram/CMakeLists.txt
-@@ -3665,6 +3665,10 @@ PRIVATE
+@@ -3690,6 +3690,10 @@ PRIVATE
      tele/tele_translation_guard.cpp
      tele/tele_translation_guard.h
      tele/tele_translation_policy.h
@@ -73,7 +73,7 @@ index 1bdc37078b9c83852d8418ab615549ce888f4382..cabbb63d5e658963234233466ccf1717
      tele/tele_translate_local.cpp
      tele/tele_translate_local.h
      tele/tele_translate_pack_file.cpp
-@@ -3673,6 +3677,8 @@ PRIVATE
+@@ -3698,6 +3702,8 @@ PRIVATE
      tele/tele_translate_packs.h
      tele/tele_translate_text.cpp
      tele/tele_translate_text.h
@@ -82,7 +82,7 @@ index 1bdc37078b9c83852d8418ab615549ce888f4382..cabbb63d5e658963234233466ccf1717
      tele/tele_translate_out.cpp
      tele/tele_translate_out.h
      tele/tele_ton_links.cpp
-@@ -3718,6 +3724,13 @@ PRIVATE
+@@ -3743,6 +3749,13 @@ PRIVATE
      tele/tele_window_size.cpp
      tele/tele_window_size.h
  )
@@ -615,10 +615,10 @@ index f52ba158ad234f97b95a4f712dc6590d00763e42..81196e738782217ba558bfb767344c8d
  		"Tray icon": "Значок у треї",
  		"Tray menu": "Меню в треї",
 diff --git a/Telegram/SourceFiles/boxes/send_files_box.cpp b/Telegram/SourceFiles/boxes/send_files_box.cpp
-index cb3a0383f0c969c0da541ce91613f7e65c9175cd..901cbf79858f4ffc23d607883eba8601691f6afb 100644
+index 3ec8a9cd8937e0f1c928ad78a75b856f45f794c1..7b218d6e22f0347988948b8970f57ca670070693 100644
 --- a/Telegram/SourceFiles/boxes/send_files_box.cpp
 +++ b/Telegram/SourceFiles/boxes/send_files_box.cpp
-@@ -58,6 +58,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+@@ -60,6 +60,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
  #include "tele/tele_drafts_compose.h"
  #include "tele/tele_link_rewrites.h"
  #include "tele/tele_send_files.h"
@@ -626,11 +626,10 @@ index cb3a0383f0c969c0da541ce91613f7e65c9175cd..901cbf79858f4ffc23d607883eba8601
  #include "tele/tele_docked_media.h"
  #include "ui/boxes/time_picker_box.h"
  #include "ui/chat/attach/attach_album_preview.h"
-@@ -2974,9 +2975,12 @@ void SendFilesBox::send(
+@@ -3114,8 +3115,12 @@ void SendFilesBox::send(
  		return;
  	}
  
--	_confirmed = true;
 +	auto caption = _confirmedCallback ? fieldText() : TextWithTags();
 +	if (Tele::TranslateSendFilesCaptions(this, caption, options, ctrlShiftEnter, SkipCaption)) {
 +		return;
@@ -641,16 +640,8 @@ index cb3a0383f0c969c0da541ce91613f7e65c9175cd..901cbf79858f4ffc23d607883eba8601
  		if (!validateLength(caption.text)) {
  			return;
  		}
-@@ -2986,6 +2990,7 @@ void SendFilesBox::send(
- 				return;
- 			}
- 		}
-+		_confirmed = true;
- 		const auto animated = (_limits & SendFilesAllow::Gifs)
- 			|| (_limits & SendFilesAllow::Videos);
- 		Storage::ApplyModifications(_list, animated);
 diff --git a/Telegram/SourceFiles/boxes/send_files_box.h b/Telegram/SourceFiles/boxes/send_files_box.h
-index 3f5bda0ea235f65f39d67df999653ac97f86b77b..9400a52dc8469ee020cf0a4480eb22912ecc3500 100644
+index 83423368fa295aa33598f1e09af8c011137c2899..eed582f2e678edac6f365e946a27b254a658a109 100644
 --- a/Telegram/SourceFiles/boxes/send_files_box.h
 +++ b/Telegram/SourceFiles/boxes/send_files_box.h
 @@ -69,6 +69,7 @@ class ReplyPillHeader;
@@ -661,7 +652,7 @@ index 3f5bda0ea235f65f39d67df999653ac97f86b77b..9400a52dc8469ee020cf0a4480eb2291
  struct SendFilesVoiceAccess;
  } // namespace Tele
  
-@@ -177,6 +178,7 @@ protected:
+@@ -193,6 +194,7 @@ protected:
  
  private:
  	friend struct Tele::SendFilesBoxAccess;
@@ -670,10 +661,10 @@ index 3f5bda0ea235f65f39d67df999653ac97f86b77b..9400a52dc8469ee020cf0a4480eb2291
  
  	using MenuAction = SendMenu::Action;
 diff --git a/Telegram/SourceFiles/history/history_widget.cpp b/Telegram/SourceFiles/history/history_widget.cpp
-index dcb2cb3c8177feda2b0d6569370c1fc81876335a..76d0a60deb0adf1fc74db29a65c318ee02578921 100644
+index c1a98135cdc165fce8dee926f30d53f53ad30c04..82f1f0dba4ba3144be3e299919a15817dd1886a1 100644
 --- a/Telegram/SourceFiles/history/history_widget.cpp
 +++ b/Telegram/SourceFiles/history/history_widget.cpp
-@@ -651,7 +651,7 @@ HistoryWidget::HistoryWidget(
+@@ -660,7 +660,7 @@ HistoryWidget::HistoryWidget(
  				: FullMsgId();
  		},
  	});
@@ -682,7 +673,7 @@ index dcb2cb3c8177feda2b0d6569370c1fc81876335a..76d0a60deb0adf1fc74db29a65c318ee
  	_teleDrafts = std::make_unique<Tele::ComposeDrafts>(
  		Tele::ComposeDraftsDescriptor{
  			.parent = this,
-@@ -683,6 +683,7 @@ HistoryWidget::HistoryWidget(
+@@ -692,6 +692,7 @@ HistoryWidget::HistoryWidget(
  			.show = controller->uiShow(),
  			.thread = [=]() -> Data::Thread* { return _history; },
  			.editing = [=] { return _editMsgId != 0; },
@@ -690,7 +681,7 @@ index dcb2cb3c8177feda2b0d6569370c1fc81876335a..76d0a60deb0adf1fc74db29a65c318ee
  			.changed = [=] {
  				updateFieldPlaceholder();
  				updateControlsGeometry();
-@@ -4173,6 +4174,7 @@ void HistoryWidget::setHistory(History *history) {
+@@ -4275,6 +4276,7 @@ void HistoryWidget::setHistory(History *history) {
  	if (_history == history) {
  		return;
  	}
@@ -698,7 +689,7 @@ index dcb2cb3c8177feda2b0d6569370c1fc81876335a..76d0a60deb0adf1fc74db29a65c318ee
  	_aiRewrite->setPeer(nullptr);
  	_pullToNext->setHistory(history);
  
-@@ -6458,6 +6460,15 @@ void HistoryWidget::send(Api::SendOptions options, bool withAiStyle) {
+@@ -6630,6 +6632,15 @@ void HistoryWidget::send(Api::SendOptions options, bool withAiStyle) {
  	}
  
  	options.fromStickerSet = ChatHelpers::HasEmojiFromPack(_field.data());
@@ -714,7 +705,7 @@ index dcb2cb3c8177feda2b0d6569370c1fc81876335a..76d0a60deb0adf1fc74db29a65c318ee
  	if (Tele::SealedDraftsMemoryOnly(_history) && !_forwardPanel->items().empty()) {
  		const auto history = _history;
  		const auto comment = Tele::LiveMarkdownText(_field);
-@@ -6465,7 +6476,7 @@ void HistoryWidget::send(Api::SendOptions options, bool withAiStyle) {
+@@ -6637,7 +6648,7 @@ void HistoryWidget::send(Api::SendOptions options, bool withAiStyle) {
  			if (_history == history && Tele::LiveMarkdownText(_field) == comment) clearFieldText();
  		}))) return;
  	}
@@ -724,10 +715,10 @@ index dcb2cb3c8177feda2b0d6569370c1fc81876335a..76d0a60deb0adf1fc74db29a65c318ee
  	}
  	sendTextWithTags(
 diff --git a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
-index 5c5357504ec18ccffbcba592fffe6096ef8356e5..b34414c5d08935cadd90af1f89ce433857eabde0 100644
+index f628a4d1694af12cf9de0809b97fa6fce2a1476a..604e45d383ac72f9b2ca396c446be5921836ff2f 100644
 --- a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
 +++ b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
-@@ -1591,6 +1591,7 @@ void ComposeControls::setHistory(SetHistoryArgs &&args) {
+@@ -1607,6 +1607,7 @@ void ComposeControls::setHistory(SetHistoryArgs &&args) {
  	if (_history == history) {
  		return;
  	}
@@ -756,7 +747,7 @@ index eb959e87c2136901465cb0e06801f2668ad7563b..e89921306f9c4d340dbc3a47c8e2286e
  		_retireProtectedWindow = false;
  	} else if (was && Platform::ScreenshotProtectionSupported()) {
 diff --git a/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp b/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
-index ab0585c8940fff98c9aedf9cbc53c0bccf55e4f8..73badd7e28f2e4488cf4347875f4929f5bcf4b55 100644
+index b029c804653d818bb508e284fc26685847f29ff1..b0fdf27c33414a2364e1ae3d69b875af1b2adfea 100644
 --- a/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
 +++ b/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
 @@ -127,6 +127,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
@@ -785,7 +776,7 @@ index ab0585c8940fff98c9aedf9cbc53c0bccf55e4f8..73badd7e28f2e4488cf4347875f4929f
  		auto spans = _recognition.spans();
  		const auto selected = !spans.empty();
  		if (position && !activeRecognition().hasSelection()) {
-@@ -5065,6 +5068,7 @@ void OverlayWidget::displayPhoto(
+@@ -5068,6 +5071,7 @@ void OverlayWidget::displayPhoto(
  	_radial.stop();
  	if (photoChanged) {
  		_showRecognitionResults = false;
@@ -793,7 +784,7 @@ index ab0585c8940fff98c9aedf9cbc53c0bccf55e4f8..73badd7e28f2e4488cf4347875f4929f
  		_translation->clear();
  		_recognitionResult = {};
  		_recognitionPendingSessionUniqueId = 0;
-@@ -5170,6 +5174,7 @@ void OverlayWidget::displayDocument(
+@@ -5173,6 +5177,7 @@ void OverlayWidget::displayDocument(
  	_radial.stop();
  	if (documentChanged) {
  		_showRecognitionResults = false;
@@ -801,7 +792,7 @@ index ab0585c8940fff98c9aedf9cbc53c0bccf55e4f8..73badd7e28f2e4488cf4347875f4929f
  		_translation->clear();
  		_recognitionResult = {};
  		_recognitionPendingSessionUniqueId = 0;
-@@ -6950,6 +6955,7 @@ void OverlayWidget::tryStartTextRecognition() {
+@@ -6953,6 +6958,7 @@ void OverlayWidget::tryStartTextRecognition() {
  }
  
  void OverlayWidget::refreshRecognitionResult() {
@@ -809,7 +800,7 @@ index ab0585c8940fff98c9aedf9cbc53c0bccf55e4f8..73badd7e28f2e4488cf4347875f4929f
  	const auto cache = RecognitionCache();
  	if (_stories || !cache || !_session || (!_photo && !_document)) {
  		return;
-@@ -8382,6 +8388,7 @@ void OverlayWidget::setContext(
+@@ -8385,6 +8391,7 @@ void OverlayWidget::setContext(
  		ItemContext,
  		not_null<PeerData*>,
  		StoriesContext> context) {
@@ -817,7 +808,7 @@ index ab0585c8940fff98c9aedf9cbc53c0bccf55e4f8..73badd7e28f2e4488cf4347875f4929f
  	_screenshotProtectionLifetime.destroy();
  	if (const auto item = std::get_if<ItemContext>(&context)) {
  		if (_message != item->item) {
-@@ -9542,6 +9549,7 @@ Window::SessionController *OverlayWidget::findWindow(bool switchTo) const {
+@@ -9545,6 +9552,7 @@ Window::SessionController *OverlayWidget::findWindow(bool switchTo) const {
  
  // #TODO unite and check
  void OverlayWidget::clearBeforeHide() {

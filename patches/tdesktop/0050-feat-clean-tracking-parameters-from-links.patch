@@ -5,7 +5,7 @@ Subject: [PATCH] feat: clean tracking parameters from links
 
 ---
  Telegram/CMakeLists.txt                       |   2 +
- Telegram/SourceFiles/api/api_sending.cpp      |   6 +
+ Telegram/SourceFiles/api/api_sending.cpp      |   8 +-
  Telegram/SourceFiles/apiwrap.cpp              |   2 +
  .../SourceFiles/core/click_handler_types.cpp  |   2 +
  Telegram/SourceFiles/core/ui_integration.cpp  |   3 +-
@@ -15,15 +15,15 @@ Subject: [PATCH] feat: clean tracking parameters from links
  Telegram/SourceFiles/tele/tele_links.h        |  19 +
  Telegram/SourceFiles/tele/tele_options.cpp    |  26 +
  Telegram/SourceFiles/tele/tele_options.h      |   4 +
- 11 files changed, 614 insertions(+), 3 deletions(-)
+ 11 files changed, 615 insertions(+), 4 deletions(-)
  create mode 100644 Telegram/SourceFiles/tele/tele_links.cpp
  create mode 100644 Telegram/SourceFiles/tele/tele_links.h
 
 diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
-index cb91bec0b16e268b62f78787d0f6532638991902..6bbaadff3a028e2e1ed04b1f0f59cde262ceeedf 100644
+index 4f964b7a4de3b766b533594ea2df5c539074a1c6..903b7d392f0d41f4363960672f00a8c89e8cbd54 100644
 --- a/Telegram/CMakeLists.txt
 +++ b/Telegram/CMakeLists.txt
-@@ -3012,6 +3012,8 @@ PRIVATE
+@@ -3037,6 +3037,8 @@ PRIVATE
      tele/tele_message_menu.h
      tele/tele_jump_to_first.cpp
      tele/tele_jump_to_first.h
@@ -33,10 +33,10 @@ index cb91bec0b16e268b62f78787d0f6532638991902..6bbaadff3a028e2e1ed04b1f0f59cde2
      tele/tele_options.h
      tele/tele_peer_id.cpp
 diff --git a/Telegram/SourceFiles/api/api_sending.cpp b/Telegram/SourceFiles/api/api_sending.cpp
-index d6656e12f0cd67bfc5a611b04b0540f58411c853..c97347956705aa294223a07dab6c18f9a00f0691 100644
+index e67a9c235b5fbdf135d49495973ec9e22264e4ad..3ce17774402ab1ea0c0664e383c45ecc0d64236e 100644
 --- a/Telegram/SourceFiles/api/api_sending.cpp
 +++ b/Telegram/SourceFiles/api/api_sending.cpp
-@@ -39,6 +39,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+@@ -40,6 +40,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
  #include "ui/item_text_options.h" // Ui::ItemTextOptions.
  #include "tele/tele_ghost.h"
  #include "tele/tele_calcmula.h"
@@ -44,15 +44,17 @@ index d6656e12f0cd67bfc5a611b04b0540f58411c853..c97347956705aa294223a07dab6c18f9
  
  namespace Api {
  namespace {
-@@ -274,6 +275,7 @@ void SendExistingMedia(
- 		TextUtilities::ConvertTextTagsToEntities(message.textWithTags.tags)
- 	};
- 	TextUtilities::Trim(caption);
+@@ -248,7 +249,8 @@ void SendExistingMedia(
+ 		? uint64(0)
+ 		: base::RandomValue<uint64>();
+ 	auto &action = message.action;
+-	const auto caption = PrepareExistingMediaCaption(message.textWithTags);
++	auto caption = PrepareExistingMediaCaption(message.textWithTags);
 +	Tele::PrepareSentLinks(caption);
- 	auto sentEntities = EntitiesToMTP(
- 		session,
- 		caption.entities,
-@@ -744,6 +746,7 @@ void SendMusicSelection(
+ 	const auto group = peer->isChat() || peer->isMegagroup();
+ 
+ 	auto flags = NewMessageFlags(peer);
+@@ -787,6 +789,7 @@ void SendMusicSelection(
  		TextUtilities::ConvertTextTagsToEntities(message.textWithTags.tags)
  	};
  	TextUtilities::Trim(caption);
@@ -60,10 +62,10 @@ index d6656e12f0cd67bfc5a611b04b0540f58411c853..c97347956705aa294223a07dab6c18f9
  
  	const auto api = &message.action.history->session().api();
  
-@@ -1229,6 +1232,9 @@ struct ConfirmedLocalFile {
+@@ -1275,6 +1278,9 @@ struct ConfirmedLocalFile {
  	action.replaceMediaOf = file->to.replaceMediaOf;
  
- 	auto caption = PrepareConfirmedFileCaption(history, session, file);
+ 	auto caption = PrepareConfirmedFileCaption(history, file->caption);
 +	if (!isEditing) {
 +		Tele::PrepareSentLinks(caption);
 +	}
@@ -71,7 +73,7 @@ index d6656e12f0cd67bfc5a611b04b0540f58411c853..c97347956705aa294223a07dab6c18f9
  		session,
  		action,
 diff --git a/Telegram/SourceFiles/apiwrap.cpp b/Telegram/SourceFiles/apiwrap.cpp
-index ff87c066815951f0a2f8a4c55a384ca69b92aa1d..e5a38a762cadbbb4f4aee52bf3db8082ef08b6f2 100644
+index bcad7733921f29424acea3ea794f5cdc913cb83d..902773433de66342a9354fbfd75dfe5c47476845 100644
 --- a/Telegram/SourceFiles/apiwrap.cpp
 +++ b/Telegram/SourceFiles/apiwrap.cpp
 @@ -122,6 +122,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
@@ -82,7 +84,7 @@ index ff87c066815951f0a2f8a4c55a384ca69b92aa1d..e5a38a762cadbbb4f4aee52bf3db8082
  
  namespace {
  
-@@ -5072,6 +5073,7 @@ void ApiWrap::sendMessage(
+@@ -5179,6 +5180,7 @@ void ApiWrap::sendMessage(
  		history,
  		_session->user()).flags;
  	TextUtilities::PrepareForSending(left, prepareFlags);

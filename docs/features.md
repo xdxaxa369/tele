@@ -584,7 +584,7 @@ always on, or without a switch of their own.
 | [443](../patches/tdesktop/0443-fix-show-the-remaining-group-slow-mode-wait.patch) | show the time left in a group's slow mode countdown | always on |
 | [446](../patches/tdesktop/0446-fix-retry-file-parts-on-active-upload-sessions.patch) | retry interrupted file parts using an active upload connection | always on |
 | [448](../patches/tdesktop/0448-fix-keep-disappearing-round-videos-protected-from-sc.patch) | preserve screen protection for disappearing round videos | always on |
-| [449](../patches/tdesktop/0449-fix-adapt-export-test-fixtures-to-telegram-desktop-7.patch) | check message export against the current Telegram message types | always on |
+| [449](../patches/tdesktop/0449-fix-preserve-replies-on-docked-files-and-local-folde.patch) | preserve replies on docked attachments, rich message summaries and local folder limits when selecting chats | always on |
 | [450](../patches/tdesktop/0450-fix-link-native-export-settings-and-editor-tests.patch) | check export and editor behavior with the QT settings used in the desktop client | always on |
 | [451](../patches/tdesktop/0451-fix-preserve-reply-quotes-alongside-native-message-s.patch) | keep reply quotes consistent when showing a message summary | with 345 |
 | [452](../patches/tdesktop/0452-fix-test-bot-invitations-and-branded-export-notices.patch) | check message export against the current Telegram message types | always on |

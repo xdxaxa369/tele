@@ -6,19 +6,18 @@ Subject: [PATCH] fix: show oversized stickers as files like the server does
 ---
  Telegram/CMakeLists.txt                       |  2 +
  Telegram/SourceFiles/data/data_document.cpp   |  5 ++
- .../SourceFiles/data/data_media_types.cpp     |  3 +-
  .../SourceFiles/storage/localimageloader.cpp  |  7 ++-
  .../SourceFiles/tele/tele_sticker_truth.cpp   | 48 +++++++++++++++++++
  .../SourceFiles/tele/tele_sticker_truth.h     | 12 +++++
- 6 files changed, 74 insertions(+), 3 deletions(-)
+ 5 files changed, 72 insertions(+), 2 deletions(-)
  create mode 100644 Telegram/SourceFiles/tele/tele_sticker_truth.cpp
  create mode 100644 Telegram/SourceFiles/tele/tele_sticker_truth.h
 
 diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
-index 93f85dfada10a45207e304a47d640ea290b69a36..8e88f9641f3ad56d39a0c66361d25fe44a3fe550 100644
+index c69f4dfcd7573adcc78d7cc0eb89af13b560c929..d3834282bc0ba2c4008b8cf07d41866ff1b0d468 100644
 --- a/Telegram/CMakeLists.txt
 +++ b/Telegram/CMakeLists.txt
-@@ -3204,6 +3204,8 @@ PRIVATE
+@@ -3229,6 +3229,8 @@ PRIVATE
      tele/tele_stars_tools.h
      tele/tele_sticker_captions.cpp
      tele/tele_sticker_captions.h
@@ -28,7 +27,7 @@ index 93f85dfada10a45207e304a47d640ea290b69a36..8e88f9641f3ad56d39a0c66361d25fe4
      tele/tele_streamer_mode.h
      tele/tele_streaming_audio.cpp
 diff --git a/Telegram/SourceFiles/data/data_document.cpp b/Telegram/SourceFiles/data/data_document.cpp
-index 8c50335cef766f06acebbed04fa6e5ae8f04fe18..270bfa64826a3429e02682ef3b36c08058b36442 100644
+index 187f3945063b80ffb60da65e00ab7db711f34cd9..645183ecfa1bf0c9dd3d802835cb149e269d3ca0 100644
 --- a/Telegram/SourceFiles/data/data_document.cpp
 +++ b/Telegram/SourceFiles/data/data_document.cpp
 @@ -43,6 +43,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
@@ -39,7 +38,7 @@ index 8c50335cef766f06acebbed04fa6e5ae8f04fe18..270bfa64826a3429e02682ef3b36c080
  
  #include <QtCore/QBuffer>
  #include <QtCore/QMimeType>
-@@ -367,6 +368,10 @@ void DocumentData::setattributes(
+@@ -371,6 +372,10 @@ void DocumentData::setattributes(
  		| kStreamingSupportedMask);
  	_flags |= kStreamingSupportedUnknown;
  
@@ -50,29 +49,11 @@ index 8c50335cef766f06acebbed04fa6e5ae8f04fe18..270bfa64826a3429e02682ef3b36c080
  	validateLottieSticker();
  
  	auto wasVideoData = isVideoFile() ? std::move(_additional) : nullptr;
-diff --git a/Telegram/SourceFiles/data/data_media_types.cpp b/Telegram/SourceFiles/data/data_media_types.cpp
-index eac7a61f4c22b769395cadd03e4b9e8071029c40..b06ee5e57b17878ddc1b90160a215ab144063a4c 100644
---- a/Telegram/SourceFiles/data/data_media_types.cpp
-+++ b/Telegram/SourceFiles/data/data_media_types.cpp
-@@ -1483,11 +1483,12 @@ bool MediaFile::updateSentMedia(const MTPMessageMedia &media) {
- 		return false;
- 	}
- 	const auto owner = &parent()->history()->owner();
-+	const auto sticker = (_document->sticker() != nullptr);
- 	owner->documentConvert(_document, *content);
- 	if (const auto cover = _videoCover ? data.vvideo_cover() : nullptr) {
- 		owner->photoConvert(_videoCover, *cover);
- 	}
--	return true;
-+	return (_document->sticker() != nullptr) == sticker;
- }
- 
- std::unique_ptr<HistoryView::Media> MediaFile::createView(
 diff --git a/Telegram/SourceFiles/storage/localimageloader.cpp b/Telegram/SourceFiles/storage/localimageloader.cpp
-index 960bc9e74ee18430d3223a5280daa339ebf281c5..6885d9405829f95599be4d9005e9f9bae880afe8 100644
+index a97cb46d0ce0350d9d277449723282395c9994ba..498230e6538474c2e54ec87aac128524069363ff 100644
 --- a/Telegram/SourceFiles/storage/localimageloader.cpp
 +++ b/Telegram/SourceFiles/storage/localimageloader.cpp
-@@ -41,6 +41,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+@@ -40,6 +40,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
  #include "ui/image/image_prepare.h"
  #include "window/themes/window_theme_preview.h"
  #include "tele/tele_gif_video.h"
@@ -80,7 +61,7 @@ index 960bc9e74ee18430d3223a5280daa339ebf281c5..6885d9405829f95599be4d9005e9f9ba
  
  #include <QtCore/QBuffer>
  #include <QtGui/QImageWriter>
-@@ -673,8 +674,10 @@ bool FileLoadTask::CheckForImage(
+@@ -676,8 +677,10 @@ bool FileLoadTask::CheckForImage(
  		std::unique_ptr<Ui::PreparedFileInformation> &result) {
  	auto read = [&] {
  		if (filepath.endsWith(u".tgs"_q, Qt::CaseInsensitive)) {

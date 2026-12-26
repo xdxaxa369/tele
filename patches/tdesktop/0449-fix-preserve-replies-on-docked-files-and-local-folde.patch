@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 12:00:44 +0100
+Subject: [PATCH] fix: preserve replies on docked files and local folder limits
+ on telegram desktop 7.5.4
+
+---
+ .../SourceFiles/boxes/choose_filter_box.cpp    |  5 ++---
+ .../SourceFiles/history/history_widget.cpp     |  2 +-
+ .../tele/scripting/tele_script_hooks.cpp       |  2 +-
+ Telegram/SourceFiles/tele/tele_drafts_box.cpp  |  6 +++++-
+ .../SourceFiles/tele/tele_local_folders.cpp    | 18 ++++++++++++++++++
+ Telegram/SourceFiles/tele/tele_local_folders.h |  4 ++++
+ Telegram/SourceFiles/tele/tele_shortcuts.cpp   |  6 +++++-
+ 7 files changed, 36 insertions(+), 7 deletions(-)
+
+diff --git a/Telegram/SourceFiles/boxes/choose_filter_box.cpp b/Telegram/SourceFiles/boxes/choose_filter_box.cpp
+index 18892690379672d4ff699ee53acdfba38dd8c240..d8e1539de47342627bf2b12557ba06d31309b35c 100644
+--- a/Telegram/SourceFiles/boxes/choose_filter_box.cpp
++++ b/Telegram/SourceFiles/boxes/choose_filter_box.cpp
+@@ -304,7 +304,7 @@ void AddCreateFilterAction(
+ 				return id;
+ 			};
+ 			const auto limits = Data::PremiumLimits(session);
+-			const auto max = limits.dialogFiltersChatsCurrent();
++			const auto max = Tele::FolderChatsLimit(limits.dialogFiltersChatsCurrent());
+ 			if (chats.size() > max) {
+ 				strong->show(Box(FilterChatsLimitBox, session, max, true));
+ 				return;
+@@ -378,8 +378,7 @@ bool ChangeSelectedChats(
+ 		return false;
+ 	}
+ 	const auto limits = Data::PremiumLimits(session);
+-	if (!Tele::IsLocalFolder(id)
+-		&& i - list.begin() > limits.dialogFiltersCurrent()) {
++	if (Tele::ServerFolderOverLimit(session, id, limits.dialogFiltersCurrent())) {
+ 		controller->show(Box(FiltersLimitBox, session, std::nullopt));
+ 		return false;
+ 	}
+diff --git a/Telegram/SourceFiles/history/history_widget.cpp b/Telegram/SourceFiles/history/history_widget.cpp
+index 4aa204075076a93cdceb52fb76e12b0572e79c6f..cdb1a2344c1a394caf8065021e9b97770bb022f6 100644
+--- a/Telegram/SourceFiles/history/history_widget.cpp
++++ b/Telegram/SourceFiles/history/history_widget.cpp
+@@ -700,7 +700,7 @@ HistoryWidget::HistoryWidget(
+ 			.send = [=](
+ 					std::shared_ptr<Ui::PreparedBundle> bundle,
+ 					Api::SendOptions options) {
+-				sendingFilesConfirmed(std::move(bundle), options);
++				sendingFilesConfirmed(std::move(bundle), options, replyTo());
+ 			},
+ 			.sendSticker = [=](
+ 					not_null<DocumentData*> document,
+diff --git a/Telegram/SourceFiles/tele/scripting/tele_script_hooks.cpp b/Telegram/SourceFiles/tele/scripting/tele_script_hooks.cpp
+index 072f340c8f102973712ce9ba3f804842c3f13df9..991a0c6291beec9d1993557ffae068ab25c27d30 100644
+--- a/Telegram/SourceFiles/tele/scripting/tele_script_hooks.cpp
++++ b/Telegram/SourceFiles/tele/scripting/tele_script_hooks.cpp
+@@ -2824,7 +2824,7 @@ bool Host::interceptSendRich(
+ 			const auto page = full ? full : item->richPage();
+ 			item->destroy();
+ 			if (page) {
+-				session->api().sendRichMessage(page, richMessage, copy);
++				session->api().sendRichMessage(page, summary, richMessage, copy);
+ 			}
+ 		},
+ 		.dropped = [=] {
+diff --git a/Telegram/SourceFiles/tele/tele_drafts_box.cpp b/Telegram/SourceFiles/tele/tele_drafts_box.cpp
+index 0c305f81a42a06f4e55eb69d4d296d27f1f07c72..cdb039300f4acc2dfcea639dbcf5229b6b0ac21d 100644
+--- a/Telegram/SourceFiles/tele/tele_drafts_box.cpp
++++ b/Telegram/SourceFiles/tele/tele_drafts_box.cpp
+@@ -294,7 +294,11 @@ bool SendDraft(
+ 					: tr::lng_attach_failed(tr::now)));
+ 			return false;
+ 		}
+-		session->api().sendRichMessage(page, *serialized.value, action);
++		session->api().sendRichMessage(
++			page,
++			Iv::FlattenRichPageSummary(page),
++			*serialized.value,
++			action);
+ 		sent();
+ 		return true;
+ 	} else if (!files) {
+diff --git a/Telegram/SourceFiles/tele/tele_local_folders.cpp b/Telegram/SourceFiles/tele/tele_local_folders.cpp
+index b095af590d6970719d8b9e0461833d12cd8cfba2..a5517319f71c422374dab6f11ce0ec12e37d5598 100644
+--- a/Telegram/SourceFiles/tele/tele_local_folders.cpp
++++ b/Telegram/SourceFiles/tele/tele_local_folders.cpp
+@@ -708,6 +708,24 @@ int LocalFolderTabs(not_null<Main::Session*> session) {
+ 		&Data::ChatFilter::id));
+ }
+ 
++bool ServerFolderOverLimit(
++		not_null<Main::Session*> session,
++		FilterId id,
++		int serverLimit) {
++	if (IsLocalFolder(id)) {
++		return false;
++	}
++	auto index = 0;
++	for (const auto &filter : session->data().chatsFilters().list()) {
++		if (filter.id() == id) {
++			return index > serverLimit;
++		} else if (!IsLocalFolder(filter.id())) {
++			++index;
++		}
++	}
++	return true;
++}
++
+ int FolderCountLimit(int serverLimit) {
+ 	return LocalFolders() ? kNoLimit : serverLimit;
+ }
+diff --git a/Telegram/SourceFiles/tele/tele_local_folders.h b/Telegram/SourceFiles/tele/tele_local_folders.h
+index 9d0f05c05c307987374eb12e2d5038b4315e6952..598b3a5a22b50e7a7f852ea5c62068763d2119e0 100644
+--- a/Telegram/SourceFiles/tele/tele_local_folders.h
++++ b/Telegram/SourceFiles/tele/tele_local_folders.h
+@@ -17,6 +17,10 @@ namespace Tele {
+ 
+ [[nodiscard]] bool IsLocalFolder(FilterId id);
+ [[nodiscard]] int LocalFolderTabs(not_null<Main::Session*> session);
++[[nodiscard]] bool ServerFolderOverLimit(
++		not_null<Main::Session*> session,
++		FilterId id,
++		int serverLimit);
+ [[nodiscard]] int FolderCountLimit(int serverLimit);
+ [[nodiscard]] int FolderChatsLimit(int serverLimit);
+ [[nodiscard]] rpl::producer<int> FolderChatsLimitValue(
+diff --git a/Telegram/SourceFiles/tele/tele_shortcuts.cpp b/Telegram/SourceFiles/tele/tele_shortcuts.cpp
+index 062e78861c91ab5c814c06b4cd761bdb97f67da6..44709d78b48c3cbb9e467da32a507e649f4593e4 100644
+--- a/Telegram/SourceFiles/tele/tele_shortcuts.cpp
++++ b/Telegram/SourceFiles/tele/tele_shortcuts.cpp
+@@ -445,7 +445,11 @@ void SendMedia(
+ 			AddSkipped(skipped, u"rich messages"_q);
+ 			return false;
+ 		}
+-		api->sendRichMessage(page, *serialized.value, action);
++		api->sendRichMessage(
++			page,
++			Iv::FlattenRichPageSummary(page),
++			*serialized.value,
++			action);
+ 		return true;
+ 	}
+ 	case Kind::Media:

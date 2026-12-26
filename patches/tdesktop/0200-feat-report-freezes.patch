@@ -7,21 +7,21 @@ Subject: [PATCH] feat: report freezes
  Telegram/CMakeLists.txt                       |   2 +
  Telegram/SourceFiles/core/application.cpp     |   2 +
  .../SourceFiles/core/crash_report_window.cpp  |   4 +-
- Telegram/SourceFiles/core/sandbox.cpp         |   3 +-
+ Telegram/SourceFiles/core/sandbox.cpp         |   7 +-
  .../SourceFiles/platform/win/webauthn_win.cpp |  37 +-
  Telegram/SourceFiles/tele/tele_crash.cpp      |  16 +-
  Telegram/SourceFiles/tele/tele_crash.h        |   4 +-
  .../SourceFiles/tele/tele_freeze_watchdog.cpp | 395 ++++++++++++++++++
  .../SourceFiles/tele/tele_freeze_watchdog.h   |  22 +
- 9 files changed, 464 insertions(+), 21 deletions(-)
+ 9 files changed, 468 insertions(+), 21 deletions(-)
  create mode 100644 Telegram/SourceFiles/tele/tele_freeze_watchdog.cpp
  create mode 100644 Telegram/SourceFiles/tele/tele_freeze_watchdog.h
 
 diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
-index 7e7be5b3d7716d42ebeff75050af46b89ae8939f..72240a24cd192b44a66b8691ec4d265c8965a60d 100644
+index 0c705b950ab010c8bdddbdb25c774b9519a01244..172ae6df171374c1f27548914a09ab9f1d25fa3b 100644
 --- a/Telegram/CMakeLists.txt
 +++ b/Telegram/CMakeLists.txt
-@@ -3068,6 +3068,8 @@ PRIVATE
+@@ -3093,6 +3093,8 @@ PRIVATE
      tele/tele_field_resize.h
      tele/tele_folders.cpp
      tele/tele_folders.h
@@ -31,10 +31,10 @@ index 7e7be5b3d7716d42ebeff75050af46b89ae8939f..72240a24cd192b44a66b8691ec4d265c
      tele/tele_full_preview.h
      tele/tele_gif_video.cpp
 diff --git a/Telegram/SourceFiles/core/application.cpp b/Telegram/SourceFiles/core/application.cpp
-index ea32bbbfb79a806e643e56882e3cc3abfa405115..277c365d007aa6f3deb78113810844113eed3079 100644
+index 6587226c180602ad513162f58b12a5a8110d6b0f..72696bead66904a0c278c10e0b787e85805ec085 100644
 --- a/Telegram/SourceFiles/core/application.cpp
 +++ b/Telegram/SourceFiles/core/application.cpp
-@@ -116,6 +116,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+@@ -118,6 +118,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
  #include "tele/tele_list_keys.h"
  #include "tele/tele_mtp_console.h"
  #include "tele/tele_counters.h"
@@ -42,7 +42,7 @@ index ea32bbbfb79a806e643e56882e3cc3abfa405115..277c365d007aa6f3deb7811381084411
  
  #include <QtCore/QStandardPaths>
  #include <QtCore/QMimeDatabase>
-@@ -375,6 +376,7 @@ void Application::run() {
+@@ -385,6 +386,7 @@ void Application::run() {
  	Tele::StartReduceMotion();
  	Tele::StartListKeys();
  	Tele::StartMtpConsole();
@@ -80,18 +80,22 @@ index 75860f6616b2af99c80a85bbb24d867dfd217bb0..4160f7fa96399f04341c3a31e16f50ba
  	if (CrashReports::Restart() == CrashReports::CantOpen) {
  		new NotStartedWindow();
 diff --git a/Telegram/SourceFiles/core/sandbox.cpp b/Telegram/SourceFiles/core/sandbox.cpp
-index 969ecdf2dbedea508567bb3d0919d28865692a23..5a731ad5c9a6b3806d6028b76f2b762fa5cc3b4b 100644
+index 12acdefe36d561c3e4cc134b71f66a7809783bb8..aadcc85c8be6ea8efaa24182280d58463dd00dec 100644
 --- a/Telegram/SourceFiles/core/sandbox.cpp
 +++ b/Telegram/SourceFiles/core/sandbox.cpp
-@@ -24,6 +24,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
- #include "base/invoke_queued.h"
- #include "base/options.h"
- #include "ui/window_palette.h"
+@@ -23,6 +23,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "core/update_checker.h"
+ #include "platform/platform_specific.h"
+ #include "tgw/tgw_runtime.h"
++#include "core/deadlock_detector.h"
++#include "base/invoke_queued.h"
++#include "base/options.h"
++#include "ui/window_palette.h"
 +#include "tele/tele_freeze_watchdog.h"
  #include "ui/style/style_core_palette.h"
- 
- #ifdef Q_OS_MACOS
-@@ -483,7 +484,7 @@ void Sandbox::singleInstanceChecked() {
+ #include "ui/window_palette.h"
+ #include "window/notifications_manager.h"
+@@ -496,7 +501,7 @@ void Sandbox::singleInstanceChecked() {
  		new NotStartedWindow();
  		return;
  	}

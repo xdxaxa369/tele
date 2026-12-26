@@ -13,10 +13,10 @@ Subject: [PATCH] feat: glide at the screen refresh rate
  6 files changed, 156 insertions(+), 8 deletions(-)
 
 diff --git a/ui/effects/animations.cpp b/ui/effects/animations.cpp
-index bb268d6a0ff6ab3c2109c852603315854aba3b8d..b60b959ef868dac9023a7bfbf5d4bb2d383cfd98 100644
+index e401e394dbf93cfc64794402b22753047b4dad93..25a055e25ce91d10889d81fb1d87985baee35f2f 100644
 --- a/ui/effects/animations.cpp
 +++ b/ui/effects/animations.cpp
-@@ -18,6 +18,9 @@
+@@ -20,6 +20,9 @@
  #include <range/v3/algorithm/remove_if.hpp>
  #include <range/v3/algorithm/remove.hpp>
  #include <range/v3/algorithm/find.hpp>
@@ -26,7 +26,7 @@ index bb268d6a0ff6ab3c2109c852603315854aba3b8d..b60b959ef868dac9023a7bfbf5d4bb2d
  
  namespace Ui {
  namespace Animations {
-@@ -28,6 +31,29 @@ constexpr auto kIgnoreUpdatesTimeout = crl::time(4);
+@@ -34,6 +37,29 @@ constexpr auto kStartingMaxStep = crl::time(20);
  
  Manager *ManagerInstance = nullptr;
  bool ScheduleWithInvokeQueued = false;
@@ -56,11 +56,11 @@ index bb268d6a0ff6ab3c2109c852603315854aba3b8d..b60b959ef868dac9023a7bfbf5d4bb2d
  
  } // namespace
  
-@@ -130,6 +156,25 @@ void Manager::update() {
+@@ -159,6 +185,25 @@ void Manager::update(crl::time now) {
  	if (_forceImmediateUpdate) {
  		_forceImmediateUpdate = false;
  	}
-+	const auto high = HighRateTick();
++	const auto high = _refreshTicking ? 0. : HighRateTick();
 +	// Others step on the high tick nearest to their usual one.
 +	const auto all = (high == 0.)
 +		|| (now - NormalLast >= float64(kAnimationTick) - high / 2.);
@@ -82,9 +82,9 @@ index bb268d6a0ff6ab3c2109c852603315854aba3b8d..b60b959ef868dac9023a7bfbf5d4bb2d
  	schedule();
  
  	_updating = true;
-@@ -137,6 +182,10 @@ void Manager::update() {
- 
- 	_lastUpdateTime = now;
+@@ -169,6 +214,10 @@ void Manager::update(crl::time now) {
+ 		element.get()->skipBusyTime(lastUpdateTime, now);
+ 	}
  	const auto isFinished = [&](const ActiveBasicPointer &element) {
 +		if (high > 0.
 +			&& !(IsHighRate(element.get()) ? highDue : all)) {
@@ -93,10 +93,10 @@ index bb268d6a0ff6ab3c2109c852603315854aba3b8d..b60b959ef868dac9023a7bfbf5d4bb2d
  		return !element.call(now);
  	};
  	_active.erase(ranges::remove_if(_active, isFinished), end(_active));
-@@ -183,6 +232,15 @@ void Manager::schedule() {
- 		if (_forceImmediateUpdate) {
- 			_forceImmediateUpdate = false;
- 			updateQueued();
+@@ -221,6 +270,15 @@ void Manager::schedule() {
+ 		} else if (_refreshTicking) {
+ 			_refreshTicker->request();
+ 			_timerId = startTimer(kRefreshTimeout, Qt::PreciseTimer);
 +		} else if (HighRateTick() > 0.) {
 +			const auto wait = HighRateNext - float64(crl::now());
 +			if (wait >= 0.5) {
@@ -109,7 +109,7 @@ index bb268d6a0ff6ab3c2109c852603315854aba3b8d..b60b959ef868dac9023a7bfbf5d4bb2d
  		} else {
  			const auto next = _lastUpdateTime + kAnimationTick;
  			const auto now = crl::now();
-@@ -218,5 +276,23 @@ void Manager::SetScheduleWithInvokeQueued(bool value) {
+@@ -256,5 +314,23 @@ void Manager::SetScheduleWithInvokeQueued(bool value) {
  	ScheduleWithInvokeQueued = value;
  }
  
@@ -134,10 +134,10 @@ index bb268d6a0ff6ab3c2109c852603315854aba3b8d..b60b959ef868dac9023a7bfbf5d4bb2d
  } // namespace Animations
  } // namespace Ui
 diff --git a/ui/effects/animations.h b/ui/effects/animations.h
-index 320d22dd59eec10cf4e4c8dda542769aaeb04b2d..b49f4f2890abad20f1e2cb90cd302038f003a5e9 100644
+index 238b175c90817f9d76f1b01dbb275dd17d5a357a..4f75f1330f3cf919c48ddcf521718126ae0c9120 100644
 --- a/ui/effects/animations.h
 +++ b/ui/effects/animations.h
-@@ -170,6 +170,11 @@ public:
+@@ -174,6 +174,11 @@ public:
  
  	static void SetScheduleWithInvokeQueued(bool value);
  

@@ -24,10 +24,10 @@ Subject: [PATCH] fix: keep deleted messages across accounts and chat timers
  create mode 100644 Telegram/SourceFiles/tele/tele_kept_pending.h
 
 diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
-index d5cb75e97a956b2cca1c5579fbe4c6a2b3177574..30edec8bdfe10b3edc52f7534eebb7ff377c642a 100644
+index 60d98ddbf255ad74492a82c1d478ca59e10b9c22..5bd6ef9fb8790dc05481cd96a9156841c2d19794 100644
 --- a/Telegram/CMakeLists.txt
 +++ b/Telegram/CMakeLists.txt
-@@ -3348,6 +3348,7 @@ PRIVATE
+@@ -3373,6 +3373,7 @@ PRIVATE
      tele/tele_kept_chats.h
      tele/tele_kept_expiry.cpp
      tele/tele_kept_expiry.h
@@ -530,7 +530,7 @@ index 147622d1d0db6dfb3ca2bbc8b8ddd6b1109afb56..358756e33cf24301df05568b32e3a3c3
  		"Waiting %1 to send %2 of %3…": "Очікування %1 перед надсиланням %2 з %3…",
  		"Waiting for %1 to get online": "Очікування, поки %1 з'явиться в мережі",
 diff --git a/Telegram/SourceFiles/data/data_session.cpp b/Telegram/SourceFiles/data/data_session.cpp
-index 5a57f95f671925b0d495db53b14ef9392bc63167..14c4a4e813ef0fedc6e7d787a5d63f4aad454dee 100644
+index 9adf4431a25cc54a0f48bd6f8735786cfa6ccc88..fc2c4676100522ce1c5457525f6c3f9b236567e6 100644
 --- a/Telegram/SourceFiles/data/data_session.cpp
 +++ b/Telegram/SourceFiles/data/data_session.cpp
 @@ -100,6 +100,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
@@ -541,7 +541,7 @@ index 5a57f95f671925b0d495db53b14ef9392bc63167..14c4a4e813ef0fedc6e7d787a5d63f4a
  #include "tele/tele_kept_chats.h"
  #include "tele/tele_local_folders.h"
  #include "tele/tele_local_pins.h"
-@@ -3305,6 +3306,7 @@ void Session::registerMessage(not_null<HistoryItem*> item) {
+@@ -3316,6 +3317,7 @@ void Session::registerMessage(not_null<HistoryItem*> item) {
  	if (!peerIsChannel(peerId) && IsServerMsgId(itemId)) {
  		_nonChannelMessages.emplace(itemId, item);
  	}
@@ -549,7 +549,7 @@ index 5a57f95f671925b0d495db53b14ef9392bc63167..14c4a4e813ef0fedc6e7d787a5d63f4a
  }
  
  void Session::registerMessageTTL(TimeId when, not_null<HistoryItem*> item) {
-@@ -3364,6 +3366,7 @@ void Session::checkTTLs() {
+@@ -3375,6 +3377,7 @@ void Session::checkTTLs() {
  		}
  		expired.insert(expired.end(), items.begin(), items.end());
  	}
@@ -557,7 +557,7 @@ index 5a57f95f671925b0d495db53b14ef9392bc63167..14c4a4e813ef0fedc6e7d787a5d63f4a
  	if (!expired.empty()) {
  		notifyItemsAboutToBeDestroyed(expired);
  		for (const auto &item : expired) {
-@@ -3492,6 +3495,7 @@ void Session::processMessagesDeleted(
+@@ -3503,6 +3506,7 @@ void Session::processMessagesDeleted(
  		PeerId peerId,
  		const QVector<MTPint> &data) {
  	Tgw::ClearMessagesStorage(_session, peerId, data);
@@ -565,7 +565,7 @@ index 5a57f95f671925b0d495db53b14ef9392bc63167..14c4a4e813ef0fedc6e7d787a5d63f4a
  	const auto list = messagesList(peerId);
  	const auto affected = historyLoaded(peerId);
  	if (!list && !affected) {
-@@ -3527,6 +3531,7 @@ void Session::processMessagesDeleted(
+@@ -3538,6 +3542,7 @@ void Session::processMessagesDeleted(
  
  void Session::processNonChannelMessagesDeleted(const QVector<MTPint> &data) {
  	Tgw::ClearNonChannelStorage(_session, data);
@@ -574,10 +574,10 @@ index 5a57f95f671925b0d495db53b14ef9392bc63167..14c4a4e813ef0fedc6e7d787a5d63f4a
  	auto historiesToCheck = base::flat_set<not_null<History*>>();
  	for (const auto &messageId : data) {
 diff --git a/Telegram/SourceFiles/history/history_item.cpp b/Telegram/SourceFiles/history/history_item.cpp
-index 5ad66200876d19ecb43743d1b65e7ebc7db5498b..eb5fae46a6ce4cb7f973b2478748f4bda7c33e40 100644
+index 57f4a02a00ad2cf6551ed30148abfdcca7333ecc..c1cfa939c3071d8366a5b48a18a10ae79fb2737a 100644
 --- a/Telegram/SourceFiles/history/history_item.cpp
 +++ b/Telegram/SourceFiles/history/history_item.cpp
-@@ -4550,6 +4550,9 @@ bool HistoryItem::canUpdateDate() const {
+@@ -4553,6 +4553,9 @@ bool HistoryItem::canUpdateDate() const {
  }
  
  void HistoryItem::applyTTL(TimeId destroyAt) {
@@ -587,7 +587,7 @@ index 5ad66200876d19ecb43743d1b65e7ebc7db5498b..eb5fae46a6ce4cb7f973b2478748f4bd
  	if (destroyAt && isTtlCoveredMedia()) {
  		const auto selfdestruct = Get<HistoryServiceSelfDestruct>();
  		const auto armed = selfdestruct
-@@ -4567,8 +4570,9 @@ void HistoryItem::applyTTL(TimeId destroyAt) {
+@@ -4570,8 +4573,9 @@ void HistoryItem::applyTTL(TimeId destroyAt) {
  		return;
  	} else if (base::unixtime::now() >= _ttlDestroyAt) {
  		const auto session = &_history->session();

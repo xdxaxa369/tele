@@ -9,13 +9,12 @@ Subject: [PATCH] feat: captioned stickers go to the docked media
  .../chat_helpers/tabbed_selector.h            |   1 +
  .../SourceFiles/history/history_widget.cpp    |  17 +-
  .../history_view_compose_controls.cpp         |  16 +
- .../view/history_view_scheduled_section.cpp   |   4 +
  .../SourceFiles/tele/tele_docked_media.cpp    | 437 +++++++++++++++---
  Telegram/SourceFiles/tele/tele_docked_media.h |  17 +
  .../SourceFiles/tele/tele_menu_registry.cpp   |   9 +-
  .../tele/tele_sticker_captions.cpp            |  29 +-
  .../SourceFiles/tele/tele_sticker_captions.h  |   7 +-
- 11 files changed, 482 insertions(+), 77 deletions(-)
+ 10 files changed, 478 insertions(+), 77 deletions(-)
 
 diff --git a/Telegram/SourceFiles/chat_helpers/gifs_list_widget.cpp b/Telegram/SourceFiles/chat_helpers/gifs_list_widget.cpp
 index 5d0f20e41f1bef8eb3d5eb936b8b149ab5b4c14e..63ff932f5eb0d72b4e802d9dd1e18d937d1683d2 100644
@@ -88,10 +87,10 @@ index f22028aa9332ffc0460fd6dc89ce48ab17b6bc3a..67643514751a6f49fb4ac9cbc183af32
  
  struct PhotoChosen {
 diff --git a/Telegram/SourceFiles/history/history_widget.cpp b/Telegram/SourceFiles/history/history_widget.cpp
-index 2fd1b9a3c45cba24a55d0d42434a0a5148a54e79..00ff201d14b7fcd6b3af0966fa0cb03c525ddf1c 100644
+index c16cff271a88e63f39646e507fbab70f4e4e863e..5f908e2c1062ac9343cba3f5c342206aa903007c 100644
 --- a/Telegram/SourceFiles/history/history_widget.cpp
 +++ b/Telegram/SourceFiles/history/history_widget.cpp
-@@ -654,6 +654,15 @@ HistoryWidget::HistoryWidget(
+@@ -663,6 +663,15 @@ HistoryWidget::HistoryWidget(
  					Api::SendOptions options) {
  				sendingFilesConfirmed(std::move(bundle), options);
  			},
@@ -107,7 +106,7 @@ index 2fd1b9a3c45cba24a55d0d42434a0a5148a54e79..00ff201d14b7fcd6b3af0966fa0cb03c
  			.sendMenuDetails = [=] { return sendMenuDetails(); },
  		});
  	_teleFieldResize = std::make_unique<Tele::FieldResize>(
-@@ -2804,7 +2813,13 @@ void HistoryWidget::fileChosen(ChatHelpers::FileChosen &&data) {
+@@ -2851,7 +2860,13 @@ void HistoryWidget::fileChosen(ChatHelpers::FileChosen &&data) {
  			ChatHelpers::InsertEmojiFromPicker(_field.data(), data);
  		}
  	} else if (_history) {
@@ -119,14 +118,14 @@ index 2fd1b9a3c45cba24a55d0d42434a0a5148a54e79..00ff201d14b7fcd6b3af0966fa0cb03c
 +				data.document)) {
 +			return;
 +		} else if (data.needsCaption) {
+ 			closeModesHidingComposer();
  			const auto document = data.document;
  			const auto from = data.messageSendingFrom;
- 			Ui::SendGifWithCaption(
 diff --git a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
-index dd7a0be8448a7a89af51c5613370f23f6bd13f59..9a2e9e0f2a368b9586d97f0213831063fbeccc34 100644
+index 3647e51b89497f5192a885bd1c5d09c657f37301..d1276127fc482f66b431483f9d5aabc5a9758191 100644
 --- a/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
 +++ b/Telegram/SourceFiles/history/view/controls/history_view_compose_controls.cpp
-@@ -1695,6 +1695,16 @@ void ComposeControls::setupTeleDocked() {
+@@ -1712,6 +1712,16 @@ void ComposeControls::setupTeleDocked() {
  					_sendAsFileConfirmed(std::move(bundle), options);
  				}
  			},
@@ -143,7 +142,7 @@ index dd7a0be8448a7a89af51c5613370f23f6bd13f59..9a2e9e0f2a368b9586d97f0213831063
  			.sendMenuDetails = [=] { return sendMenuDetails(); },
  			.scheduled = (_mode == Mode::Scheduled),
  		});
-@@ -4443,6 +4453,12 @@ void ComposeControls::initTabbedSelector() {
+@@ -4564,6 +4574,12 @@ void ComposeControls::initTabbedSelector() {
  				ChatHelpers::InsertEmojiFromPicker(_field, data);
  			}
  		} else if (data.needsCaption && _history) {
@@ -153,24 +152,9 @@ index dd7a0be8448a7a89af51c5613370f23f6bd13f59..9a2e9e0f2a368b9586d97f0213831063
 +					data.document)) {
 +				return;
 +			}
- 			const auto document = data.document;
- 			const auto from = data.messageSendingFrom;
- 			Ui::SendGifWithCaption(
-diff --git a/Telegram/SourceFiles/history/view/history_view_scheduled_section.cpp b/Telegram/SourceFiles/history/view/history_view_scheduled_section.cpp
-index 93316214a66905edd6840a6797ae75b70c45839a..c53ede54b42bea8d334ef0293f468e63178b5502 100644
---- a/Telegram/SourceFiles/history/view/history_view_scheduled_section.cpp
-+++ b/Telegram/SourceFiles/history/view/history_view_scheduled_section.cpp
-@@ -479,6 +479,10 @@ void ScheduledWidget::setupComposeControls() {
- 			messageToSend.textWithTags = data.caption;
- 			sendExistingDocument(document, std::move(messageToSend));
- 		});
-+		if (data.options.scheduled) {
-+			callback(data.options);
-+			return;
-+		}
- 		controller()->show(
- 			PrepareScheduleBox(this, _show, sendMenuDetails(), callback));
- 	}, lifetime());
+ 			if (_gifCaptionRequested) {
+ 				_gifCaptionRequested();
+ 			}
 diff --git a/Telegram/SourceFiles/tele/tele_docked_media.cpp b/Telegram/SourceFiles/tele/tele_docked_media.cpp
 index 13ef03e26e57f13b22a4576beb76f4d994ac6d14..3c61e29d1ae7e46e1f40c5ffdb0ef076db4d1f05 100644
 --- a/Telegram/SourceFiles/tele/tele_docked_media.cpp

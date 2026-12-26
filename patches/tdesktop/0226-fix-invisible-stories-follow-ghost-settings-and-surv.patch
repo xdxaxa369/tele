@@ -21,10 +21,10 @@ Subject: [PATCH] fix: invisible stories follow ghost settings and survive a
  create mode 100644 Telegram/SourceFiles/tele/tele_invisible_stories.h
 
 diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
-index 168292568ae6464241534df8e8f36d531eeee426..cab4eab6bf1b628ed001951203054cc51aed6bc7 100644
+index b2f83f2f760dcc8398d78cf1b821546c6302c8df..873f331674073cfb52f6a859fb2933260bac1c7a 100644
 --- a/Telegram/CMakeLists.txt
 +++ b/Telegram/CMakeLists.txt
-@@ -3141,6 +3141,8 @@ PRIVATE
+@@ -3166,6 +3166,8 @@ PRIVATE
      tele/tele_inline_via.h
      tele/tele_invisible.cpp
      tele/tele_invisible.h
@@ -34,7 +34,7 @@ index 168292568ae6464241534df8e8f36d531eeee426..cab4eab6bf1b628ed001951203054cc5
      tele/tele_kept_store.h
      tele/tele_list_keys.cpp
 diff --git a/Telegram/SourceFiles/data/data_stories.cpp b/Telegram/SourceFiles/data/data_stories.cpp
-index c406ea2e90a81680ee541a6c884c570d8453d8b6..cc904a6420bc7a07e705dd3d55f89411d69ab6ed 100644
+index ef7229590d2887dbf6d8d817de02797a3221a2f7..594cbff405d825a704253e6d0017dc4745ffafbb 100644
 --- a/Telegram/SourceFiles/data/data_stories.cpp
 +++ b/Telegram/SourceFiles/data/data_stories.cpp
 @@ -29,6 +29,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
@@ -46,7 +46,7 @@ index c406ea2e90a81680ee541a6c884c570d8453d8b6..cc904a6420bc7a07e705dd3d55f89411
  #include "tele/tele_options.h"
  
  namespace Data {
-@@ -457,9 +459,11 @@ void Stories::parseAndApply(
+@@ -453,9 +455,11 @@ void Stories::parseAndApply(
  	const auto &data = stories.data();
  	const auto peerId = peerFromMTP(data.vpeer());
  	const auto already = _readTill.find(peerId);
@@ -60,13 +60,13 @@ index c406ea2e90a81680ee541a6c884c570d8453d8b6..cc904a6420bc7a07e705dd3d55f89411
  	const auto peer = _owner->peer(peerId);
  	auto result = StoriesSource{
  		.peer = peer,
-@@ -1268,13 +1272,16 @@ void Stories::markAsRead(FullStoryId id, bool viewed) {
- 		return;
+@@ -1284,13 +1288,16 @@ void Stories::markAsRead(FullStoryId id, bool viewed) {
  	}
  	const auto story = *maybeStory;
+ 	const auto expired = story->expired();
 -	const auto invisible = Tele::InvisibleStories();
 +	const auto invisible = Tele::InvisibleStories(story->peer());
- 	if (!invisible && story->expired() && story->inProfile()) {
+ 	if (!invisible && expired && story->inProfile()) {
  		_incrementViewsPending[id.peer].emplace(id.story);
  		if (!_incrementViewsTimer.isActive()) {
  			_incrementViewsTimer.callOnce(kIncrementViewsDelay);
@@ -75,10 +75,10 @@ index c406ea2e90a81680ee541a6c884c570d8453d8b6..cc904a6420bc7a07e705dd3d55f89411
 +	if (invisible) {
 +		Tele::RememberStoryRead(&_owner->session(), id);
 +	}
- 	if (!bumpReadTill(id.peer, id.story) || invisible) {
- 		return;
- 	}
-@@ -2401,6 +2408,10 @@ void Stories::requestReadTills() {
+ 	if (!bumpReadTill(id.peer, id.story)
+ 		|| invisible
+ 		|| (expired && !_all.contains(id.peer))) {
+@@ -2419,6 +2426,10 @@ void Stories::requestReadTills() {
  	)).done([=](const MTPUpdates &result) {
  		_readTillReceived = true;
  		api->applyUpdates(result);
@@ -90,18 +90,18 @@ index c406ea2e90a81680ee541a6c884c570d8453d8b6..cc904a6420bc7a07e705dd3d55f89411
  			updatePeerStoriesState(peer, recent);
  		}
 diff --git a/Telegram/SourceFiles/media/stories/media_stories_controller.cpp b/Telegram/SourceFiles/media/stories/media_stories_controller.cpp
-index 780d969a77444e8726edc481abcd2525767be3b7..bf62bd8289620634dc8bc9cefda15e74394dde90 100644
+index 000065b349ac65fecd77e01ee334f7441da72d31..c17ae55fed9770be6e734a3fba12280dd237465a 100644
 --- a/Telegram/SourceFiles/media/stories/media_stories_controller.cpp
 +++ b/Telegram/SourceFiles/media/stories/media_stories_controller.cpp
-@@ -49,6 +49,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+@@ -48,6 +48,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "media/stories/media_stories_stealth.h"
  #include "media/stories/media_stories_view.h"
  #include "payments/payments_reaction_process.h"
- #include "settings/settings_credits_graphics.h"
 +#include "tele/tele_invisible_stories.h"
  #include "tele/tele_peer_id.h"
  #include "ui/boxes/confirm_box.h"
  #include "ui/boxes/report_box_graphics.h"
-@@ -666,6 +667,14 @@ void Controller::toggleLiked() {
+@@ -665,6 +666,14 @@ void Controller::toggleLiked() {
  }
  
  bool Controller::reactionChosen(ReactionsMode mode, ChosenReaction chosen) {
@@ -116,7 +116,7 @@ index 780d969a77444e8726edc481abcd2525767be3b7..bf62bd8289620634dc8bc9cefda15e74
  	auto result = true;
  	if (mode == ReactionsMode::Message) {
  		result = _replyArea->sendReaction(chosen.id);
-@@ -1316,9 +1325,7 @@ ClickHandlerPtr Controller::lookupAreaHandler(QPoint point) const {
+@@ -1315,9 +1324,7 @@ ClickHandlerPtr Controller::lookupAreaHandler(QPoint point) const {
  					raw->playEffect();
  					if (const auto now = story()) {
  						if (now->sentReactionId() != id) {
@@ -128,10 +128,10 @@ index 780d969a77444e8726edc481abcd2525767be3b7..bf62bd8289620634dc8bc9cefda15e74
  					}
  				}),
 diff --git a/Telegram/SourceFiles/media/stories/media_stories_reply.cpp b/Telegram/SourceFiles/media/stories/media_stories_reply.cpp
-index 20045720db909250ec3f3e4e2b3b1b502e408fb0..44ec31f5fae400494b53fdab26a5fe354a0493f5 100644
+index b19c61cca6c37ec36e1da38e1266a5065f0e202d..48996320575c8a16b0a0c82b33d4a97d15b6df77 100644
 --- a/Telegram/SourceFiles/media/stories/media_stories_reply.cpp
 +++ b/Telegram/SourceFiles/media/stories/media_stories_reply.cpp
-@@ -51,6 +51,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+@@ -49,6 +49,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
  #include "storage/localimageloader.h"
  #include "storage/storage_account.h"
  #include "storage/storage_media_prepare.h"
@@ -139,10 +139,10 @@ index 20045720db909250ec3f3e4e2b3b1b502e408fb0..44ec31f5fae400494b53fdab26a5fe35
  #include "ui/chat/attach/attach_prepare.h"
  #include "ui/text/format_values.h"
  #include "ui/round_rect.h"
-@@ -326,6 +327,14 @@ bool ReplyArea::checkSendPayment(
- 		int messagesCount,
+@@ -333,6 +334,14 @@ bool ReplyArea::checkSendPayment(
  		Api::SendOptions options,
- 		Fn<void(int)> withPaymentApproved) {
+ 		Fn<void(int)> withPaymentApproved,
+ 		Fn<void(int)> resendDisplaced) {
 +	if (!Tele::StoryRevealAllowed(
 +			_controller->uiShow(),
 +			_data.peer,
@@ -151,11 +151,11 @@ index 20045720db909250ec3f3e4e2b3b1b502e408fb0..44ec31f5fae400494b53fdab26a5fe35
 +			}))) {
 +		return false;
 +	}
- 	const auto st1 = ::Settings::DarkCreditsEntryBoxStyle();
- 	const auto st2 = st1.shareBox.get();
- 	const auto st3 = st2 ? st2->scheduleBox.get() : nullptr;
+ 	return _data.peer
+ 		&& _sendPayment.check(
+ 			_controller->uiShow(),
 diff --git a/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp b/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
-index 5df49e7becdc05dab22731d970823c1c4a495fa3..37101cd2f5433d840a77daa3be89c8ce4eb9ae8e 100644
+index e37615fc648165cd369f07635d8977f0d43b1679..a5c28e979e6a96b639e1bb1c37bbf6b8c16247e4 100644
 --- a/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
 +++ b/Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp
 @@ -122,6 +122,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
@@ -166,7 +166,7 @@ index 5df49e7becdc05dab22731d970823c1c4a495fa3..37101cd2f5433d840a77daa3be89c8ce
  #include "tele/tele_lowercase.h"
  #include "tele/tele_options.h"
  #include "tele/tele_peer_id.h"
-@@ -4826,8 +4827,11 @@ void OverlayWidget::show(OpenRequest request) {
+@@ -4829,8 +4830,11 @@ void OverlayWidget::show(OpenRequest request) {
  	const auto story = request.story();
  	if (story && Tele::HideStories()) {
  		return;
@@ -180,7 +180,7 @@ index 5df49e7becdc05dab22731d970823c1c4a495fa3..37101cd2f5433d840a77daa3be89c8ce
  		return;
  	}
  	const auto document = story ? story->document() : request.document();
-@@ -5237,9 +5241,11 @@ void OverlayWidget::displayDocument(
+@@ -5240,9 +5244,11 @@ void OverlayWidget::displayDocument(
  void OverlayWidget::displayVideoStream(
  		const std::shared_ptr<Data::GroupCall> &call,
  		anim::activation activation) {

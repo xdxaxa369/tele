@@ -26,4 +26,4 @@ Choose the ZIP for your system under **Assets** and extract the entire folder.
 
 Find the optional features in **Settings → QT**. [Read about connection privacy](docs/launch-flags.md).
 
-[Set up encryption](docs/encrypted-messages.md#using-it) · [Scripting guide](docs/scripting.md) · [Telegram Desktop 7.5.3](https://github.com/telegramdesktop/tdesktop/releases/tag/v7.5.3) · [Tele 33](https://github.com/gettele/desktop/tree/v7.5.3-tele.33#credits) · [Telegram artwork](https://telegram.org/press#telegram-logos)
+[Set up encryption](docs/encrypted-messages.md#using-it) · [Scripting guide](docs/scripting.md) · [Telegram Desktop 7.5.4](https://github.com/telegramdesktop/tdesktop/releases/tag/v7.5.4) · [Tele 33](https://github.com/gettele/desktop/tree/v7.5.3-tele.33#credits) · [Telegram artwork](https://telegram.org/press#telegram-logos)
