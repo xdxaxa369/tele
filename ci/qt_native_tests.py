@@ -30,9 +30,10 @@ def available_targets(source, build, pin):
     if sys.platform == "darwin" and "test_tor_mac" in declared:
         platform_targets.add("test_tor_mac")
         targets.append("test_tor_mac")
-    if pin in ("v7.5.2", "v7.5.3") and set(targets) != platform_targets:
+    strict = pin in ("v7.5.2", "v7.5.3", "v7.5.4")
+    if strict and set(targets) != platform_targets:
         raise ValueError(f"Missing {pin} native test targets: " + ", ".join(sorted(platform_targets - declared)))
-    if pin in ("v7.5.2", "v7.5.3") and os.name != "nt":
+    if strict and os.name != "nt":
         targets.append("test_update_verify")
     return targets
 
