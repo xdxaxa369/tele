@@ -1,14 +1,18 @@
 # releases
 
-all 518 patches, newest release first. [features](features.md) groups them by settings page.
+all 520 patches, newest release first. [features](features.md) groups them by settings page.
 
 ### QT (Quantum-Tele) v7.5.4.1
 
 Based on Telegram Desktop 7.5.4 and Tele 33. Telegram Desktop now includes the export test updates previously carried in patch 449.
 
+**TranslateGemma 4B** — Choose **QT → Privacy → Translation model → TranslateGemma 4B**. Save the new setup script and run it with Python 3.12. The script downloads dependencies outside QT’s proxy. Return to the picker to download or select the model.
+
 | # | what it does | where to toggle |
 |---|---|---|
 | [449](../patches/tdesktop/0449-fix-preserve-replies-on-docked-files-and-local-folde.patch) | preserve replies on docked attachments, rich message summaries and local folder limits when selecting chats | always on |
+| [494](../patches/tdesktop/0494-fix-close-chat-search-safely-on-restart-and-shutdown.patch) | prevent a crash when closing chat search during restart or shutdown | always on |
+| [495](../patches/tdesktop/0495-fix-install-the-selected-translategemma-runtime-by-d.patch) | install the TranslateGemma runtime from its setup script without extra flags | QT → privacy → translation model → TranslateGemma 4B |
 
 ### QT (Quantum-Tele) v7.5.3.8
 

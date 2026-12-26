@@ -1,0 +1,128 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xdxaxa369 <362419148+xdxaxa369@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 12:19:49 +0100
+Subject: [PATCH] fix: close chat search safely on restart and shutdown
+
+---
+ Telegram/CMakeLists.txt                       |  1 +
+ .../SourceFiles/tele/tele_sealed_search.cpp   | 30 +++++++++++++------
+ .../tele/tele_sealed_search_lifetime.h        | 19 ++++++++++++
+ 3 files changed, 41 insertions(+), 9 deletions(-)
+ create mode 100644 Telegram/SourceFiles/tele/tele_sealed_search_lifetime.h
+
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 67922f8bdfeb55c3be6e276d19ff58b6b1542002..5e5bdd3c6b6e743ff94e94d8539a86d6d51c29e2 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -3580,6 +3580,7 @@ PRIVATE
+     tele/tele_sealed_search.cpp
+     tele/tele_sealed_search.h
+     tele/tele_sealed_search_gate.h
++    tele/tele_sealed_search_lifetime.h
+     tele/tele_sealed_search_plan.h
+     tele/tele_sealed_forward.cpp
+     tele/tele_sealed_forward.h
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_search.cpp b/Telegram/SourceFiles/tele/tele_sealed_search.cpp
+index e32512213175ff0af353edede45f60db93c08653..91a342db5b6382d8af95ac173174c0f7dd8ba22a 100644
+--- a/Telegram/SourceFiles/tele/tele_sealed_search.cpp
++++ b/Telegram/SourceFiles/tele/tele_sealed_search.cpp
+@@ -4,7 +4,6 @@
+ #include "apiwrap.h"
+ #include "base/options.h"
+ #include "base/timer.h"
+-#include "base/unique_qptr.h"
+ #include "base/weak_ptr.h"
+ #include "core/application.h"
+ #include "crl/crl_async.h"
+@@ -32,6 +31,7 @@
+ #include "tele/tele_sealed_jobs.h"
+ #include "tele/tele_sealed_parts.h"
+ #include "tele/tele_sealed_text.h"
++#include "tele/tele_sealed_search_lifetime.h"
+ #include "tele/tele_sealed_search_plan.h"
+ #include "tele/tele_search_types.h"
+ #include "ui/widgets/buttons.h"
+@@ -476,7 +476,7 @@ std::map<const void*, std::unique_ptr<Engine>> Engines;
+ struct DialogSearch {
+ 	QPointer<Ui::RpWidget> widget;
+ 	QPointer<Ui::InputField> field;
+-	base::unique_qptr<Ui::FlatButton> bottom;
++	QPointer<Ui::FlatButton> bottom;
+ 	Fn<void(std::vector<not_null<HistoryItem*>>, int)> apply;
+ 	Fn<void()> relayout;
+ 	base::weak_ptr<History> history;
+@@ -578,22 +578,32 @@ void SetupSealedSearch(DialogsRegexDescriptor &&descriptor) {
+ 	auto search = std::make_shared<DialogSearch>();
+ 	search->widget = descriptor.widget; search->field = descriptor.field;
+ 	search->apply = descriptor.apply; search->relayout = descriptor.relayout;
+-	search->bottom = base::make_unique_q<Ui::FlatButton>(descriptor.widget, Lower(u"Search older messages"_q), st::dialogsLoadMoreButton);
++	search->bottom = new Ui::FlatButton(
++		descriptor.widget,
++		Lower(u"Search older messages"_q),
++		st::dialogsLoadMoreButton);
+ 	search->bottom->setToolTip(Lower(u"Searches up to 2,000 loaded messages or 8 MiB and downloads up to 400 older messages per click."_q));
+ 	search->bottom->hide();
+ 	DialogsSearches.emplace(descriptor.widget, search);
+-	search->bottom->setClickedCallback([=] {
+-		if (search->history) { AllowSealedSearchOlder(search->history.get()); (void)SearchSealedMessagesMore(search.get()); }
+-	});
++	search->bottom->setClickedCallback(WeakSearchCallback(search, [](
++			const std::shared_ptr<DialogSearch> &current) {
++		if (current->selected && current->history && current->widget) {
++			AllowSealedSearchOlder(current->history.get());
++			(void)SearchSealedMessagesMore(current.get());
++		}
++	}));
+ 	descriptor.widget->lifetime().add([key = descriptor.widget.get(), search] {
+-		ForgetSealedMessagesSearch(search.get()); DialogsSearches.erase(key);
++		search->selected = false;
++		search->widget = nullptr;
++		DialogsSearches.erase(key);
++		ForgetSealedMessagesSearch(search.get());
+ 	});
+ 	SetupDialogsRegexSearch(std::move(descriptor));
+ }
+ 
+ void DialogsSealedSearchState(not_null<QWidget*> widget, const Dialogs::SearchState &state) {
+ 	const auto i = DialogsSearches.find(widget);
+-	if (i == DialogsSearches.end()) return;
++	if (i == DialogsSearches.end() || !i->second->bottom) return;
+ 	const auto search = i->second;
+ 	search->state = state;
+ 	const auto history = state.inChat.owningHistory();
+@@ -629,7 +639,9 @@ bool DialogsSealedSearchMore(not_null<QWidget*> widget) {
+ 
+ QWidget *SealedSearchBottom(not_null<QWidget*> widget, QWidget *fallback) {
+ 	const auto i = DialogsSearches.find(widget);
+-	return i != DialogsSearches.end() && i->second->selected ? i->second->bottom.get() : fallback;
++	return (i != DialogsSearches.end() && i->second->selected && i->second->bottom)
++		? i->second->bottom.data()
++		: fallback;
+ }
+ 
+ bool SealedSearchPrivate(PeerData *peer) {
+diff --git a/Telegram/SourceFiles/tele/tele_sealed_search_lifetime.h b/Telegram/SourceFiles/tele/tele_sealed_search_lifetime.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..de44c11ee3e485d5abc881d60f089c9e0c0fcc5e
+--- /dev/null
++++ b/Telegram/SourceFiles/tele/tele_sealed_search_lifetime.h
+@@ -0,0 +1,19 @@
++#pragma once
++
++#include <memory>
++#include <utility>
++
++namespace Tele {
++
++template <typename Search, typename Callback>
++[[nodiscard]] auto WeakSearchCallback(
++		const std::shared_ptr<Search> &search,
++		Callback callback) {
++	return [weak = std::weak_ptr<Search>(search), callback = std::move(callback)] {
++		if (const auto strong = weak.lock()) {
++			callback(strong);
++		}
++	};
++}
++
++}

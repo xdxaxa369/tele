@@ -3,6 +3,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -64,6 +65,35 @@ class GemmaSetupTests(unittest.TestCase):
         self.assertEqual(self.marker.read_bytes(), b"QT")
         self.assertNotIn("llama_cpp", self.imports)
         self.assertEqual({line.split()[0] for line in self.pins}, set(self.installer.WHEELS))
+
+    def test_exported_setup(self):
+        exporter = TREE / "Telegram" / "SourceFiles" / "tele" / "tele_translate_packs.cpp"
+        cpp = exporter.read_text(encoding="utf-8")
+        self.assertIn('gemma ? QStringLiteral("QT-TranslateGemma.py") : QStringLiteral("QT-translate.py")', cpp)
+        self.assertIn('bytes.replace("INSTALL_GEMMA = False", "INSTALL_GEMMA = True")', cpp)
+        script = Path(self.installer.__file__).read_text(encoding="utf-8")
+        self.assertEqual(script.count("INSTALL_GEMMA = False"), 1)
+        self.installer.setup(self.home)
+        renamed = self.home / "renamed.py"
+        self.enterContext(patch.object(Path, "home", return_value=self.home))
+        self.enterContext(patch.object(self.installer.urllib.request, "urlopen", side_effect=AssertionError))
+        _, url, size, digest = self.installer.FILES[0]
+        detector = self.folder.parent / "models" / url.rsplit("/", 1)[1]
+        detector.write_bytes(bytes(size))
+        hashed = self.enterContext(patch.object(self.installer.hashlib, "file_digest"))
+        hashed.return_value.hexdigest.return_value = digest
+        for newline in ("\n", "\r\n"):
+            for gemma in (False, True):
+                data = script.replace("INSTALL_GEMMA = False", f"INSTALL_GEMMA = {gemma}")
+                renamed.write_text(data, encoding="utf-8", newline=newline)
+                for flag in (False, True):
+                    args = [str(renamed)] + (["--gemma"] if flag else [])
+                    with self.subTest(newline=newline, gemma=gemma, flag=flag), patch.object(sys, "argv", args):
+                        self.marker.unlink(missing_ok=True)
+                        runpy.run_path(str(renamed), run_name="__main__")
+                        self.assertEqual(self.marker.is_file(), gemma or flag)
+                        self.assertEqual("llama_cpp" in self.imports, gemma or flag)
+                        self.assertEqual(any("llama_cpp_python" in pin for pin in self.pins), gemma or flag)
 
     def test_platform_wheels(self):
         for system, machine, backend, tag in (

@@ -331,6 +331,7 @@ settings → tele → privacy.
 | [484](../patches/tdesktop/0484-fix-use-only-the-app-language-for-emoji-and-sticker-.patch) | use only the app language for emoji and sticker searches | QT → privacy → devices → reduce connection details, off |
 | [487](../patches/tdesktop/0487-feat-translate-images-and-outgoing-messages-with-sel.patch) | translate images, remember a local outgoing language per contact, choose a model and download packs in the background | QT → privacy → translation, Send menu and image viewer |
 | [488](../patches/tdesktop/0488-fix-keep-encrypted-transfers-in-memory-and-isolate-t.patch) | open encrypted attachments in memory, save only on request and check incoming text and photos in a restricted helper | QT → privacy → encrypted messages |
+| [495](../patches/tdesktop/0495-fix-install-the-selected-translategemma-runtime-by-d.patch) | install the TranslateGemma runtime from its setup script without extra flags | QT → privacy → translation model → TranslateGemma 4B |
 | [1022](../patches/Telegram/ThirdParty/tgcalls/0002-feat-enforce-relay-only-ice-candidates-for-private-c.patch) | allow only relay candidates for private calls in the call library | with 469 |
 | [1024](../patches/Telegram/lib_webview/0001-feat-block-embedded-browsers-in-tor-mode.patch) | prevent embedded browsers from opening outside Tor | with 476 |
 
@@ -605,6 +606,7 @@ always on, or without a switch of their own.
 | [479](../patches/tdesktop/0479-fix-reopen-the-same-visible-window-and-profile-after.patch) | reopen the same profile in a visible window after restarting QT on Windows | always on |
 | [491](../patches/tdesktop/0491-fix-load-the-webrtc-smart-pointer-definition-first-o.patch) | fix a macOS build error in the WebRTC calling library | always on |
 | [492](../patches/tdesktop/0492-fix-guard-restored-accounts-and-sign-in-windows-duri.patch) | guard account changes during sign-in and window restoration and add a [one-launch recovery option](launch-flags.md#startup-recovery) | always on |
+| [494](../patches/tdesktop/0494-fix-close-chat-search-safely-on-restart-and-shutdown.patch) | prevent a crash when closing chat search during restart or shutdown | always on |
 | [1001](../patches/Telegram/lib_ui/0001-fix-unbreakable-characters-no-longer-scroll-text-fie.patch) | a text field with a long run of characters that can't wrap no longer scrolls sideways and hides everything else | always on |
 | [1005](../patches/Telegram/lib_ui/0005-fix-the-maximize-button-follows-the-real-window-stat.patch) | the maximize button of a window shows and does the right thing after resizing or moving the window drops its maximized or full screen state | always on |
 | [1008](../patches/Telegram/lib_rpl/0001-fix-topic-tabs-no-longer-crash-after-you-move-them.patch) | topic and direct message tabs no longer crash after you move them to the top, bottom or side and then scroll them. the cause was in the library that passes events around, so anything else that lost updates the same way is fixed too | always on |
