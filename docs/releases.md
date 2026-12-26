@@ -1,6 +1,6 @@
 # releases
 
-all 520 patches, newest release first. [features](features.md) groups them by settings page.
+all 521 patches, newest release first. [features](features.md) groups them by settings page.
 
 ### QT (Quantum-Tele) v7.5.4.1
 
@@ -13,6 +13,7 @@ Based on Telegram Desktop 7.5.4 and Tele 33. Telegram Desktop now includes the e
 | [449](../patches/tdesktop/0449-fix-preserve-replies-on-docked-files-and-local-folde.patch) | preserve replies on docked attachments, rich message summaries and local folder limits when selecting chats | always on |
 | [494](../patches/tdesktop/0494-fix-close-chat-search-safely-on-restart-and-shutdown.patch) | prevent a crash when closing chat search during restart or shutdown | always on |
 | [495](../patches/tdesktop/0495-fix-install-the-selected-translategemma-runtime-by-d.patch) | install the TranslateGemma runtime from its setup script without extra flags | QT → privacy → translation model → TranslateGemma 4B |
+| [496](../patches/tdesktop/0496-fix-check-visible-folders-when-reordering-the-sideba.patch) | check the visible folder list when the active folder disappears during sidebar reordering | always on |
 
 ### QT (Quantum-Tele) v7.5.3.8
 
