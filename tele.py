@@ -117,6 +117,10 @@ def submodule_commit(tdesktop, tree, path):
         tree = fields[2]
         if fields[1] == 'commit':
             repo = Path(tdesktop) / '/'.join(parts[:index + 1])
+            if run_git(repo, 'cat-file', '-e', tree + '^{commit}').returncode != 0:
+                shallow = git(repo, 'rev-parse', '--is-shallow-repository') == 'true'
+                git(repo, 'fetch', '--quiet', '--no-tags', *(['--depth', '1'] if shallow else []),
+                    'origin', tree)
     return tree
 
 
@@ -302,10 +306,6 @@ def prime_patch_blobs(tdesktop):
         else:
             repo = tdesktop / group
             base = submodule_commit(tdesktop, tag_commit, group)
-            if run_git(repo, 'cat-file', '-e', base + '^{commit}').returncode != 0:
-                shallow = git(repo, 'rev-parse', '--is-shallow-repository') == 'true'
-                git(repo, 'fetch', '--quiet', '--no-tags', *(['--depth', '1'] if shallow else []),
-                    'origin', base)
         if git(repo, 'rev-parse', 'HEAD') == base:
             continue
         print(f'replaying the {group} patches on {upstream} to get their base files', flush=True)

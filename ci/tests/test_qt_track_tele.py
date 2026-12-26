@@ -66,7 +66,7 @@ class TeleTrackingTests(unittest.TestCase):
                 patch.object(tracker, "check_missing_patches", return_value=(1, 0, 9)), \
                 patch.object(tracker, "api", side_effect=responses.__getitem__), \
                 patch.object(tracker, "patch_tree", return_value=tree) as trees, \
-                patch.dict(tracker.os.environ, {"GITHUB_STEP_SUMMARY": ""}), redirect_stdout(StringIO()) as output:
+                patch.object(tracker.os, "environ", {"GITHUB_STEP_SUMMARY": ""}), redirect_stdout(StringIO()) as output:
             (tracker.ROOT / "TELE_UPSTREAM").write_text(f"v1 {tree} {reviewed}")
             tracker.main()
         self.assertEqual([call.args for call in trees.call_args_list], [("v1",), (head,)])
