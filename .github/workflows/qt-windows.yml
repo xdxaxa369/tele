@@ -224,7 +224,7 @@ jobs:
           cd dist
           sha256sum --check --strict "$archive.sha256"
 
-      - name: Check startup with the packaged portable profile
+      - name: Test startup, clean shutdown and relaunch with the packaged portable profile
         shell: pwsh
         env:
           QT_OPENGL: software
@@ -263,20 +263,7 @@ jobs:
             }
             return $true
           }
-          $stockBefore = Get-StockIntegration
-          $process = $null
-          try {
-            Expand-Archive -LiteralPath "dist/$env:TAG-win64.zip" -DestinationPath $stage
-            if (!(Test-Path $profile -PathType Container) -or (Get-ChildItem -LiteralPath $profile -Force)) {
-              throw 'The packaged portable profile must be empty.'
-            }
-            $outsideProfile = {
-              Get-ChildItem -LiteralPath $stage -Recurse -Force | Where-Object {
-                !$_.FullName.StartsWith("$profile\", [StringComparison]::OrdinalIgnoreCase)
-              } | ForEach-Object FullName | Sort-Object
-            }
-            $before = & $outsideProfile
-            $process = Start-Process -FilePath $exe -WorkingDirectory $stage -ArgumentList '-debug','-teleoffline' -PassThru
+          function Assert-QtStartup([Diagnostics.Process]$process) {
             $deadline = [datetime]::UtcNow.AddSeconds(90)
             do {
               if ($process.HasExited) { throw "The application exited during startup ($($process.ExitCode))." }
@@ -296,19 +283,59 @@ jobs:
                 !$process.WaitForInputIdle(1000) -or !$process.Responding) {
               throw 'The application did not stay open and responsive.'
             }
+          }
+          function Assert-QtProfile {
             python tele/ci/qt_native_tests.py "$profile" --check-profile
             if ($LASTEXITCODE -ne 0) { throw 'Portable profile verification failed.' }
             if (Compare-Object $before (& $outsideProfile)) { throw 'The application created files outside the portable profile in the staging directory.' }
+          }
+          function Wait-QtExit([Diagnostics.Process]$process, [string]$name) {
+            if (!$process.WaitForExit(30000)) { throw "$name timed out." }
+            if ($process.ExitCode -ne 0) { throw "$name exited with code $($process.ExitCode)." }
+          }
+          $stockBefore = Get-StockIntegration
+          $process = $null
+          $quit = $null
+          try {
+            Expand-Archive -LiteralPath "dist/$env:TAG-win64.zip" -DestinationPath $stage
+            if (!(Test-Path $profile -PathType Container) -or (Get-ChildItem -LiteralPath $profile -Force)) {
+              throw 'The packaged portable profile must be empty.'
+            }
+            $outsideProfile = {
+              Get-ChildItem -LiteralPath $stage -Recurse -Force | Where-Object {
+                !$_.FullName.StartsWith("$profile\", [StringComparison]::OrdinalIgnoreCase)
+              } | ForEach-Object FullName | Sort-Object
+            }
+            $before = & $outsideProfile
+            $quotedProfile = '"{0}"' -f $profile
+            foreach ($phase in 'startup','relaunch') {
+              if ($phase -eq 'startup') {
+                $process = Start-Process -FilePath $exe -WorkingDirectory $stage -ArgumentList '-debug','-teleoffline' -PassThru
+              } else {
+                $process = Start-Process -FilePath $exe -WorkingDirectory $profile -ArgumentList '-teleoffline','-workdir',$quotedProfile,'-noupdate','-tosettings' -PassThru
+              }
+              Assert-QtStartup $process
+              Assert-QtProfile
+              $quit = Start-Process -WindowStyle Hidden -FilePath $exe -WorkingDirectory $profile -ArgumentList '-teleoffline','-workdir',$quotedProfile,'-quit' -PassThru
+              Wait-QtExit $process "QT shutdown after $phase"
+              Wait-QtExit $quit "QT quit request after $phase"
+              $process.Dispose()
+              $process = $null
+              $quit.Dispose()
+              $quit = $null
+              Assert-QtProfile
+            }
           } finally {
-            if ($process) {
+            foreach ($child in $quit,$process) {
+              if (!$child) { continue }
               try {
-                if (!$process.HasExited) {
-                  try { $process.Kill($true) }
-                  catch [InvalidOperationException] { if (!$process.HasExited) { throw } }
-                  if (!$process.WaitForExit(15000)) { throw 'QT did not stop after the startup check.' }
+                if (!$child.HasExited) {
+                  try { $child.Kill($true) }
+                  catch [InvalidOperationException] { if (!$child.HasExited) { throw } }
+                  if (!$child.WaitForExit(15000)) { throw 'QT did not stop after the lifecycle check.' }
                 }
               } finally {
-                $process.Dispose()
+                $child.Dispose()
               }
             }
             $stage = [IO.Path]::GetFullPath($stage)
